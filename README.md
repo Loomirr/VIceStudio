@@ -1,4 +1,4 @@
-# VIce Studio
+<img width="1600" height="320" alt="Logo1" src="https://github.com/user-attachments/assets/04d951cc-35fe-4d5f-9bf5-831b9aa06610" />
 
 [Download for Windows](https://github.com/Loomirr/VIceStudio/releases/latest) · [GarlicTransfer](https://github.com/earthonion/GarlicTransfer/releases) · [Report a bug](https://github.com/Loomirr/VIceStudio/issues)
 
