@@ -1,0 +1,446 @@
+//! Character capacity fields follow Save Garage's growth research (see vendor/NOTICE).
+use crate::save::{Save, game_hash};
+use eframe::egui;
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[path = "character_physique.rs"]
+mod physique;
+#[path = "character_profile.rs"]
+mod profile;
+
+const CHARACTER: u32 = 0x22a87829;
+const STATS: u32 = 0x0635cbd9;
+const CHARACTERS: [&str; 2] = ["Lucia", "Jason"];
+const CAPACITIES: [(&str, &str); 4] = [
+    ("Health", "healthmax"),
+    ("Stamina", "staminamax"),
+    ("Melee stamina", "meleestaminamax"),
+    ("Focus", "specialabilitymax"),
+];
+const RECORDS: &str = "/$0x7a47cb05/$0x22a87829/$0xdad204f6";
+const STAT_ROOT: &str = "/$0x7a47cb05/$0x0635cbd9";
+const STAT_TABLE: &str = "$0x085ee24c";
+const STAT_VALUES: &str = "$0x450ce2f0";
+const ATTRIBUTES: &str = "$0x749dbb9e";
+
+#[derive(Clone, Debug)]
+struct Capacity {
+    paths: [String; 4],
+    values: [u8; 4],
+}
+
+/// Two in-character attributes and the two linked integer statistics for each bar.
+type Capacities = [[Option<Capacity>; 4]; 2];
+
+fn array(value: &Value) -> Option<(&[Value], &'static str)> {
+    if let Some(items) = value.as_array() {
+        return Some((items, ""));
+    }
+    Some((value.get("$data")?.as_array()?, "/$data"))
+}
+
+fn hash_word(value: &Value) -> Option<u32> {
+    let word = value.as_i64()?;
+    (i32::MIN as i64..=u32::MAX as i64)
+        .contains(&word)
+        .then_some(word as u32)
+}
+
+fn capacity_value(value: &Value) -> Option<u8> {
+    u8::try_from(value.as_u64()?).ok().filter(|v| *v <= 100)
+}
+
+struct IntegerStats<'a> {
+    values: &'a [Value],
+    root: String,
+    locations: HashMap<[u32; 3], Option<usize>>,
+}
+
+impl<'a> IntegerStats<'a> {
+    fn row(&self, name: &str, qualifier: &str, owner: u32) -> Option<usize> {
+        self.locations
+            .get(&[game_hash(name), game_hash(qualifier), owner])
+            .copied()
+            .flatten()
+    }
+
+    fn path(&self, row: usize) -> String {
+        format!("{}/{row}", self.root)
+    }
+}
+
+fn integer_stats(document: &Value) -> Result<IntegerStats<'_>, String> {
+    let stats = document
+        .pointer(STAT_ROOT)
+        .ok_or("Character statistics are unavailable.")?;
+    let table = stats
+        .get(STAT_TABLE)
+        .ok_or("The integer statistics table is missing.")?;
+    let column = |v: &Value, key: &str| -> Result<(), String> {
+        if v.get(key).and_then(array).is_some() {
+            Ok(())
+        } else {
+            Err(format!("Missing statistics column {key}."))
+        }
+    };
+    let name_keys = ["$0x50983a95", "$0x592f1d24", "$0xe93457ea"];
+    let index_keys = ["$0x92f37a48", "$0x4d20ff5b", "$0x46be9d78"];
+    for key in name_keys {
+        column(stats, key)?;
+    }
+    for key in index_keys {
+        column(table, key)?;
+    }
+    let names = name_keys.map(|key| array(&stats[key]).unwrap().0);
+    let indices = index_keys.map(|key| array(&table[key]).unwrap().0);
+    let (stat_values, stat_suffix) = array(&table[STAT_VALUES]).ok_or("Missing stat values.")?;
+    if indices.iter().any(|c| c.len() != stat_values.len()) {
+        return Err("Misaligned statistics rows.".into());
+    }
+    let mut locations: HashMap<[u32; 3], Option<usize>> = HashMap::new();
+    for row in 0..stat_values.len() {
+        let mut triple = [0; 3];
+        for axis in 0..3 {
+            let index = indices[axis][row]
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok());
+            triple[axis] = index
+                .and_then(|i| names[axis].get(i))
+                .and_then(hash_word)
+                .ok_or("Unrecognized stat name, qualifier or owner index.")?;
+        }
+        locations
+            .entry(triple)
+            .and_modify(|found| *found = None)
+            .or_insert(Some(row));
+    }
+    Ok(IntegerStats {
+        values: stat_values,
+        root: format!("{STAT_ROOT}/{STAT_TABLE}/{STAT_VALUES}{stat_suffix}"),
+        locations,
+    })
+}
+
+type Attributes<'a> = [Option<(&'a [Value], String)>; 2];
+type Records<'a> = [Option<(usize, &'a Value)>; 2];
+
+fn named_records(characters: &Value) -> Result<Records<'_>, String> {
+    let records = characters
+        .pointer(RECORDS)
+        .and_then(Value::as_array)
+        .ok_or("Character records are unavailable.")?;
+    let mut result: Records<'_> = [None, None];
+    for (index, record) in records.iter().enumerate() {
+        let raw = &record["$0xacec22be"];
+        let Some(name) = raw
+            .get("$data")
+            .unwrap_or(raw)
+            .as_str()
+            .and_then(|s| s.strip_prefix("0x"))
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+        else {
+            continue;
+        };
+        let Some(person) = CHARACTERS
+            .iter()
+            .position(|c| game_hash(&c.to_lowercase()) == name)
+        else {
+            continue;
+        };
+        if result[person].is_some() {
+            return Err("Duplicate character record.".into());
+        }
+        result[person] = Some((index, record));
+    }
+    Ok(result)
+}
+
+fn attributes(characters: &Value) -> Result<Attributes<'_>, String> {
+    let mut result: Attributes<'_> = Default::default();
+    for (person, record) in named_records(characters)?.into_iter().enumerate() {
+        if let Some((index, record)) = record {
+            let (attrs, attr_suffix) =
+                array(&record[ATTRIBUTES]).ok_or("Missing character attributes.")?;
+            result[person] = Some((
+                attrs,
+                format!("{RECORDS}/{index}/{ATTRIBUTES}{attr_suffix}"),
+            ));
+        }
+    }
+    Ok(result)
+}
+
+fn stat_owner(person: usize) -> u32 {
+    game_hash(&format!("char{}", CHARACTERS[person].to_lowercase()))
+}
+
+fn inspect(save: &Save) -> Result<Capacities, String> {
+    let character_doc = save.section_json(CHARACTER)?;
+    let stat_doc = save.section_json(STATS)?;
+    let stats = integer_stats(&stat_doc)?;
+    let mut result: Capacities = Default::default();
+    for (person, attributes) in attributes(&character_doc)?.into_iter().enumerate() {
+        let (attrs, root) = attributes.ok_or("Could not identify both character records.")?;
+        let owner = stat_owner(person);
+        for (slot, (_, qualifier)) in CAPACITIES.iter().enumerate() {
+            let stat_row = |name| stats.row(name, qualifier, owner);
+            let (Some(points), Some(rank)) = (stat_row("points"), stat_row("rank")) else {
+                continue;
+            };
+            let paths = [
+                format!("{root}/{slot}"),
+                format!("{root}/{}", slot + 30),
+                stats.path(points),
+                stats.path(rank),
+            ];
+            let [Some(a), Some(b), Some(c), Some(d)] = [
+                attrs.get(slot),
+                attrs.get(slot + 30),
+                stats.values.get(points),
+                stats.values.get(rank),
+            ]
+            .map(|v| v.and_then(capacity_value)) else {
+                continue;
+            };
+            result[person][slot] = Some(Capacity {
+                paths,
+                values: [a, b, c, d],
+            });
+        }
+    }
+    Ok(result)
+}
+
+fn apply(save: &mut Save, person: usize, slot: usize, value: u8) -> Result<bool, String> {
+    if value > 100 {
+        return Err("Choose a capacity between 0 and 100.".into());
+    }
+    let records = inspect(save)?;
+    let record = records
+        .get(person)
+        .and_then(|row| row.get(slot))
+        .and_then(Option::as_ref)
+        .ok_or("Cannot verify all four capacity fields in this save.")?;
+    if record.values == [value; 4] {
+        return Ok(false);
+    }
+    let mut draft = save.clone();
+    for (section, start) in [(CHARACTER, 0), (STATS, 2)] {
+        let changes: Vec<_> = (start..start + 2)
+            .filter(|&i| record.values[i] != value)
+            .map(|i| (record.paths[i].as_str(), Value::from(value)))
+            .collect();
+        if !changes.is_empty() {
+            draft.patch_section(section, &changes)?;
+        }
+    }
+    if inspect(&draft)?[person][slot].as_ref().map(|c| c.values) != Some([value; 4]) {
+        return Err("The capacity edit failed read-back.".into());
+    }
+    *save = draft;
+    Ok(true)
+}
+
+#[derive(Default)]
+pub struct CharacterPanel {
+    person: usize,
+    cache: Option<(u64, Result<Capacities, String>)>,
+    choices: [[u8; 4]; 2],
+    message: String,
+    physique: physique::Panel,
+    profile: profile::Panel,
+    profile_tab: bool,
+}
+
+impl CharacterPanel {
+    pub fn has_pending(&self) -> bool {
+        if self.physique.has_pending() || self.profile.has_pending() {
+            return true;
+        }
+        let Some((_, Ok(rows))) = &self.cache else {
+            return false;
+        };
+        rows.iter().zip(&self.choices).any(|(row, choices)| {
+            row.iter()
+                .zip(choices)
+                .any(|(record, choice)| record.as_ref().is_some_and(|r| r.values[0] != *choice))
+        })
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        self.refresh(save);
+        ui.horizontal_wrapped(|ui| {
+            for (n, name) in CHARACTERS.iter().enumerate() {
+                if ui.selectable_value(&mut self.person, n, *name).changed() {
+                    self.message.clear();
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.profile_tab, false, "Training & bars");
+            ui.selectable_value(&mut self.profile_tab, true, "Profile & relationship");
+        });
+        ui.add_space(12.);
+        if self.profile_tab {
+            return self.profile.show(ui, save, self.person);
+        }
+        if self.physique.show(ui, save, self.person) {
+            return true;
+        }
+        ui.add_space(18.);
+        ui.heading("Maximum bar levels");
+        ui.add_space(10.);
+        let values = match &self.cache.as_ref().unwrap().1 {
+            Ok(items) => &items[self.person],
+            Err(_) => {
+                ui.weak("This slot has no supported character capacity records.");
+                return false;
+            }
+        };
+        let mut change = None;
+        for (n, (name, _)) in CAPACITIES.iter().enumerate() {
+            ui.push_id(n, |ui| {
+                crate::studio_ui::surface(12).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width().min(430.));
+                    ui.strong(*name);
+                    if let Some(record) = &values[n] {
+                        let selected = &mut self.choices[self.person][n];
+                        ui.weak(format!("Saved capacity · {}", record.values[0]));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add(egui::Slider::new(selected, 0..=100));
+                            if ui
+                                .add_enabled(
+                                    record.values != [*selected; 4],
+                                    crate::studio_ui::primary("Apply"),
+                                )
+                                .clicked()
+                            {
+                                change = Some((n, *selected));
+                            }
+                            if *selected != record.values[0] && ui.small_button("Reset").clicked() {
+                                *selected = record.values[0];
+                            }
+                        });
+                        if record.values != [record.values[0]; 4] {
+                            ui.weak("Saved values differ. Apply to synchronize all four.");
+                        }
+                    } else {
+                        ui.weak("Linked capacity records unavailable in this slot.");
+                    }
+                });
+            });
+            ui.add_space(4.);
+        }
+        if let Some((slot, value)) = change {
+            match apply(save, self.person, slot, value) {
+                Ok(true) => {
+                    self.cache = Some((save.revision(), inspect(save)));
+                    self.message = format!(
+                        "{} · {} capacity set to {value}.",
+                        CHARACTERS[self.person], CAPACITIES[slot].0
+                    );
+                    return true;
+                }
+                Ok(false) => self.message.clear(),
+                Err(reason) => self.message = reason,
+            }
+        }
+        if !self.message.is_empty() {
+            ui.label(&self.message);
+        }
+        false
+    }
+
+    fn refresh(&mut self, save: &Save) {
+        if self.cache.as_ref().map(|c| c.0) == Some(save.revision()) {
+            return;
+        }
+        let parsed = inspect(save);
+        if let Ok(rows) = &parsed {
+            let previous = self
+                .cache
+                .as_ref()
+                .and_then(|(_, result)| result.as_ref().ok());
+            for (person, row) in rows.iter().enumerate() {
+                for (i, record) in row.iter().enumerate() {
+                    let old = previous.and_then(|rows| rows[person][i].as_ref());
+                    let retain_draft = old.zip(record.as_ref()).is_some_and(|(old, new)| {
+                        old.values == new.values && self.choices[person][i] != old.values[0]
+                    });
+                    if !retain_draft {
+                        self.choices[person][i] = record.as_ref().map_or(0, |c| c.values[0]);
+                    }
+                }
+            }
+        }
+        self.cache = Some((save.revision(), parsed));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    const SAMPLE: &[u8] = include_bytes!("../fixtures/character-story.jsav");
+    #[test]
+    fn unapplied_capacity_survives_edits_to_unrelated_fields() {
+        let mut save = Save::load(SAMPLE).unwrap();
+        let mut panel = CharacterPanel::default();
+        panel.refresh(&save);
+        assert!(!panel.has_pending());
+        panel.choices[1][2] = 81;
+        assert!(panel.has_pending());
+        apply(&mut save, 0, 0, 77).unwrap();
+        panel.refresh(&save);
+        assert_eq!(panel.choices[0][0], 77);
+        assert_eq!(panel.choices[1][2], 81);
+        assert!(panel.has_pending());
+        apply(&mut save, 1, 2, 81).unwrap();
+        panel.refresh(&save);
+        assert!(!panel.has_pending());
+    }
+    #[test]
+    fn capacity_changes_match_independently_generated_golden_file() {
+        let mut save = Save::load(SAMPLE).unwrap();
+        let before = save.clone();
+        assert_eq!(
+            inspect(&save).unwrap()[0][0].as_ref().unwrap().values,
+            [50; 4]
+        );
+        assert!(apply(&mut save, 0, 0, 83).unwrap());
+        assert!(apply(&mut save, 1, 2, 91).unwrap());
+        assert_eq!(
+            format!("{:x}", Sha256::digest(save.bytes())),
+            "76540ade248a9f76efa6ed9a7642d9ca9b4fc3f553b6bd2206bd69b3539cab20"
+        );
+        for id in [0xd3f59a5e, 0x6296c122, 0x46f14889] {
+            assert_eq!(save.section_bytes(id), before.section_bytes(id));
+        }
+        let parsed = inspect(&save).unwrap();
+        for (person, row) in parsed.iter().enumerate() {
+            for (slot, cap) in row.iter().enumerate() {
+                let value = match (person, slot) {
+                    (0, 0) => 83,
+                    (1, 2) => 91,
+                    _ => 50,
+                };
+                assert_eq!(cap.as_ref().unwrap().values, [value; 4]);
+            }
+        }
+        assert!(!apply(&mut save, 0, 0, 83).unwrap());
+    }
+
+    #[test]
+    fn ambiguous_or_out_of_range_control_cannot_modify_other_values() {
+        let mut save = Save::load(SAMPLE).unwrap();
+        let path = format!("{STAT_ROOT}/{STAT_TABLE}/$0x92f37a48/1");
+        save.patch_section(STATS, &[(&path, Value::from(0))])
+            .unwrap();
+        let original = save.bytes();
+        assert!(apply(&mut save, 0, 0, 79).is_err());
+        assert!(apply(&mut save, 1, 0, 101).is_err());
+        assert_eq!(save.bytes(), original);
+        assert!(apply(&mut save, 1, 0, 79).unwrap());
+    }
+}

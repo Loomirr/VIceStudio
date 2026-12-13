@@ -1,0 +1,1063 @@
+//! Native story statistics. Format, labels and earned-total rules follow Save Garage 1.52.0 (NOTICE).
+use crate::save::{Save, game_hash};
+use eframe::egui;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::OnceLock,
+};
+
+const SECTION: u32 = 0x0635cbd9;
+const GROUPS: [(&str, &str); 9] = [
+    ("$0x085ee24c", "int32"),
+    ("$0x0d49085d", "float"),
+    ("$0x77096582", "bool"),
+    ("$0x21b27639", "bool"),
+    ("$0x456ae73c", "u8"),
+    ("$0xa17a2c2b", "int16"),
+    ("$0x40ee3695", "u32"),
+    ("$0x97232209", "int64"),
+    ("$0x35e4daa8", "int64"),
+];
+const OWNERS: [&str; 3] = ["story000", "charlucia", "charjason"];
+const FILTERS: [&str; 5] = ["All owners", "Story", "Lucia", "Jason", "Other"];
+
+#[derive(Deserialize)]
+struct Names {
+    bases: HashMap<u32, String>,
+    qualifiers: HashMap<u32, String>,
+    owners: HashMap<u32, String>,
+    game: HashMap<String, String>,
+    featured: HashMap<String, (String, String, String, Option<u64>)>,
+}
+fn names() -> &'static Names {
+    static NAMES: OnceLock<Names> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/stats-names.json"))
+            .expect("bundled statistics labels")
+    })
+}
+
+pub(crate) fn qualifier_name(hash: u32) -> Option<&'static str> {
+    names().qualifiers.get(&hash).map(String::as_str)
+}
+
+fn label(dictionary: &HashMap<u32, String>, hash: u32) -> String {
+    dictionary
+        .get(&hash)
+        .cloned()
+        .unwrap_or_else(|| format!("0x{hash:08X}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Scalar {
+    Int(i64),
+    Float(f64),
+    Flag(bool),
+}
+impl Scalar {
+    fn parse(kind: &str, text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        match kind {
+            "bool" => match text {
+                "true" | "1" => Ok(Self::Flag(true)),
+                "false" | "0" => Ok(Self::Flag(false)),
+                _ => Err("Choose true or false.".into()),
+            },
+            "float" => {
+                let v: f64 = text.parse().map_err(|_| "Enter a decimal number.")?;
+                if !(0.0..=1e12).contains(&v) {
+                    return Err("Enter a finite number from 0 through 1 trillion.".into());
+                }
+                // Quantize before checking dependent totals or comparing the verified token.
+                Ok(Self::Float(
+                    format!("{v:.6}")
+                        .parse()
+                        .map_err(|_| "Invalid decimal value.")?,
+                ))
+            }
+            _ => {
+                let max = match kind {
+                    "u8" => 127,
+                    "int16" => i16::MAX.into(),
+                    "u32" => u32::MAX.into(),
+                    "int32" => i32::MAX.into(),
+                    "int64" => i64::MAX,
+                    _ => return Err("Unsupported stat type.".into()),
+                };
+                let v: i64 = text
+                    .parse()
+                    .map_err(|_| format!("Enter a whole number from 0 through {max}."))?;
+                if !(0..=max).contains(&v) {
+                    return Err(format!("Enter a whole number from 0 through {max}."));
+                }
+                Ok(Self::Int(v))
+            }
+        }
+    }
+    fn token(self) -> String {
+        match self {
+            Self::Int(v) => v.to_string(),
+            Self::Float(v) => format!("{v:.6}"),
+            Self::Flag(v) => v.to_string(),
+        }
+    }
+    fn equals_sum(self, a: Self, b: Self) -> bool {
+        match (self, a, b) {
+            (Self::Int(x), Self::Int(y), Self::Int(z)) => y.checked_add(z) == Some(x),
+            (Self::Float(x), Self::Float(y), Self::Float(z)) => {
+                (x - y - z).abs() <= 1e-6_f64.max((y + z).abs() * 1e-6)
+            }
+            _ => false,
+        }
+    }
+    fn with_delta(
+        self,
+        old: Self,
+        new: Self,
+        kind: &str,
+        floor_zero: bool,
+    ) -> Result<Self, String> {
+        let err = "The edit would overflow a linked stat.";
+        match (self, old, new) {
+            (Self::Int(start), Self::Int(before), Self::Int(after)) => {
+                let sum = i128::from(start) + i128::from(after) - i128::from(before);
+                let value = if floor_zero { sum.max(0) } else { sum };
+                Self::parse(kind, &value.to_string()).map_err(|_| err.into())
+            }
+            (Self::Float(start), Self::Float(before), Self::Float(after)) => {
+                let value = start + (after - before);
+                Self::parse(
+                    kind,
+                    &(if floor_zero { value.max(0.) } else { value }).to_string(),
+                )
+                .map_err(|_| err.into())
+            }
+            _ => Err("Incompatible linked stat types.".into()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct Key {
+    group: usize,
+    base: u32,
+    qual: u32,
+    owner: u32,
+}
+struct Row {
+    key: Key,
+    value: Scalar,
+    span: Range<usize>,
+    title: String,
+    owner: String,
+    category: String,
+    unit: String,
+    cap: Option<u64>,
+    search: String,
+    locked: Option<&'static str>,
+}
+pub(crate) struct Table {
+    rows: Vec<Row>,
+    by_key: HashMap<Key, Option<usize>>,
+    categories: Vec<String>,
+}
+type Object<'a> = HashMap<&'a str, &'a RawValue>;
+fn object(raw: &RawValue) -> Result<Object<'_>, String> {
+    serde_json::from_str(raw.get()).map_err(|_| "Unsupported statistics object.".into())
+}
+fn field<'a>(obj: &Object<'a>, key: &str) -> Result<&'a RawValue, String> {
+    obj.get(key)
+        .copied()
+        .ok_or_else(|| format!("Missing statistics field {key}."))
+}
+fn array<'a, T: Deserialize<'a>>(object: &Object<'a>, key: &str) -> Result<Vec<T>, String> {
+    let Some(mut raw) = object.get(key).copied() else {
+        return Ok(vec![]);
+    };
+    if raw.get().starts_with('{') {
+        let wrapper: Object =
+            serde_json::from_str(raw.get()).map_err(|_| "Invalid typed column.")?;
+        let Some(data) = wrapper.get("$data") else {
+            return Ok(vec![]);
+        };
+        raw = data;
+    }
+    serde_json::from_str(raw.get()).map_err(|_| format!("Invalid stat column {key}."))
+}
+fn hashes(obj: &Object, key: &str) -> Result<Vec<u32>, String> {
+    array::<i64>(obj, key)?
+        .into_iter()
+        .map(|v| {
+            if (i32::MIN as i64..=u32::MAX as i64).contains(&v) {
+                Ok(v as u32)
+            } else {
+                Err("Out-of-range stat identity.".into())
+            }
+        })
+        .collect()
+}
+fn protected(key: Key) -> Option<&'static str> {
+    if crate::robberies::is_linked_stat(key.base, key.qual) {
+        return Some("Change linked location progress in Completion → Robbery progress.");
+    }
+    if crate::kenton::is_linked_stat(key.base, key.qual) {
+        return Some("Change linked dive records in Completion → Kenton’s treasures.");
+    }
+    if crate::fencing::is_linked_stat(key.base, key.qual) {
+        return Some("Change linked sale records in Completion → Fencing progress.");
+    }
+    if crate::fitness::is_linked_stat(key.base, key.qual) {
+        return Some("Change linked fitness progress in Completion → Gyms & meditation.");
+    }
+    if crate::stunts::is_linked_stat(key.base, key.qual) {
+        return Some("Change linked stunt progress in Completion → Stunts.");
+    }
+    if ["hoopfound", "hoopscored"]
+        .map(game_hash)
+        .contains(&key.base)
+        || (key.base == game_hash("totalprogressmade")
+            && key.qual == game_hash("basketballhoopalllocations"))
+    {
+        return Some("Change linked hoop progress in Completion → Basketball hoops.");
+    }
+    if [
+        "moneyownednow",
+        "moneyownednowpocket",
+        "moneyownednowbank",
+        "moneyownednowsavings",
+        "moneyownednowstash",
+    ]
+    .iter()
+    .any(|v| game_hash(v) == key.base)
+    {
+        return Some("This stat mirrors a wallet, bank or stash balance.");
+    }
+    if ["points", "rank"].iter().any(|v| game_hash(v) == key.base)
+        && [
+            "healthmax",
+            "staminamax",
+            "meleestaminamax",
+            "specialabilitymax",
+        ]
+        .iter()
+        .any(|v| game_hash(v) == key.qual)
+    {
+        return Some("Change this linked capacity on the Character tab.");
+    }
+    None
+}
+impl Table {
+    pub(crate) fn read(save: &Save) -> Result<Self, String> {
+        let bytes = save
+            .section_bytes(SECTION)
+            .ok_or("The slot has no statistics section.")?;
+        let top: Object =
+            serde_json::from_slice(bytes).map_err(|_| "Unsupported statistics section.")?;
+        let parent = object(field(&top, "$0x7a47cb05")?)?;
+        let root = object(field(&parent, "$0x0635cbd9")?)?;
+        let bases = hashes(&root, "$0x50983a95")?;
+        let quals = hashes(&root, "$0x592f1d24")?;
+        let owners = hashes(&root, "$0xe93457ea")?;
+        let mut rows: Vec<Row> = Vec::new();
+        let mut by_key = HashMap::new();
+        let mut categories = Vec::new();
+        let names = names();
+        for (group, (id, kind)) in GROUPS.iter().enumerate() {
+            let Some(gr) = root.get(id) else {
+                continue;
+            };
+            let columns = object(gr)?;
+            let base_idx = array::<usize>(&columns, "$0x92f37a48")?;
+            let qual_idx = array::<usize>(&columns, "$0x4d20ff5b")?;
+            let owner_idx = array::<usize>(&columns, "$0x46be9d78")?;
+            let values = array::<&RawValue>(&columns, "$0x450ce2f0")?;
+            if [base_idx.len(), qual_idx.len(), owner_idx.len()]
+                .iter()
+                .any(|n| *n != values.len())
+            {
+                return Err("The statistics columns have different lengths.".into());
+            }
+            for (i, token) in values.iter().enumerate() {
+                let (Some(&base), Some(&qual), Some(&owner)) = (
+                    bases.get(base_idx[i]),
+                    quals.get(qual_idx[i]),
+                    owners.get(owner_idx[i]),
+                ) else {
+                    return Err("A stat points outside its name table.".into());
+                };
+                let key = Key {
+                    group,
+                    base,
+                    qual,
+                    owner,
+                };
+                let identity = format!("{base}:{qual}:{owner}");
+                let base_name = label(&names.bases, base);
+                let q = if qual == 0 {
+                    String::new()
+                } else {
+                    label(&names.qualifiers, qual)
+                };
+                let owner_name = label(&names.owners, owner);
+                let featured = names.featured.get(&identity);
+                let game = names.game.get(&identity);
+                let fallback = if q.is_empty() {
+                    base_name.clone()
+                } else {
+                    format!("{base_name} / {q}")
+                };
+                let title = featured.map(|r| &r.0).or(game).cloned().unwrap_or(fallback);
+                let category = featured
+                    .map(|r| r.1.as_str())
+                    .unwrap_or("Other stats")
+                    .to_string();
+                let unit = featured.map(|r| r.2.clone()).unwrap_or_default();
+                let cap = featured.and_then(|r| r.3);
+                let value = match *kind {
+                    "float" => Scalar::Float(
+                        serde_json::from_str(token.get()).map_err(|_| "Invalid stored decimal.")?,
+                    ),
+                    "bool" => Scalar::Flag(
+                        serde_json::from_str(token.get()).map_err(|_| "Invalid stored switch.")?,
+                    ),
+                    _ => Scalar::Int(
+                        serde_json::from_str(token.get()).map_err(|_| "Invalid stored counter.")?,
+                    ),
+                };
+                let mut locked = protected(key);
+                if locked.is_none()
+                    && featured.is_none()
+                    && game.is_none()
+                    && !names.bases.contains_key(&base)
+                {
+                    locked = Some("The meaning of this stat has not been identified.");
+                }
+                let index = rows.len();
+                match by_key.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        let msg = Some("Two rows share this identity.");
+                        if let Some(prev) = e.insert(None::<usize>) {
+                            rows[prev].locked = msg;
+                        }
+                        locked = msg;
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(Some(index));
+                    }
+                }
+                let start = token.get().as_ptr() as usize - bytes.as_ptr() as usize;
+                let search=format!("{title} {base_name} {q} {owner_name} {category} {base:08x} {qual:08x} {owner:08x} {kind}").to_lowercase();
+                if !categories.contains(&category) {
+                    categories.push(category.clone());
+                }
+                rows.push(Row {
+                    key,
+                    value,
+                    span: start..start + token.get().len(),
+                    title,
+                    owner: owner_name,
+                    category,
+                    unit,
+                    cap,
+                    search,
+                    locked,
+                });
+            }
+        }
+        categories.sort();
+        Ok(Self {
+            rows,
+            by_key,
+            categories,
+        })
+    }
+    fn find(&self, key: Key) -> Result<Option<usize>, String> {
+        match self.by_key.get(&key) {
+            Some(None) => Err("A linked stat is ambiguous.".into()),
+            other => Ok(other.copied().flatten()),
+        }
+    }
+    fn index_for_owner(&self, base: u32, qual: u32, owner: u32) -> Result<Option<usize>, String> {
+        let mut index = None;
+        for group in 0..GROUPS.len() {
+            if let Some(next) = self.find(Key {
+                group,
+                base,
+                qual,
+                owner,
+            })? && index.replace(next).is_some()
+            {
+                return Err("A linked story statistic has multiple types.".into());
+            }
+        }
+        Ok(index)
+    }
+
+    pub(crate) fn story_value(&self, base: &str, qual: u32) -> Result<Option<Scalar>, String> {
+        self.owned_value(game_hash(base), qual, game_hash(OWNERS[0]))
+    }
+
+    pub(crate) fn owned_value(
+        &self,
+        base: u32,
+        qual: u32,
+        owner: u32,
+    ) -> Result<Option<Scalar>, String> {
+        Ok(self
+            .index_for_owner(base, qual, owner)?
+            .map(|index| self.rows[index].value))
+    }
+
+    pub(crate) fn queue_story(
+        &self,
+        changes: &mut BTreeMap<usize, Scalar>,
+        base: &str,
+        qual: u32,
+        value: Scalar,
+    ) -> Result<(), String> {
+        self.queue_owned(changes, game_hash(base), qual, game_hash(OWNERS[0]), value)
+    }
+
+    pub(crate) fn queue_owned(
+        &self,
+        changes: &mut BTreeMap<usize, Scalar>,
+        base: u32,
+        qual: u32,
+        owner: u32,
+        value: Scalar,
+    ) -> Result<(), String> {
+        let index = self
+            .index_for_owner(base, qual, owner)?
+            .ok_or("A linked statistic is missing.")?;
+        let row = &self.rows[index];
+        if std::mem::discriminant(&row.value) != std::mem::discriminant(&value) {
+            return Err("A linked story statistic has a different type.".into());
+        }
+        let value = Scalar::parse(GROUPS[row.key.group].1, &value.token())?;
+        if row.value != value {
+            changes.insert(index, value);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn integer_changes(
+        &self,
+        changes: &BTreeMap<usize, Scalar>,
+    ) -> crate::completion::IntegerChanges {
+        changes
+            .iter()
+            .filter_map(|(&index, &value)| {
+                let row = &self.rows[index];
+                let (Scalar::Int(old), Scalar::Int(new)) = (row.value, value) else {
+                    return None;
+                };
+                Some(((row.key.base, row.key.qual, row.key.owner), (old, new)))
+            })
+            .collect()
+    }
+    fn plan(&self, index: usize, new: Scalar) -> Result<BTreeMap<usize, Scalar>, String> {
+        let row = &self.rows[index];
+        if let Some(reason) = row.locked {
+            return Err(reason.into());
+        }
+        if let Some(cap) = row.cap {
+            let over = match new {
+                Scalar::Int(v) => v as u64 > cap,
+                Scalar::Float(v) => v > cap as f64,
+                Scalar::Flag(_) => false,
+            };
+            if over {
+                return Err(format!("The supported limit for {} is {cap}.", row.title));
+            }
+        }
+        let mut changes = BTreeMap::new();
+        if new == row.value {
+            return Ok(changes);
+        }
+        changes.insert(index, new);
+        let key = row.key;
+        let owners = OWNERS.map(game_hash);
+        if !owners[1..].contains(&key.owner) || matches!(new, Scalar::Flag(_)) {
+            return Ok(changes);
+        }
+        let [total, lucia, jason] = owners.map(|owner| self.find(Key { owner, ..key }));
+        if let (Some(t), Some(l), Some(j)) = (total?, lucia?, jason?) {
+            let original = self.rows[t].value;
+            if original.equals_sum(self.rows[l].value, self.rows[j].value) {
+                // Sum the revised children, even when an original float total was only approximately equal.
+                let a = changes.get(&l).copied().unwrap_or(self.rows[l].value);
+                let b = changes.get(&j).copied().unwrap_or(self.rows[j].value);
+                let zero = if matches!(a, Scalar::Int(_)) {
+                    Scalar::Int(0)
+                } else {
+                    Scalar::Float(0.)
+                };
+                let sum = a.with_delta(zero, b, GROUPS[key.group].1, false)?;
+                if sum != original {
+                    changes.insert(t, sum);
+                }
+            }
+        }
+        if key.base == 0xd5188146
+            && ["tasks", "robberies", "safe", "till", "pickups"]
+                .iter()
+                .any(|v| game_hash(v) == key.qual)
+        {
+            for group in 0..GROUPS.len() {
+                for owner in [owners[0], key.owner] {
+                    if let Some(i) = self.find(Key {
+                        group,
+                        qual: 0,
+                        owner,
+                        ..key
+                    })? {
+                        let v =
+                            self.rows[i]
+                                .value
+                                .with_delta(row.value, new, GROUPS[group].1, true)?;
+                        changes.insert(i, v);
+                    }
+                }
+            }
+        }
+        Ok(changes)
+    }
+    fn apply(
+        &self,
+        save: &mut Save,
+        revision: u64,
+        index: usize,
+        input: &str,
+    ) -> Result<usize, String> {
+        if revision != save.revision() {
+            return Err("The slot changed. Reopen the stat before applying.".into());
+        }
+        let row = self.rows.get(index).ok_or("Select a stat first.")?;
+        let changes = self.plan(index, Scalar::parse(GROUPS[row.key.group].1, input)?)?;
+        self.write_changes(save, &changes)
+    }
+
+    pub(crate) fn write_changes(
+        &self,
+        save: &mut Save,
+        changes: &BTreeMap<usize, Scalar>,
+    ) -> Result<usize, String> {
+        if changes.is_empty() {
+            return Ok(0);
+        }
+        let source = save
+            .section_bytes(SECTION)
+            .ok_or("The statistics section is missing.")?;
+        let mut spans: Vec<_> = changes
+            .iter()
+            .map(|(&i, v)| (self.rows[i].span.clone(), v.token()))
+            .collect();
+        spans.sort_by_key(|(range, _)| range.start);
+        let mut edited = Vec::with_capacity(source.len());
+        let mut pos = 0;
+        for (span, token) in spans {
+            if span.start < pos || span.end > source.len() {
+                return Err("Inconsistent statistics offsets.".into());
+            }
+            edited.extend_from_slice(&source[pos..span.start]);
+            edited.extend_from_slice(token.as_bytes());
+            pos = span.end;
+        }
+        edited.extend_from_slice(&source[pos..]);
+        let mut copy = save.clone();
+        copy.replace_section(SECTION, edited)?;
+        let readback = Table::read(&copy)?;
+        if self.rows.len() != readback.rows.len()
+            || self
+                .rows
+                .iter()
+                .zip(&readback.rows)
+                .enumerate()
+                .any(|(i, (old, got))| {
+                    old.key != got.key || changes.get(&i).copied().unwrap_or(old.value) != got.value
+                })
+        {
+            return Err("Stat readback failed. Your draft was preserved.".into());
+        }
+        *save = copy;
+        Ok(changes.len())
+    }
+}
+
+/// Record ownership after creating a stock garage vehicle. Only a matching story-wide
+/// Boolean in the existing slot is eligible; purchase counters are independent.
+pub(crate) fn mark_vehicle_owned(save: &mut Save, qualified_spec: u32) -> Result<(), String> {
+    let table = Table::read(save)?;
+    let base = game_hash("ownednow");
+    let owner = game_hash("story000");
+    let mut matches = table.rows.iter().enumerate().filter(|(_, row)| {
+        row.key.base == base && row.key.qual == qualified_spec && row.key.owner == owner
+    });
+    let Some((index, row)) = matches.next() else {
+        return Ok(());
+    };
+    if matches.next().is_some() {
+        return Err("Multiple story ownership stats match this model.".into());
+    }
+    match row.value {
+        Scalar::Flag(true) => Ok(()),
+        Scalar::Flag(false) => table
+            .apply(save, save.revision(), index, "true")
+            .map(|_| ()),
+        _ => Err("The matching vehicle ownership stat has an unsupported type.".into()),
+    }
+}
+
+#[derive(Default)]
+pub struct StatsPanel {
+    revision: u64,
+    table: Option<Result<Table, String>>,
+    query: String,
+    owner_filter: usize,
+    category: String,
+    editable_only: bool,
+    results: Vec<usize>,
+    results_page: usize,
+    selected: Option<usize>,
+    old: String,
+    input: String,
+    message: String,
+}
+impl StatsPanel {
+    pub fn has_pending(&self) -> bool {
+        self.selected.is_some() && self.old != self.input
+    }
+
+    fn filter(&mut self) {
+        self.results_page = 0;
+        let Some(Ok(table)) = &self.table else {
+            return;
+        };
+        let q = self.query.to_lowercase();
+        let terms: Vec<_> = q.split_whitespace().collect();
+        let owners = OWNERS.map(game_hash);
+        self.results = table
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let owner_match = match self.owner_filter {
+                    0 => true,
+                    4 => !owners.contains(&row.key.owner),
+                    n => row.key.owner == owners[n - 1],
+                };
+                (owner_match
+                    && (!self.editable_only || row.locked.is_none())
+                    && (self.category.is_empty() || row.category == self.category)
+                    && terms.iter().all(|term| row.search.contains(term)))
+                .then_some(i)
+            })
+            .collect();
+        // Named featured rows first; stable order within each group follows the save.
+        self.results
+            .sort_by_key(|&i| table.rows[i].category == "Other stats");
+    }
+    fn select(&mut self, i: usize) {
+        if let Some(Ok(table)) = &self.table {
+            self.selected = Some(i);
+            self.old = table.rows[i].value.token();
+            self.input.clone_from(&self.old);
+            self.message.clear();
+        }
+    }
+    pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        if self.table.is_none() || self.revision != save.revision() {
+            self.table = Some(Table::read(save));
+            self.revision = save.revision();
+            self.selected = None;
+            self.old.clear();
+            self.input.clear();
+            self.filter();
+        }
+        let heading = ui.allocate_response(egui::vec2(0., 0.), egui::Sense::hover());
+        let Some(Ok(table)) = &self.table else {
+            if let Some(Err(error)) = &self.table {
+                ui.label(error);
+            }
+            return false;
+        };
+        let mut changed_filter = false;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text("Search stats by name or ID")
+                        .desired_width(220.),
+                )
+                .changed()
+            {
+                changed_filter = true;
+            }
+            egui::ComboBox::from_id_salt("stats_owner")
+                .truncate()
+                .selected_text(FILTERS[self.owner_filter])
+                .show_ui(ui, |ui| {
+                    for (i, name) in FILTERS.iter().enumerate() {
+                        changed_filter |= ui
+                            .selectable_value(&mut self.owner_filter, i, *name)
+                            .changed();
+                    }
+                });
+            egui::ComboBox::from_id_salt("stats_category")
+                .truncate()
+                .selected_text(if self.category.is_empty() {
+                    "All categories"
+                } else {
+                    &self.category
+                })
+                .show_ui(ui, |ui| {
+                    changed_filter |= ui
+                        .selectable_value(&mut self.category, String::new(), "All categories")
+                        .changed();
+                    for cat in &table.categories {
+                        changed_filter |= ui
+                            .selectable_value(&mut self.category, cat.clone(), cat)
+                            .changed();
+                    }
+                });
+            changed_filter |= ui
+                .checkbox(&mut self.editable_only, "Editable only")
+                .changed();
+        });
+        if changed_filter {
+            self.filter();
+        }
+        let table = self.table.as_ref().unwrap().as_ref().unwrap();
+        ui.small(format!(
+            "{} matching · {} total",
+            self.results.len(),
+            table.rows.len()
+        ));
+        let mut applied = false;
+        if let Some(i) = self.selected {
+            let row = &table.rows[i];
+            crate::studio_ui::surface(12).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.strong(&row.title);
+                let units = if row.unit.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", row.unit)
+                };
+                let cap = row.cap.map(|c| format!(" · Max {c}")).unwrap_or_default();
+                ui.label(format!("{} · {}{}{}", row.owner, GROUPS[row.key.group].1, units, cap))
+                    .on_hover_text(format!("Base {:08X} / qualifier {:08X}", row.key.base, row.key.qual));
+                if let Some(reason) = row.locked {
+                    ui.label(format!("{} · {reason}", row.value.token()));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        if matches!(row.value, Scalar::Flag(_)) {
+                            ui.selectable_value(&mut self.input, "true".into(), "True");
+                            ui.selectable_value(&mut self.input, "false".into(), "False");
+                        } else {
+                            ui.add(egui::TextEdit::singleline(&mut self.input).desired_width(145.));
+                        }
+                        let pending = self.input != self.old;
+                        if ui
+                            .add_enabled(pending, crate::studio_ui::primary("Apply stat"))
+                            .clicked()
+                        {
+                            match table.apply(save, self.revision, i, &self.input) {
+                                Ok(n) => {
+                                    self.old.clone_from(&self.input);
+                                    self.message = if n == 0 {
+                                        "Value already matches.".into()
+                                    } else {
+                                        format!("Verified {n} changed stat row(s).")
+                                    };
+                                    applied = n > 0;
+                                }
+                                Err(e) => self.message = e,
+                            }
+                        }
+                        if ui
+                            .add_enabled(pending, egui::Button::new("Discard"))
+                            .clicked()
+                        {
+                            self.input.clone_from(&self.old);
+                            self.message.clear();
+                        }
+                    });
+                }
+            });
+        } else if !self.results.is_empty() {
+            ui.label("Select a stat to inspect or edit it.");
+        }
+        if !self.message.is_empty() {
+            ui.label(&self.message);
+        }
+        if self.results.is_empty() {
+            ui.label("No matching statistics.");
+            return applied;
+        }
+        ui.separator();
+        let pending = self.has_pending();
+        let mut next = None;
+        const PER_PAGE: usize = 12;
+        let pages = self.results.len().div_ceil(PER_PAGE);
+        self.results_page = self.results_page.min(pages - 1);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.results_page > 0, egui::Button::new("Previous"))
+                .clicked()
+            {
+                self.results_page -= 1;
+            }
+            ui.label(format!("Page {} of {pages}", self.results_page + 1));
+            if ui
+                .add_enabled(self.results_page + 1 < pages, egui::Button::new("Next"))
+                .clicked()
+            {
+                self.results_page += 1;
+            }
+        });
+        for &index in self
+            .results
+            .iter()
+            .skip(self.results_page * PER_PAGE)
+            .take(PER_PAGE)
+        {
+            let row = &table.rows[index];
+            let locked = if row.locked.is_some() {
+                " · Read only"
+            } else {
+                ""
+            };
+            let name = format!(
+                "{}  ·  {}  ·  {}{}",
+                row.title,
+                row.owner,
+                row.value.token(),
+                locked
+            );
+            let button = egui::Button::new(egui::RichText::new(name).size(13.))
+                .selected(self.selected == Some(index))
+                .wrap();
+            if ui
+                .add_enabled(!pending, button)
+                .on_hover_text(&row.title)
+                .clicked()
+            {
+                next = Some(index);
+            }
+        }
+        if pending {
+            ui.small("Apply or discard the current value to select another stat.");
+        }
+        if let Some(i) = next {
+            self.select(i);
+            heading.scroll_to_me(Some(egui::Align::Min));
+        }
+        applied
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    fn sample() -> Save {
+        Save::load(include_bytes!("../fixtures/stats-story.jsav")).unwrap()
+    }
+    fn apply(save: &mut Save, group: usize, offset: usize, value: &str) -> Result<usize, String> {
+        let table = Table::read(save)?;
+        let index = table
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.key.group == group)
+            .nth(offset)
+            .unwrap()
+            .0;
+        table.apply(save, save.revision(), index, value)
+    }
+    #[test]
+    fn reference_earned_and_float_bytes() {
+        for (g, row, new, count, golden) in [
+            (
+                7,
+                1,
+                "305",
+                4,
+                "c86d2f2084843dc8ab8a9d02d593a53a665e87119a736861facd2371af335b7d",
+            ),
+            (
+                1,
+                1,
+                "2.0625",
+                2,
+                "2a3178c8d93129e84236f282d37d9c5491c8a6ce3d166842bb7ca76d4f8f29d7",
+            ),
+        ] {
+            let mut save = sample();
+            assert_eq!(apply(&mut save, g, row, new).unwrap(), count);
+            assert_eq!(format!("{:x}", Sha256::digest(save.bytes())), golden);
+        }
+    }
+    #[test]
+    fn all_numeric_shapes_and_exact_large_counter() {
+        assert_eq!(
+            Scalar::parse("int64", "9007199254740993").unwrap(),
+            Scalar::Int(9007199254740993)
+        );
+        for (g, bad, good) in [
+            (2, "yes", "true"),
+            (3, "2", "false"),
+            (4, "128", "17"),
+            (5, "32768", "17"),
+            (6, "4294967296", "17"),
+            (8, "9223372036854775808", "17"),
+        ] {
+            let mut save = sample();
+            let original = save.bytes();
+            assert!(apply(&mut save, g, 0, bad).is_err());
+            assert_eq!(save.bytes(), original);
+            assert_eq!(apply(&mut save, g, 0, good).unwrap(), 1);
+        }
+        assert!(Scalar::parse("float", "NaN").is_err());
+        assert!(Scalar::parse("float", "inf").is_err());
+    }
+    #[test]
+    fn reject_protected_or_stale_rows_atomically() {
+        let mut save = sample();
+        let orig = save.bytes();
+        assert!(apply(&mut save, 7, 6, "99").unwrap_err().contains("wallet"));
+        assert!(
+            apply(&mut save, 0, 3, "2")
+                .unwrap_err()
+                .contains("Character")
+        );
+        assert!(apply(&mut save, 0, 1, "101").unwrap_err().contains("limit"));
+        assert_eq!(save.bytes(), orig);
+        let table = Table::read(&save).unwrap();
+        let rev = save.revision();
+        apply(&mut save, 0, 1, "4").unwrap();
+        let already_edited = save.bytes();
+        assert!(table.apply(&mut save, rev, 0, "83").is_err());
+        assert_eq!(save.bytes(), already_edited);
+    }
+    #[test]
+    fn search_and_character_filter() {
+        let save = sample();
+        let mut panel = StatsPanel {
+            table: Some(Table::read(&save)),
+            query: "side tasks".into(),
+            owner_filter: 2,
+            ..Default::default()
+        };
+        panel.filter();
+        assert_eq!(panel.results.len(), 1);
+        panel.select(panel.results[0]);
+        assert_eq!(panel.old, "3");
+        panel.input = "4".into();
+        assert!(panel.has_pending());
+    }
+
+    #[test]
+    fn malformed_columns_and_duplicate_companions_refuse_edits() {
+        let mut save = sample();
+        let mut json = save.section_json(SECTION).unwrap();
+        let group = &mut json["$0x7a47cb05"]["$0x0635cbd9"]["$0x085ee24c"];
+        // Duplicate the game-wide row for the same count. Editing Lucia must refuse
+        // both candidate total rows, including when she has a unique stat herself.
+        for key in ["$0x92f37a48", "$0x4d20ff5b", "$0x46be9d78", "$0x450ce2f0"] {
+            let col = group[key]["$data"].as_array_mut().unwrap();
+            col.push(col[0].clone());
+        }
+        save.replace_section(SECTION, serde_json::to_vec(&json).unwrap())
+            .unwrap();
+        let before = save.bytes();
+        assert!(
+            apply(&mut save, 0, 1, "5")
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        assert_eq!(before, save.bytes());
+        json["$0x7a47cb05"]["$0x0635cbd9"]["$0x085ee24c"]["$0x450ce2f0"]["$data"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        save.replace_section(SECTION, serde_json::to_vec(&json).unwrap())
+            .unwrap();
+        assert!(Table::read(&save).err().unwrap().contains("lengths"));
+    }
+
+    #[test]
+    fn independent_story_count_survives_a_character_edit() {
+        let mut save = sample();
+        apply(&mut save, 0, 0, "14").unwrap();
+        assert_eq!(apply(&mut save, 0, 1, "4").unwrap(), 1);
+        let table = Table::read(&save).unwrap();
+        assert_eq!(table.rows[0].value, Scalar::Int(14));
+    }
+
+    #[test]
+    fn garage_ownership_updates_only_an_existing_unique_story_boolean() {
+        use serde_json::json;
+        let spec = game_hash("baller_base_spec");
+        let mut save = sample();
+        let mut stats = json!({"$0x7a47cb05":{"$0x0635cbd9":{
+            "$0x50983a95":[game_hash("ownednow")], "$0x592f1d24":[spec,game_hash("other_base_spec")],
+            "$0xe93457ea":[game_hash("story000"),game_hash("charlucia")],
+            "$0x77096582":{"$0x92f37a48":[0,0,0], "$0x4d20ff5b":[0,1,0], "$0x46be9d78":[1,0,0], "$0x450ce2f0":[false,false,false]}
+        }}});
+        save.replace_section(SECTION, serde_json::to_vec(&stats).unwrap())
+            .unwrap();
+        let original = save.bytes();
+        mark_vehicle_owned(&mut save, game_hash("unknown_base_spec")).unwrap();
+        assert_eq!(save.bytes(), original);
+        mark_vehicle_owned(&mut save, spec).unwrap();
+        let vals = |s: &Save| {
+            Table::read(s)
+                .unwrap()
+                .rows
+                .into_iter()
+                .map(|r| r.value)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            vals(&save),
+            [Scalar::Flag(false), Scalar::Flag(false), Scalar::Flag(true)]
+        );
+        let after = save.bytes();
+        mark_vehicle_owned(&mut save, spec).unwrap();
+        assert_eq!(save.bytes(), after);
+
+        // Simultaneous different typed groups sharing the ownership triple are ambiguous.
+        let root = &mut stats["$0x7a47cb05"]["$0x0635cbd9"];
+        root["$0x085ee24c"] =
+            json!({"$0x92f37a48":[0],"$0x4d20ff5b":[0],"$0x46be9d78":[0],"$0x450ce2f0":[0]});
+        let duplicate = serde_json::to_vec(&stats).unwrap();
+        save.replace_section(SECTION, duplicate).unwrap();
+        let before = save.bytes();
+        assert!(
+            mark_vehicle_owned(&mut save, spec)
+                .unwrap_err()
+                .contains("Multiple")
+        );
+        assert_eq!(save.bytes(), before);
+        stats["$0x7a47cb05"]["$0x0635cbd9"]
+            .as_object_mut()
+            .unwrap()
+            .remove("$0x77096582");
+        save.replace_section(SECTION, serde_json::to_vec(&stats).unwrap())
+            .unwrap();
+        let before = save.bytes();
+        assert!(
+            mark_vehicle_owned(&mut save, spec)
+                .unwrap_err()
+                .contains("type")
+        );
+        assert_eq!(save.bytes(), before);
+    }
+
+
+}

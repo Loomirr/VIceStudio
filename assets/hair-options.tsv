@@ -1,0 +1,169 @@
+# Character / kit / scalp slot / source / name. See NOTICE and CREDITS.md.
+# Catalogue and game looks: Save Garage 1.52.0 itemcatalog.py, storyhair.py and hairdata.py.
+# Named models: public save-format reference f58d100, items.tsv; matching character model and game label.
+J	4c4ecae2	style	catalogue	Layered Flow
+J	6324c736	style	catalogue	Caesar Cut
+J	98834a42	style	catalogue	Beachy Waves
+J	a0fb660a	style	named model	Skin Fade Buzz Cut
+J	ae3d0233	style	catalogue	Messy Fringe Side Swept
+J	c81a2fcb	style	named model	Long Slick Back
+J	ca00e972	colour	catalogue	Dark Brown
+J	cc9f8ab2	style	catalogue	Crew Cut
+J	cce8414e	style	catalogue	Induction Cut
+J	e2e1e38b	style	catalogue	Shaggy Side Fringe
+L	02851771	colour	game look	Copper Brown
+L	090ccd62	style	catalogue	Sleek Braided Cornrows
+L	0a04cd26	style	catalogue	Flicked Bob & Top Braids
+L	0e566bda	colour	game look	Lilac
+L	1121b4aa	colour	game look	Vivid Copper Brown
+L	15a16cb0	style	story	Curly side ponytail
+L	18661102	colour	catalogue	Light Blonde
+L	1b4a8b04	style	story	Braided high bun
+L	1b4dbfc8	style	catalogue	Long Wavy Side Part
+L	27cb6724	style	catalogue	Floral Bun & Wavy Framing
+L	41dd638c	style	catalogue	Adorn Print
+L	42a9a6b5	colour	catalogue	Intense Blonde Balayage
+L	45cbd48b	style	story	Sleek high ponytail
+L	6680f06e	style	story	Long braid
+L	6b5d21de	colour	catalogue	Platinum Blonde
+L	89a8d826	style	catalogue	Voluminous Curly Lob
+L	9ab945d0	style	catalogue	Undercut Curly Bob
+L	a187dec1	style	story	Chapter 2 waves
+L	a1d959d6	style	story	Curly low ponytail
+L	a6beb8f3	style	game look	Wavy Ponytail
+L	ae3555cf	style	catalogue	Cecilia Chop
+L	afa8b4c2	colour	catalogue	Intense Dark Brown
+L	afbc682d	style	story	Messy curly loose bun
+L	b9691420	colour	game look	Story dark
+L	bd0ee48c	style	catalogue	Dutch Braids
+L	c03607ff	style	catalogue	Leopard Print
+L	c3705dc9	style	story	Default ponytail
+L	cad7df59	style	catalogue	Side Part Curly Bob
+L	d5ce1398	style	catalogue	Short Slick Back
+L	deea2f5c	style	catalogue	Straight Bob
+L	e2fdc745	style	catalogue	High Top Knot & Bangs
+L	e5b081a3	style	catalogue	Straight Classic
+L	f7d5f3de	style	story	Mid-length wavy ponytail
+L	fbe074e4	style	game look	90s Beachy Waves
+L	fc0bf729	style	catalogue	Shoulder Length Textured Bob
+L	fc48b3fd	colour	game look	Light Brown
+# Salon menu matches: GTA6Help, https://gta6help.com/clothing/ and /api/clothing/appearance/, read 2026-12-07.
+# Cross-checked against Save Garage 1.52.0 gamewardrobeitems, gamenames, hairdata and itemcatalog; unique game labels, character-exclusive salon entries, scalp-style kits only.
+J	0776d216	style	Salon name match	Two-Tone Faux Hawk
+J	0ad3d798	style	Salon name match	Aqua Blue Twinkle Buzz Cut
+J	1037c777	style	Salon name match	Beaded Cornrows Fade
+J	1a89f2ea	style	Salon name match	Wavy Slick Back
+J	1fd12783	style	Salon name match	Flat Top Mullet
+J	25c88d91	style	Salon name match	Rainbow Kitsch Buzz Cut
+J	2800ef5a	style	Salon name match	Tousled Quiff
+J	28d014d8	style	Salon name match	Broken Line Faux Hawk
+J	30d31103	style	Salon name match	Platinum Undercut Mullet
+J	30e2175c	style	Salon name match	Red Tiger Buzz Cut
+J	317da28b	style	Salon name match	Rose Buzz Cut
+J	3697b067	style	Salon name match	Surgical Line Faux Hawk
+J	3a9d2ad2	style	Salon name match	Neon Yellow Web Buzz Cut
+J	3b76e107	style	Salon name match	Skullet
+J	3cf07332	style	Salon name match	Backswept Spiky
+J	43376406	style	Salon name match	Close Sides Tousled Quiff
+J	43404776	style	Salon name match	Shaggy Mullet
+J	448d8e9b	style	Salon name match	Intense Platinum Flat Top
+J	49424d94	style	Salon name match	Scalp Web Buzz Cut
+J	4bccdd45	style	Salon name match	Long Straightened
+J	4d45ddc3	style	Salon name match	Intersected Line Faux Hawk
+J	4fb4048f	style	Salon name match	Skinny Box Braids
+J	5437de07	style	Salon name match	Fluoro Web Buzz Cut
+J	55ea8b7b	style	Salon name match	Red Braided Cornrows Top Knot
+J	56d3ee57	style	Salon name match	Star Dazzle Buzz Cut
+J	5b6e6ff1	style	Salon name match	Undercut Slick Back
+J	645aa814	style	Salon name match	Long Straight Ear Tuck
+J	684bd597	style	Salon name match	Blonde-Brown Side Part Curtains
+J	6dece159	style	Salon name match	Flat Top
+J	73dc9fb7	style	Salon name match	Mullet Faux Hawk
+J	755eaf1b	style	Salon name match	High Fade Side Swept
+J	7d4f9f5e	style	Salon name match	Faux Hawk
+J	8b49eecc	style	Salon name match	Light Blonde Wavy Spikes
+J	8efb448a	style	Salon name match	Backswept Mullet
+J	963f2722	style	Salon name match	Flowing Off-Center Part
+J	99b2e8fc	style	Salon name match	Platinum Surgical Line Buzz Cut
+J	99f3dad5	style	Salon name match	Shaggy Rock Star
+J	9a08ddde	style	Salon name match	Crew Cut & Light Spikes
+J	a0803a27	style	Salon name match	French Crop
+J	a16f66bc	style	Salon name match	Tied Box Braids
+J	a21a9b35	style	Salon name match	Slick Back Ear Tuck
+J	a4c2048e	style	Salon name match	Blue Snakeskin Buzz Cut
+J	a5b50d5c	style	Salon name match	Zebra Stripes Buzz Cut
+J	ab945cbe	style	Salon name match	Undercut Top Knot
+J	b54c9127	style	Salon name match	90s Preppy
+J	c128c443	style	Salon name match	Blue Stars Buzz Cut
+J	c176c4e7	style	Salon name match	Flames Buzz Cut
+J	c25487c9	style	Salon name match	Straight Quiff
+J	c3b55dbd	style	Salon name match	Spiky Fringe Flick
+J	c8c8b6d7	style	Salon name match	Straight Rear Knot
+J	c973cdf1	style	Salon name match	Single Heart Buzz Cut
+J	d6b0b4d1	style	Salon name match	Mid Length Wavy Ear Tuck
+J	d710692a	style	Salon name match	Hot Rod Flames Buzz Cut
+J	d86ed7cb	style	Salon name match	Textured Bed Head
+J	d8c4d7b9	style	Salon name match	Shaved Close Mohawk
+J	db488b59	style	Salon name match	Textured Spiky
+J	dbf7cd16	style	Salon name match	Front Swept Textured Faux Hawk
+J	e1040419	style	Salon name match	Green Scorpion Faux Hawk
+J	e13b8318	style	Salon name match	Neon Pink Brain Buzz Cut
+J	e6a55669	style	Salon name match	Black Web Fade & Mohawk
+J	e77f53fc	style	Salon name match	Side Part Curtains
+J	e8159104	style	Salon name match	Sharp Line Design Buzz Cut
+J	ebf192e4	style	Salon name match	Ear Web Buzz Cut
+J	f002201b	style	Salon name match	Messy Mullet
+J	fbbf3287	style	Salon name match	Angular Lines Buzz Cut
+J	fc9ebb2e	style	Salon name match	Rainbow Sessanta Nove Buzz Cut
+J	ff092f84	style	Salon name match	Zigzag Cornrows
+L	0099fbbc	style	Salon name match	Platinum-Pink Ombré Straight Lob
+L	04978c49	style	Salon name match	Long Straight Ponytail
+L	0532d9d4	style	Salon name match	Wavy High Ponytail & Braids
+L	07f3877b	style	Salon name match	Bun & Asymmetrical Side Fringe
+L	0c517518	style	Salon name match	Wavy High Ponytail
+L	140a2f46	style	Salon name match	Straight Lob & Wide Headband
+L	1435edb4	style	Salon name match	Undercut Pixie Cut
+L	32e4d122	style	Salon name match	Short Ponytail & Bangs
+L	36daeace	style	Salon name match	Top Knot & Twist Framing
+L	419ffb4e	style	Salon name match	Two Hearts Buzz Cut
+L	4c940760	style	Salon name match	Straight High Ponytail
+L	5063c02a	style	Salon name match	Choppy Mullet
+L	57dca7c7	style	Salon name match	Pink Tiger Buzz Cut
+L	59a05b59	style	Salon name match	Straight Middle Part Clipped
+L	59a58b7f	style	Salon name match	Long Wavy & Loose Bun
+L	61adddbe	style	Salon name match	Rose High Twin Buns
+L	69d7cbbd	style	Salon name match	Black Ear Web Buzz Cut
+L	75e3010b	style	Salon name match	High Loose Bun & Wavy Framing
+L	78a96960	style	Salon name match	Cheetah Hearts Buzz Cut
+L	79c707cf	style	Salon name match	Loose Bun & Stray Curls
+L	8092d98e	style	Salon name match	Goddess Box Braids
+L	877ba630	style	Salon name match	Dutch Braid Cornrows
+L	8bfe8fc2	style	Salon name match	French Braid Updo
+L	8f1ea0da	style	Salon name match	Spiky Twin Buns
+L	8fa094ef	style	Salon name match	Spiky Bun
+L	9121fb18	style	Salon name match	Wavy Topknot
+L	9321322f	style	Salon name match	Short Undercut High Ponytail
+L	990817b3	style	Salon name match	Voluminous Curls
+L	acbf2958	style	Salon name match	Pixie Cut
+L	b213371a	style	Salon name match	Shoulder Length Wavy Side Part
+L	b82fe78d	style	Salon name match	Curly High Bun & Center Part
+L	b85b7b98	style	Salon name match	Long Curly Ponytail
+L	bd5de29f	style	Salon name match	Spiky Bun & Framing
+L	bf6ff707	style	Salon name match	Sleek Bun
+L	bf9d1d54	style	Salon name match	Long Straight & Loose Bun
+L	c0c178e0	style	Salon name match	Long Braided Cornrows
+L	c803c0b1	style	Salon name match	Long High-Volume Center Part
+L	cc198669	style	Salon name match	High Ponytail & Loose Strands
+L	cdb118a2	style	Salon name match	Lilac-Brown 90s Beachy Waves
+L	cfaef1ba	style	Salon name match	Thick Cornrows & Low Bun
+L	d037834b	style	Salon name match	Long Wavy & Choppy Bangs
+L	db36e947	style	Salon name match	Curly Pixie Cut
+L	e177ac06	style	Salon name match	Shaggy Ear Tuck
+L	e2796878	style	Salon name match	Wavy Pixie Cut
+L	eac54d48	style	Salon name match	Tousled Lob & Bangs
+L	f1cc5e21	style	Salon name match	Straight Lob
+L	f2dd4d8d	style	Salon name match	Messy Ponytail & Bangs
+L	f37f3a4b	style	Salon name match	Short Straight Ponytail
+L	f627ee5c	style	Salon name match	Shoulder Length Swept Back
+L	fa00b62e	style	Salon name match	Bun & Forehead Curl
+L	fe4ada00	style	Salon name match	High Top Ponytail & Baby Hair

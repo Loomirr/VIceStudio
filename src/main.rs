@@ -1,0 +1,95 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod appearance;
+mod armory;
+mod cards;
+mod catalog;
+mod character;
+mod collectibles;
+mod compendium;
+mod completion;
+mod completion_progress;
+mod contacts;
+mod discovery_compendium;
+mod fencing;
+mod fitness;
+mod funds;
+mod garage;
+mod hoops;
+mod import_picker;
+mod kenton;
+mod map_reveal;
+mod model_view;
+mod package;
+mod paint_palette;
+mod phone_customization;
+mod privacy;
+mod respray_catalog;
+mod return_check;
+mod robberies;
+mod save;
+mod save_browser;
+mod session;
+mod stats;
+mod studio_ui;
+mod stunts;
+mod tattoos;
+mod transfer;
+mod upload_inventory;
+mod upload_zip;
+mod vehicle_compendium;
+mod wardrobe;
+mod world;
+mod xbox_asav;
+mod xbox_backup;
+mod xbox_backup_ui;
+#[cfg(windows)]
+mod xbox_conversion;
+
+fn main() -> eframe::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--mascot-copy")) {
+        match wardrobe::mascot_export::run(args.collect()) {
+            Ok(summary) => println!("{summary}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    let icon = image::load_from_memory(include_bytes!("../assets/art/app-icon.png"))
+        .expect("bundled window icon")
+        .into_rgba8();
+    let (width, height) = icon.dimensions();
+    let width_hint = 1280.;
+    #[cfg(feature = "ui-capture")]
+    let width_hint = std::env::var("VICE_STUDIO_PREVIEW_WIDTH")
+        .ok()
+        .and_then(|width| width.parse::<f32>().ok())
+        .map_or(width_hint, |width| width.clamp(640., 1600.));
+    let height_hint = 820.;
+    #[cfg(feature = "ui-capture")]
+    let height_hint = std::env::var("VICE_STUDIO_PREVIEW_HEIGHT")
+        .ok()
+        .and_then(|height| height.parse::<f32>().ok())
+        .map_or(height_hint, |height| height.clamp(500., 1200.));
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title("VIce Studio")
+            .with_icon(eframe::egui::IconData {
+                rgba: icon.into_raw(),
+                width,
+                height,
+            })
+            .with_inner_size([width_hint, height_hint])
+            .with_min_inner_size([640.0, 500.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "VIce Studio",
+        options,
+        Box::new(|cc| Ok(Box::new(app::Studio::new(cc)))),
+    )
+}

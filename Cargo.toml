@@ -1,0 +1,31 @@
+[package]
+name = "vice-studio"
+version = "0.16.37"
+edition = "2024"
+publish = false
+license-file = "LICENSE"
+repository = "https://github.com/Loomirr/VIceStudio"
+default-run = "vice-studio"
+
+[features]
+ui-capture = []
+
+[dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
+sha2 = { version = "0.10", features = ["compress"] }
+tempfile = "3"
+zip = { version = "2.4", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

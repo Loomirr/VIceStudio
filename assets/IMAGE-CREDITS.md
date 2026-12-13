@@ -1,0 +1,40 @@
+# VIce Studio image credits
+
+VIce Studio uses temporary VIce Capture branding by Loomirr, original interface icons drawn in Rust, published GTA VI screenshots and credited item renders. Screenshots and renders belong to their respective owners and are separate from the code license.
+
+- **Overview background** — GTA VI Trailer 1 street footage by Rockstar Games, as published by [Sportskeeda](https://www.sportskeeda.com/gta/is-gta-6-based-florida-uncanny-references).
+- **Lucia portrait** — Rockstar Games screenshot, as published by [indy100](https://www.indy100.com/gaming/gta-6-reaction-how-much-cost-to-make-development-release-date-trailer-screenshots-gameplay).
+- **Jason portrait** — Rockstar Games screenshot, as published by [PC Gamer](https://www.pcgamer.com/gta-6-trailers-release-date-gameplay-details/).
+- **Dubsta preview** — GTA VI gameplay screenshot from [PC Gamer’s Dubsta guide](https://www.pcgamer.com/games/grand-theft-auto/gta-6-benefactor-dubsta-location/).
+- **Itali RSX** — in-game driveway photo from [Heist Notes](https://heistnotes.net/cars/grotti-itali-rsx/).
+- **Growler** — GTA VI gameplay screenshot from [GamesRadar+](https://www.gamesradar.com/games/grand-theft-auto/gta-6-growler-pink-porsche/).
+- **Emerus** — GTA VI gameplay screenshot from [PC Gamer’s vehicle guide](https://www.pcgamer.com/games/grand-theft-auto/gta-6-cars-list/).
+- **Thrax** — GTA VI gameplay screenshot from [PC Gamer’s Thrax guide](https://www.pcgamer.com/games/grand-theft-auto/gta-6-truffade-thrax-andrew-node-no-flusher/).
+- **Duke 1922, Girardi ES9, Klose K17, Hawk & Little Mediator, Hawk & Little .38, Wortham WCR1, Duke Mustang .357, Fortune & Son Gorse 425, Fortune & Son Moreland 850, Duke 556, Scorpio Nipper .38, Shrewsbury Hobo, and Shrewsbury Drifter** — weapon shop and close-up gameplay captures, published by [GTA6DATA](https://gta6data.com/gta-6-weapon-names-and-evidence/).
+- **Lucia’s Trickster Sweatshirt in Sun Bleached Yellow** — Bargain World gameplay capture, published by [GTA Vice Guides](https://www.gtaviceguides.com/missions/how-do-i-look/).
+- **Lucia’s Backless Halterneck Mini Dress in Leopard Print** — r0gues_fr0ntier, [GTA Town](https://gtatown.com/style/outfits/leopard-print-halter-mini-dress-bd2e5).
+- **Lucia’s Satin Slip Dress in Green Tartan Plaid** — SixStash, [GTA Town](https://gtatown.com/style/outfits/green-plaid-slip-dress-80fac).
+- **Lucia’s Graphic Patches Biker Jacket in Black Distressed Leather** — Venim, [GTA Town](https://gtatown.com/style/outfits/black-biker-jacket-pink-crop-top-4107d).
+- **Lucia’s Retro Menslaughter T-Shirt in Stained White** — creepybro, [GTA Town](https://gtatown.com/style/outfits/menslaughter-tee-and-cuffed-denim-shorts-f1ba1).
+- **Lucia’s Scared Shit Coveralls in Red** — Stahtistics_, [GTA Town](https://gtatown.com/style/outfits/red-coveralls-and-black-boots-ba892).
+
+GTA VI imagery © Rockstar Games / Take-Two Interactive. Some catalogue entries link to public image references. VIce Studio displays original category icons when an entry has no bundled screenshot.
+
+## Catalogue image coverage
+
+| Group | Catalogue rows | Local previews | External image links |
+| --- | ---: | ---: | ---: |
+| Clothing | 5,106 | 2,178 | 2,178 |
+| Hair | 235 | 169 | 169 |
+| Outfits | 52 | 0 | 0 |
+| Special builds | 54 | 0 | 0 |
+| Vehicles | 334 | 263 | 267 |
+| Weapons | 88 | 82 | 82 |
+
+Counts describe the catalogue rows. The individual editors have additional options, including tattoos, weapon parts and vehicle parts. External references are available as links from catalogue details.
+
+The Armory and Garage show model references. See the [model image index](model-photos.tsv) for the per-item GTA Wiki file pages. These do not depict the upgrades on a specific save.
+
+The [garment index](garment-photos.tsv) matches 2,172 watermarked GTAFits.com item renders to item ID and character, with 1,134 for Lucia and 1,038 for Jason. The [GTA6 Fits catalogue](https://gta6fashion.com/catalogue) provides the item pages. The remaining six clothing previews come from the screenshots credited above.
+
+Salon thumbnails come from [NiaMeowDB](https://meowdb.com/gta6/barbers) via [GameMapa](https://gamemapa.com/en/gta-6/tools/style/). The [photo index](salon-photos.tsv) records each style ID, character, shop name and original filename. The 3D paint sample is original VIce geometry.

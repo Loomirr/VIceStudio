@@ -1,0 +1,107 @@
+use std::{env, fs, path::PathBuf};
+
+fn main() {
+    println!("cargo:rerun-if-changed=assets/model-photos.tsv");
+    let mut models = String::from("&[\n");
+    let mut prev = String::new();
+    for l in fs::read_to_string("assets/model-photos.tsv")
+        .unwrap()
+        .lines()
+    {
+        let parts: Vec<_> = l.split('\t').collect();
+        let [id, filename, url] = parts.as_slice() else {
+            panic!("image index")
+        };
+        assert!(*id > prev.as_str() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
+        assert!(*filename == format!("{id}.jpg") || *filename == format!("{id}.png"));
+        assert!(url.starts_with("https://gta.wiki/w/File:") && url.contains("GTAVI"));
+        prev = id.to_string();
+        models.push_str(&format!(r#"("{id}",{url:?},include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),"/assets/art/models/{filename}")).as_slice()),"#));
+    }
+    models.push(']');
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("models.rs"),
+        models,
+    )
+    .unwrap();
+    println!("cargo:rerun-if-changed=assets/garment-photos.tsv");
+    let mut table = String::from("&[\n");
+    let mut prev = String::new();
+    for line in fs::read_to_string("assets/garment-photos.tsv")
+        .unwrap()
+        .lines()
+    {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [id, owner, slug] = fields.as_slice() else {
+            panic!("garment index")
+        };
+        assert!(id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit()) && *id > prev.as_str());
+        prev = id.to_string();
+        assert!(matches!(*owner, "lucia" | "jason"));
+        assert!(
+            slug.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        );
+        table.push_str(&format!(r#"("{id}","{owner}","https://gta6fashion.com/items/{slug}",include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),"/assets/art/garments/{id}.webp")).as_slice()),"#));
+    }
+    table.push(']');
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("garments.rs"),
+        table,
+    )
+    .unwrap();
+    println!("cargo:rerun-if-changed=assets/salon-photos.tsv");
+    let mut photos = String::from("match (id, owner) {\n");
+    for line in fs::read_to_string("assets/salon-photos.tsv")
+        .unwrap()
+        .lines()
+    {
+        let mut fields = line.split('\t');
+        let id = fields.next().unwrap();
+        let owner = fields.next().unwrap();
+        assert!(id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(matches!(owner, "lucia" | "jason"));
+        photos.push_str(&format!(
+            r#"("{id}", "{owner}") => Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/art/salon/{id}.webp")).as_slice()),"#
+        ));
+    }
+    photos.push_str("_ => None }");
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("salon.rs"),
+        photos,
+    )
+    .unwrap();
+    if env::var("TARGET")
+        .unwrap_or_default()
+        .ends_with("windows-msvc")
+    {
+        println!("cargo:rerun-if-changed=assets/studio.rc");
+        println!("cargo:rerun-if-changed=assets/art/app-icon.ico");
+        let mut tools = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+            .map(|p| p.join("rc.exe"))
+            .collect::<Vec<_>>();
+        if let Some(base) = env::var_os("ProgramFiles(x86)") {
+            let kits = PathBuf::from(base).join("Windows Kits/10/bin");
+            if let Ok(kits) = fs::read_dir(kits) {
+                let mut versions: Vec<_> = kits
+                    .flatten()
+                    .map(|e| e.path().join("x64/rc.exe"))
+                    .collect();
+                versions.sort_by(|a, b| b.cmp(a));
+                tools.extend(versions);
+            }
+        }
+        if let Some(rc) = tools.into_iter().find(|p| p.is_file()) {
+            let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("studio.res");
+            let status = std::process::Command::new(rc)
+                .arg("/nologo")
+                .arg("/fo")
+                .arg(&out)
+                .arg("assets/studio.rc")
+                .status()
+                .expect("run Windows resource compiler");
+            assert!(status.success(), "compile VIce icon resource");
+            println!("cargo:rustc-link-arg-bin=vice-studio={}", out.display());
+        }
+    }
+}

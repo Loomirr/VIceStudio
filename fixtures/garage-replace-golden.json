@@ -1,0 +1,58 @@
+[
+  {
+    "title": "Police '19 Buffalo",
+    "sha256": "f1ac93e5be0c3ee3f0e8c0081690df279ce9fb3d8dafb76d920a9aa9904d0f1e",
+    "sections": {
+      "3556088414": "05bd9530717488c56b3d94acb76eaff62f1ad276b74eea754d95e720a3fa489f",
+      "2119620164": "fd4f24005e6b130c2ac43ff3b939084986c88a818a75959d8b88957a1f97ac0b"
+    }
+  },
+  {
+    "title": "Police Lowline",
+    "sha256": "53aeb80cf53e5b314150c5be840d97cba4de1e173012662ba040616c1c9ed117",
+    "sections": {
+      "3556088414": "10c4c47ac278e0adfbde128d5892c5aa20e0d178aaed6aea2900faa236fd91bc",
+      "2119620164": "c396e78e793fd3412d316ff553f3cdaaeecfb0e5fd732ecefc853a8113f67a8e"
+    }
+  },
+  {
+    "title": "Police Tempesta",
+    "sha256": "a3735cfa521229c3ef64e6620eff9db0943ae0dcc500cec314c3d7a43e767fc1",
+    "sections": {
+      "3556088414": "1fbb703e099e47352bf1eef776837008ed7d83cd0e32523f0d7c6c461b8cb60b",
+      "2119620164": "ab63f7f776fe65e18fea07c29500ffdcd1ce6f6da21db980f3b51b043ed70cb8"
+    }
+  },
+  {
+    "title": "Enforcer Coquette",
+    "sha256": "6cf9c626042fc3d995c017b8045b28b9da8ead143dcab6dad4db9f6fdf95509c",
+    "sections": {
+      "3556088414": "5efed650fd8532a9ed2600da9be77ebe3c8a178a3bd5c7454578a40505097a14",
+      "2119620164": "1f49ea14b8fe3e98b9f90e49921a8a6b1adb1c548fca2d49f1cf6cb8de19ff3c"
+    }
+  },
+  {
+    "title": "Valiant Tempesta",
+    "sha256": "4e488d2224d767d8f9cf387e35ae42f31bacca39cd45c2531c9ba3e0912bf2d7",
+    "sections": {
+      "3556088414": "bef0c6f5f3470dd2e1d151232b26c0d826b7c27ddfae36b79adbca180e1c9ae9",
+      "2119620164": "e7ce4787dd15d0e1da482b6f525623fa045aa70b85b43c6d824309b6d785c566"
+    }
+  },
+  {
+    "title": "Police '19 Buffalo slicktop (config 7)",
+    "sha256": "eb40d33215d94c3abf50609491f69e2c60ed376e099b359975f0279dfcfe408f",
+    "sections": {
+      "3556088414": "05bd9530717488c56b3d94acb76eaff62f1ad276b74eea754d95e720a3fa489f",
+      "2119620164": "311246f5c2d06a5fd507ca6573c18efe245d7498f0edf91770063c35c3ec3ba1"
+    }
+  },
+  {
+    "title": "'88 Comet",
+    "sha256": "2638408532a353d281ad61aab9ec433e21815a9d9b839ac8c7b6d24055af253f",
+    "sections": {
+      "3556088414": "a50ef96b8591160b462d0c3b8ddf09027f32c686715e4fbf17c89761a764706f",
+      "2119620164": "e83a53c9e822a502f408328755fc995602e3427939d1045516a4dd61696fd1dd"
+    }
+  }
+]

@@ -1,0 +1,257 @@
+use super::super::Piece;
+use super::{
+    Draft, NpcBrowser, Owner, Wardrobe, garment_category, garment_name, menu, npc_clothing,
+    state_name,
+};
+use eframe::egui;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+struct Source {
+    id: &'static str,
+    kind: npc_clothing::Kind,
+    title: String,
+    terms: String,
+}
+
+struct Row {
+    piece: Piece,
+    category: &'static str,
+    terms: String,
+    sources: Vec<usize>,
+}
+struct Index {
+    by_owner: BTreeMap<Owner, Vec<Row>>,
+    sources: Vec<Source>,
+}
+
+fn index() -> &'static Index {
+    static DATA: OnceLock<Index> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let mut sources = vec![];
+        let mut groups = BTreeMap::<(Owner, Piece), Vec<usize>>::new();
+        for outfit in npc_clothing::outfits() {
+            let title = match &outfit.label {
+                Some(label) => format!("{} · {label}", outfit.name),
+                None => format!("{} · #{}", outfit.name, outfit.outfit),
+            };
+            let alias = if outfit.id == "dook" { "duke" } else { "" };
+            let id = sources.len();
+            sources.push(Source {
+                id: &outfit.id,
+                kind: outfit.kind,
+                terms: format!("{} {} {}", outfit.name, outfit.id, alias).to_lowercase(),
+                title,
+            });
+            for p in outfit.pieces() {
+                let rows = groups.entry((outfit.body, p)).or_default();
+                if rows.last() != Some(&id) {
+                    rows.push(id);
+                }
+            }
+        }
+        let mut by_owner = BTreeMap::<Owner, Vec<Row>>::new();
+        for ((owner, piece), sources) in groups {
+            let category = garment_category(piece.garment, owner);
+            let name = garment_name(piece.garment, owner);
+            let alias = if category == "Bottoms" {
+                "pants trousers"
+            } else {
+                ""
+            };
+            let terms = format!(
+                "{name} {category} {alias} {:08X} {:08X} {}",
+                piece.garment,
+                piece.state,
+                state_name(piece.state)
+            )
+            .to_lowercase();
+            by_owner.entry(owner).or_default().push(Row {
+                piece,
+                category,
+                terms,
+                sources,
+            });
+        }
+        for rows in by_owner.values_mut() {
+            rows.sort_by(|a, b| {
+                (a.category == "Unidentified", a.category, &a.terms).cmp(&(
+                    b.category == "Unidentified",
+                    b.category,
+                    &b.terms,
+                ))
+            });
+        }
+        Index { by_owner, sources }
+    })
+}
+
+impl Index {
+    fn search(
+        &self,
+        owner: Owner,
+        kind: Option<npc_clothing::Kind>,
+        category: Option<&str>,
+        query: &str,
+        cast_id: Option<&str>,
+    ) -> Vec<(&Row, &Source)> {
+        let terms: Vec<_> = query
+            .split_whitespace()
+            .map(|term| term.strip_prefix("0x").unwrap_or(term))
+            .collect();
+        self.by_owner[&owner]
+            .iter()
+            .filter(|row| category.is_none_or(|c| row.category == c))
+            .filter_map(|row| {
+                // Require the same source for all name tokens. Shared items may occur on multiple NPCs.
+                let source = row.sources.iter().map(|&n| &self.sources[n]).find(|s| {
+                    kind.is_none_or(|k| s.kind == k)
+                        && cast_id.is_none_or(|id| id == s.id)
+                        && terms
+                            .iter()
+                            .all(|&t| row.terms.contains(t) || s.terms.contains(t))
+                })?;
+                Some((row, source))
+            })
+            .collect()
+    }
+}
+
+impl NpcBrowser {
+    pub(super) fn show_pieces(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &Wardrobe,
+        draft: &mut Draft,
+        notice: &mut String,
+        query: &str,
+    ) {
+        let index = index();
+        let categories: BTreeSet<_> = index.by_owner[&view.owner]
+            .iter()
+            .map(|r| r.category)
+            .collect();
+        if self.piece_category.is_some_and(|c| !categories.contains(c)) {
+            self.piece_category = None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            menu(ui, "npc-pieces-category")
+                .selected_text(self.piece_category.unwrap_or("All categories"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.piece_category, None, "All categories");
+                    for category in categories {
+                        ui.selectable_value(&mut self.piece_category, Some(category), category);
+                    }
+                });
+            ui.weak("Each wearing style appears once. Hover over a source to see other looks.");
+        });
+        let rows = index.search(view.owner, self.kind, self.piece_category, query, self.cast_id);
+        if rows.is_empty() {
+            ui.weak("No matching pieces. Try a different category or remove a search term.");
+            return;
+        }
+        let range = self.pages.range(
+            ui,
+            rows.len(),
+            6,
+            (
+                "npc-pieces",
+                self.cast_id,
+                view.owner.name(),
+                self.kind.map(|k| k as u8),
+                self.piece_category,
+                query,
+            ),
+        );
+        ui.strong(format!(
+            "{} matching {}",
+            rows.len(),
+            if rows.len() == 1 { "piece" } else { "pieces" }
+        ));
+        for i in range {
+            let (row, source) = rows[i];
+            ui.separator();
+            ui.push_id(("single-piece", row.piece.garment, row.piece.state), |ui| {
+                self.piece_control(ui, view, draft, notice, row.piece);
+                ui.weak(&source.title).on_hover_ui(|ui| {
+                    for &id in row.sources.iter().take(10) {
+                        ui.label(&index.sources[id].title);
+                    }
+                    if row.sources.len() > 10 {
+                        ui.weak(format!("{} more outfits", row.sources.len() - 10));
+                    }
+                });
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn piece_index_covers_unique_worn_states_and_searches_both_bodies() {
+        let db = index();
+        for owner in [Owner::Jason, Owner::Lucia] {
+            let rows = db.search(owner, None, None, "", None);
+            let expected: BTreeSet<_> = npc_clothing::outfits()
+                .iter()
+                .filter(|o| o.body == owner)
+                .flat_map(|o| o.pieces())
+                .collect();
+            assert_eq!(rows.len(), expected.len());
+            assert_eq!(
+                rows.iter()
+                    .map(|(row, _)| row.piece)
+                    .collect::<BTreeSet<_>>(),
+                expected
+            );
+            for (row, _) in &rows {
+                for &id in &row.sources {
+                    let source = &npc_clothing::outfits()[id];
+                    assert_eq!(source.body, owner);
+                    assert!(source.pieces().any(|p| p == row.piece));
+                }
+            }
+            eprintln!(
+                "Garments {:?} {} states, {} named categories",
+                owner,
+                rows.len(),
+                rows.iter()
+                    .filter(|(r, _)| r.category != "Unidentified")
+                    .count()
+            );
+        }
+        let duke = db.search(
+            Owner::Jason,
+            Some(npc_clothing::Kind::Cast),
+            Some("Bottoms"),
+            "duke pants",
+            None,
+        );
+        assert!(duke.iter().any(|(r, _)| r.piece.garment == 0x4928ba55));
+        assert!(
+            db.search(Owner::Lucia, None, None, "duke 0x4928ba55", None)
+                .is_empty()
+        );
+        assert!(
+            db.search(
+                Owner::Jason,
+                Some(npc_clothing::Kind::People),
+                None,
+                "duke 0x4928ba55", None
+            )
+            .is_empty()
+        );
+        let cal = db.search(Owner::Jason, None, None, "", Some("cal"));
+        assert!(!cal.is_empty() && cal.iter().all(|(_, source)| source.id == "cal"));
+        assert!(db.search(Owner::Lucia, None, None, "", Some("cal")).is_empty());
+        let matches = db.search(Owner::Jason, None, None, "boobie white bomber", None);
+        assert!(!matches.is_empty());
+        assert!(
+            matches
+                .iter()
+                .all(|(r, _)| r.terms.contains("white") && r.terms.contains("bomber"))
+        );
+    }
+}

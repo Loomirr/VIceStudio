@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.jsav binary
+*.zip binary
+*.png binary
+*.webp binary
+*.jpg binary
+*.ico binary
+*.tsv whitespace=-blank-at-eol
