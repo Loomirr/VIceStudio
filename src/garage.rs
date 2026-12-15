@@ -22,6 +22,8 @@ mod mounts;
 pub(crate) mod paint;
 #[path = "garage_part_panel.rs"]
 mod part_panel;
+#[path = "garage_shop_links.rs"]
+mod shop_links;
 #[path = "garage_stock.rs"]
 mod stock;
 #[path = "garage_tracker.rs"]

@@ -369,14 +369,18 @@ fn granting_clothing_changes_only_its_zero_unlock_state() {
 #[test]
 fn personal_menu_and_story_awards_keep_distinct_effects() {
     let base = Save::load(STORY).unwrap();
-    let mut count = [[0; 2]; 2];
+    let mut count = [[0; 2]; 5];
     for row in include_str!("../assets/garment-identities.tsv").lines().skip(1) {
         let fields: Vec<_> = row.split('\t').collect();
-        let regular = match fields[3] {
-            "B" => true,
-            "E" => false,
+        let source = match fields[3] {
+            "B" => 0,
+            "E" => 1,
+            "U" => 2,
+            "N" => 3,
+            "V" => 4,
             _ => continue,
         };
+        let regular = source != 1;
         let id = u32::from_str_radix(fields[0], 16).unwrap();
         let slot = u32::from_str_radix(fields[1], 16).unwrap();
         let lucia = fields[2] == "L";
@@ -395,7 +399,7 @@ fn personal_menu_and_story_awards_keep_distinct_effects() {
             assert!(grant(&mut copy, who, id).is_err());
             assert_eq!(base.bytes(), copy.bytes());
         }
-        count[usize::from(!regular)][usize::from(lucia)] += 1;
+        count[source][usize::from(lucia)] += 1;
     }
-    assert_eq!(count, [[51, 45], [10, 12]]);
+    assert_eq!(count, [[54, 48], [10, 12], [2, 5], [0, 4], [1, 2]]);
 }

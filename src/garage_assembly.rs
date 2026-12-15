@@ -94,6 +94,86 @@ pub(super) fn configurations() -> &'static HashMap<u32, Vec<NativeConfiguration>
     })
 }
 
+// A custom build can share the complete ordering of its surviving parts
+// with a native base configuration. Keep its preset and inventory policy
+// separate from the factory row. Insertions use final, zero-based positions.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(untagged)]
+enum CustomParts {
+    Explicit(Vec<u32>),
+    Trim(Trim),
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
+struct Trim {
+    #[serde(default)]
+    #[cfg_attr(test, serde(skip_serializing_if = "std::ops::Not::not"))]
+    police: bool,
+    config: u32,
+    sha256: String,
+    omit: Vec<u32>,
+    insert: Vec<(usize, u32)>,
+}
+
+impl Trim {
+    fn resolve(&self, base: ModelBase) -> Result<Vec<u32>, &'static str> {
+        use sha2::{Digest, Sha256};
+        use std::collections::HashSet;
+
+        // A service configuration supplies parts only. The destination model,
+        // inventory identity, child mounts and preset still belong to this build.
+        let spec = if self.police {
+            game_hash(&format!("{}_police_spec", base.name))
+        } else {
+            base.spec
+        };
+        let mut rows = configurations()
+            .get(&base.model)
+            .into_iter()
+            .chain(additions().extra.get(&base.model))
+            .flatten()
+            .filter(|row| (row.spec, row.config) == (spec, self.config));
+        let row = rows.next().ok_or("missing base for custom build")?;
+        if rows.next().is_some() {
+            return Err("ambiguous base for custom build");
+        }
+        let mut parts = Vec::with_capacity(row.parts.len() + self.insert.len());
+        let mut used = HashSet::new();
+        let mut hash = Sha256::new();
+        for word in row.parts.iter().copied().filter(|id| !is_fixed_plate_id(*id)) {
+            if !used.insert(word) {
+                return Err("duplicate factory component");
+            }
+            hash.update(word.to_le_bytes());
+            parts.push(word);
+        }
+        if format!("{:x}", hash.finalize()) != self.sha256 {
+            return Err("factory parts changed for custom build");
+        }
+        let omit: HashSet<_> = self.omit.iter().copied().collect();
+        if omit.len() != self.omit.len() || !omit.is_subset(&used) || omit.len() == used.len() {
+            return Err("invalid factory exclusions");
+        }
+        parts.retain(|w| !omit.contains(w));
+        let mut previous = None;
+        for &(pos, word) in &self.insert {
+            if previous.is_some_and(|p| pos <= p)
+                || pos > parts.len()
+                || is_fixed_plate_id(word)
+                || !used.insert(word)
+            {
+                return Err("invalid custom part placement");
+            }
+            parts.insert(pos, word);
+            previous = Some(pos);
+        }
+        Ok(parts)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
@@ -102,7 +182,7 @@ pub(super) struct Plan {
     item: Option<u32>,
     listed: Option<u32>,
     preset: Option<u32>,
-    parts: Option<Vec<u32>>,
+    parts: Option<CustomParts>,
     factory: Option<(u32, u32)>,
     #[serde(default)]
     prefer_base: bool,
@@ -276,7 +356,7 @@ impl Variant {
                 return Err("ambiguous vehicle kit");
             }
             if let Some(parts) = &plan.parts {
-                if *spec != base || parts.is_empty() {
+                if *spec != base || matches!(parts, CustomParts::Explicit(words) if words.is_empty()) {
                     return Err("invalid custom kit parts");
                 }
                 plan.preset = Some(key);
@@ -414,7 +494,11 @@ impl TryFrom<Plan> for Recipe {
                     plan.preset.unwrap_or(default),
                 )
             }
-            (None, Some(words)) if !plan.kit_title => {
+            (None, Some(source)) if !plan.kit_title => {
+                let words = match source {
+                    CustomParts::Explicit(words) => words,
+                    CustomParts::Trim(trim) => trim.resolve(plan.base)?,
+                };
                 let item = plan.item.unwrap_or(plan.base.item);
                 if super::super::models().get(&item).map(|pair| pair.0) != Some(model) {
                     return Err("custom inventory item belongs to another vehicle");
@@ -517,6 +601,77 @@ mod tests {
             assert!(serde_json::from_value::<Recipe>(row.clone()).is_err());
         }
         assert_eq!(count, 55);
+    }
+
+    #[test]
+    fn custom_orders_use_unique_native_bases() {
+        let data: ExpandedSource =
+            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+        let mut totals = [0; 5];
+        for p in data.models.values().chain(data.specials.iter().map(|v| &v.recipe)) {
+            let Some(CustomParts::Trim(trim)) = &p.parts else { continue };
+            let words = trim.resolve(p.base).unwrap();
+            assert!(!words.iter().copied().any(is_fixed_plate_id));
+            for &(index, word) in &trim.insert {
+                assert_eq!(words[index], word);
+            }
+            totals[0] += 1;
+            totals[1] += words.len() - trim.insert.len();
+            totals[2] += trim.omit.len();
+            totals[3] += trim.insert.len();
+            totals[4] += usize::from(trim.insert.is_empty());
+        }
+        assert_eq!(totals, [47, 6455, 266, 413, 16]);
+    }
+
+    #[test]
+    fn emergency_builds_keep_same_model_parts_and_reject_wrong_specs() {
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../assets/garage-special.json")).unwrap();
+        let mut counts = Vec::new();
+        for entry in rows {
+            let plan: Plan = serde_json::from_value(entry["recipe"].clone()).unwrap();
+            let Some(CustomParts::Trim(mut trim)) = plan.parts else { continue };
+            assert!(trim.police);
+            let parts = trim.resolve(plan.base).unwrap();
+            assert!(!parts.iter().copied().any(is_fixed_plate_id));
+            for &(index, word) in &trim.insert {
+                assert_eq!(parts[index], word);
+            }
+            counts.push((plan.base.name, parts.len() - trim.insert.len(), trim.omit.len(), trim.insert.len()));
+            let other = *model_bases().values().find(|v| v.model != plan.base.model).unwrap();
+            assert!(trim.resolve(other).is_err());
+            trim.police = false;
+            assert!(trim.resolve(plan.base).is_err());
+        }
+        assert_eq!(counts, [("lowline", 126, 21, 32), ("tempesta", 122, 3, 5)]);
+    }
+
+    #[test]
+    fn custom_orders_reject_stale_data_and_invalid_edits() {
+        let data: ExpandedSource =
+            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+        let (base, mut trim) = data.models.into_values().find_map(|p| match p.parts {
+            Some(CustomParts::Trim(t)) if t.insert.len() >= 2 && !t.omit.is_empty() =>
+                Some((p.base, t)),
+            _ => None,
+        }).unwrap();
+        let good = trim.resolve(base).unwrap();
+        let pos = trim.insert[1].0;
+        trim.insert[1].0 = trim.insert[0].0;
+        assert!(trim.resolve(base).is_err());
+        trim.insert[1].0 = usize::MAX;
+        assert!(trim.resolve(base).is_err());
+        trim.insert[1].0 = pos;
+        trim.insert.push((good.len(), good[0]));
+        assert!(trim.resolve(base).is_err());
+        trim.insert.pop();
+        trim.omit.push(trim.omit[0]);
+        assert!(trim.resolve(base).is_err());
+        trim.omit.pop();
+        assert_eq!(trim.resolve(base).unwrap(), good);
+        trim.sha256.clear();
+        assert!(trim.resolve(base).is_err());
     }
 
     #[test]

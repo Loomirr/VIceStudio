@@ -1,5 +1,43 @@
 # Credits
 
+### VIce Studio 0.16.128 · Contact picker
+
+The phone picker uses 368 game IDs and the native names, roles and aliases credited below. VIce uses observed handset lists when available, plus the separately inferred story route described below. Choose the recipients and review the directory entry before adding a contact. A name in the catalog does not guarantee a working call. Prior editor choices are kept outside the app for comparison.
+
+### VIce Studio 0.16.127 · Phone contacts
+
+VIce uses game calls and conversations to infer Lucia as Nate's handset. Five other single-recipient routes agree with observations. The registry entry for Nate comes from a modified save. His handset remains an inference. Save Garage still supplies the menu selection, 13 phone assignments and 13 registration choices.
+
+### VIce Studio 0.16.126 · Emergency vehicle parts
+
+The Police Lowline and Police Tempesta now use 248 parts in the order recorded by the game for those models. The custom changes, inventory placements and menu selections remain credited to Save Garage. The Police Buffalo keeps its previous parts list.
+
+### VIce Studio 0.16.125 · Registered clothing variations
+
+One helmet and two hazmat suit entries now use matching player appearances, clothing records, LeonidaPedia shop metadata and Kerosene award flags. Save Garage remains credited for 723 wardrobe decisions and other inputs. These checks cover the editor grant rules. They do not establish story unlock timing.
+
+Phone observations now cover 81 handset associations and 33 explicit registry entries from local saves and the modified Company Cars sample. The Save Garage menu selection, 14 handset choices and 13 registration rules remain credited.
+
+### VIce Studio 0.16.124 · Named wardrobe sets
+
+Ten more entries use garment identities and appearance requirements from game records, a local inventory comparison, LeonidaPedia shop metadata and Kerosene award flags. The application contains only the resolved catalogue fields. Save Garage remains credited for 726 wardrobe exceptions and other inputs. These editor rules do not establish when a mission unlocks clothing in the game.
+
+### VIce Studio 0.16.123 · Personal wardrobe awards
+
+Seven wardrobe entries now use game records for garment fit and identity, LeonidaPedia shop and wardrobe menu metadata, and the Kerosene award data credited below. The editor preserves existing paired reward protections. Other compatibility rules still use Save Garage data.
+
+### VIce Studio 0.16.122 · Vehicle configurations
+
+VIce rebuilds the factory portion of 47 custom vehicles from game configuration records. Each choice checks the model, specification, configuration and ordered components before applying the remaining exceptions. The selected builds, exclusions, extra parts and their placement still use credited Save Garage data.
+
+### VIce Studio 0.16.121 · Kit IDs and shared parts
+
+VIce checks native shop and inventory records against LeonidaPedia vehicle product tags to reserve four special kit item IDs when generating a vehicle serial. Fourteen hood and front bumper parts appear under one model in the component pack and under a second vehicle ID in the variation records. The editor recognizes these parts without expanding the installation menus. The 142 remaining recognition choices, livery exclusions and roof light exceptions still use credited Save Garage data.
+
+### VIce Studio 0.16.120 · Factory parts and shop inventory
+
+VIce now checks vehicle specifications, shop components, geometry and factory configurations to rebuild 21 menus and recognize 1,842 components outside the picker. The shop research also uses the LeonidaPedia snapshot and [Kerosene](notices/Kerosene/LICENSE.txt) labels described below. Save Garage still supplies eligibility decisions for 27 livery exclusions, two roof light groups and 156 components recognized across menus.
+
 ### VIce Studio 0.16.119 · Vehicle inventory mounts
 
 VIce builds mount names from native component types, story inventory items and model identifiers. The technical vocabulary also uses [Kerosene](https://kerosene.gg/) vehicle labels by ACDevkit and contributors ([MIT notice](notices/Kerosene/LICENSE.txt)), checked against game hashes. The LeonidaPedia vehicle product snapshot corroborates the global registration product and kit category. This replaces 542 stored mount numbers. The build selection, parts lists, item selection, order, offsets, equipment flags and cargo decisions still retain the earlier Save Garage attribution.

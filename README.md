@@ -8,7 +8,7 @@ Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
 
 VIce Studio is an unofficial modified version of Save Garage by Loomirr. NotHGM doesn’t maintain, review or support VIce Studio.
 
-**Moving away from Save Garage — 77%** · I’ve replaced **40 of 52** tracked inputs in the main editor. The last 12 still include data or editing rules for vehicles, outfits, phone contacts and inventory. I’m checking that each replacement keeps the same options and save edits before I count it. This tracks the rewrite only. Xbox cloud transfers are separate.
+**Moving away from Save Garage — 79%** · I’ve replaced **41 of 52** tracked inputs in the main editor. The last 11 cover vehicles, outfits and inventory. The new phone picker keeps every previous contact edit available through explicit choices. This count tracks inputs only. Code review and Xbox cloud transfers are separate.
 
 <p align="center">
   <a href="https://github.com/Loomirr/VIceStudio/releases/latest">Windows download</a> ·
@@ -20,7 +20,7 @@ I made VIce Studio so I could mess around with my story saves without starting o
 
 My favorite thing so far is getting Dook’s cross-patch jeans and Kodak’s 1800 chain working together on a saved outfit for regular Jason. I tested that combo on PS5. You can keep the fit without swapping characters.
 
-**This page covers the 0.16.119 source build.** The Windows download is the last published release. Some of the features below are only on `main` for now.
+**This page covers the 0.16.128 source build.** The Windows download is the last published release. Some of the features below are only on `main` for now.
 
 ## What you can edit
 
@@ -28,6 +28,7 @@ My favorite thing so far is getting Dook’s cross-patch jeans and Kodak’s 180
 - **Wardrobe** — Build outfits, mix NPC pieces with player clothes, and add jewelry to a specific saved outfit. NPC pieces can clip through the clothes underneath. Saving a piece on an outfit doesn't unlock it in shops.
 - **Characters** — Try NPC looks, hairstyles, tattoos and cosmetics. If a swap only partly loads, load the same slot again. That worked for me with Mandy and Kodak.
 - **Inventory and stats** — Edit loadouts, finishes, cash, savings, fitness, relationship and criminal profile.
+- **Phone contacts** — Open Completion > Phone > Phone contacts. Search 368 game IDs, pick the phones and add or restore a number. Use Both for Jason and Lucia. Reverse order puts Lucia first. Some contacts may never answer or may disappear as the story progresses.
 - **Progress** — Browse story flags and collectibles, then export a checklist of what you still need.
 - **Save tools** — Choose a slot by mission and time, undo edits, back up a set and export a separate copy.
 

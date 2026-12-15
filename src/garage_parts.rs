@@ -32,40 +32,26 @@ pub(super) struct Definition {
     pub(super) nullable: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[path = "garage_part_rules.rs"]
+mod rules;
+
+#[derive(Default)]
 struct Catalogue {
-    #[serde(skip)]
     slots: Vec<(String, String)>,
     models: HashMap<u32, Vec<Definition>>,
-    #[serde(skip)]
     items: HashMap<u32, u32>,
-    recognition: Vec<u32>,
-    #[serde(skip)]
     component_slots: HashMap<u32, usize>,
-    #[serde(skip)]
     loose: HashMap<u32, usize>,
-    #[serde(skip)]
     names: HashMap<u32, String>,
-    #[serde(skip)]
     rim_groups: HashMap<u32, String>,
-    #[serde(skip)]
     technical_names: HashMap<u32, String>,
-    #[serde(skip)]
     fitting_labels: HashMap<u32, String>,
-    #[serde(skip)]
     partners: HashMap<u32, u32>,
-    #[serde(skip)]
     threads: HashMap<u32, stitching::Tone>,
-    #[serde(skip)]
     roofs: HashMap<u32, stitching::Tone>,
-    #[serde(skip)]
     finishes: HashMap<usize, Vec<u32>>,
-    #[serde(skip)]
     packed_surfaces: HashSet<usize>,
-    #[serde(skip)]
     shared_wraps: Vec<u32>,
-    #[serde(skip)]
     donor_names: HashMap<u32,Vec<&'static str>>,
 }
 
@@ -96,8 +82,7 @@ pub(super) fn saved_slot_label(word: u32) -> Option<&'static str> {
 }
 
 fn base_catalogue() -> Catalogue {
-    let mut data: Catalogue = serde_json::from_str(include_str!("../assets/garage-fitments.json"))
-        .expect("bundled garage part policy");
+    let mut data = Catalogue::default();
     data.technical_names =
         serde_json::from_str(include_str!("../assets/garage-component-labels.json"))
             .expect("native vehicle component labels");
@@ -118,22 +103,10 @@ fn base_catalogue() -> Catalogue {
     let groups = serde_json::from_str(include_str!("../assets/garage-component-slots.json"))
         .expect("native vehicle component groups");
     data.component_slots = slot_index(&data.slots, groups).expect("distinct component slots");
-    for word in std::mem::take(&mut data.recognition) {
-        let kind = data.component_slots[&word];
-        assert!(data.loose.insert(word, kind).is_none());
-    }
-    for (word, kind) in native.loose {
-        assert_eq!(data.component_slots.get(&word), Some(&kind));
-        assert!(data.loose.insert(word, kind).is_none());
-    }
     data.rim_groups = native.rim_groups;
     let mut wheel_order = native.wheel_order;
-    let pending = std::mem::replace(&mut data.models, native.models);
-    for (model, definitions) in pending {
-        let rows = data.models.get_mut(&model).expect("unknown compatibility model");
-        rows.extend(definitions);
-        rows.sort_unstable_by_key(|row| row.kind);
-    }
+    data.models = native.models;
+    rules::assemble(&mut data, native.loose);
     assert!(data.models.values().all(|rows| rows.windows(2).all(|p| p[0].kind < p[1].kind)));
     let mut groups: HashMap<String, Vec<u32>> =
         serde_json::from_str(include_str!("../assets/garage-shared-parts.json"))
@@ -184,10 +157,10 @@ fn native_shared_memberships_preserve_the_entire_fleet() {
         "9e5c56bbb203d4a6660c0dc85267b442b455a7d248f99cb91b9405da7ea19436"
     );
     for key in ["shared_models", "wheel_order"] {
-        let mut test = serde_json::json!({"models": {}, "recognition": []});
-        assert!(serde_json::from_value::<Catalogue>(test.clone()).is_ok());
+        let mut test = serde_json::json!({"exclusions": {}, "lamp_groups": {}, "recognition": []});
+        assert!(serde_json::from_value::<rules::Policy>(test.clone()).is_ok());
         test[key] = serde_json::json!({});
-        assert!(serde_json::from_value::<Catalogue>(test).is_err());
+        assert!(serde_json::from_value::<rules::Policy>(test).is_err());
     }
 }
 
@@ -200,9 +173,9 @@ fn native_slot_labels_do_not_grant_fitment() {
     assert!(saved_slot_label(0).is_none());
     assert!(!data.loose.contains_key(&sample));
     assert!(data.models.values().flatten().all(|row| !row.accepts_saved(sample)));
-    let mut old = serde_json::json!({"models": {}, "recognition": []});
+    let mut old = serde_json::json!({"exclusions": {}, "lamp_groups": {}, "recognition": []});
     old["loose"] = serde_json::json!({"100015406": 27});
-    assert!(serde_json::from_value::<Catalogue>(old).is_err());
+    assert!(serde_json::from_value::<rules::Policy>(old).is_err());
 }
 
 #[test]

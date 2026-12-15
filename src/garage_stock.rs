@@ -427,7 +427,6 @@ struct Shop {
     models: HashMap<u32, Recipe>,
     #[serde(deserialize_with = "parking::properties")]
     properties: HashMap<u32, parking::Garage>,
-    reserved_serials: Vec<u32>,
 }
 fn shop() -> &'static Shop {
     static SHOP: OnceLock<Shop> = OnceLock::new();
@@ -788,7 +787,7 @@ fn create_build(save: &mut Save, space: Space, build: Build, plate: &str) -> Res
         collect_numbers(&save.section_json(TRACKING)?, &mut tracked);
     }
     let mut serials = tracked.clone();
-    serials.extend(&shop().reserved_serials);
+    serials.extend(super::shop_links::reserved_items());
     let inventory = save.section_json(INV)?;
     for owner in inventory
         .pointer(INVENTORIES)

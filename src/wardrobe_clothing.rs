@@ -49,7 +49,12 @@ pub(super) fn catalogue() -> &'static BTreeMap<u32, Clothing> {
                 ("S", None) if shop_price.is_some() => true,
                 // Story pieces, personal-menu items and paired awards have no shop listing.
                 // Do not show a store price when the garment is absent from the shop.
-                ("P" | "B" | "T", None) if shop_price.is_none() => true,
+                // U is a personal wardrobe award on a garment that had no
+                // stronger rule. It never overrides a protected paired reward.
+                // N requires a complete named inventory set with matching
+                // personal menus, character, and distinct garment slots.
+                // V matches a registered player variation, fitted body and kit category.
+                ("P" | "B" | "T" | "U" | "N" | "V", None) if shop_price.is_none() => true,
                 ("E", None) if shop_price.is_none() => false,
                 ("S", Some("omit")) | ("-", None) => continue,
                 _ => panic!("inconsistent wardrobe rule for {id:08X}"),
@@ -63,6 +68,50 @@ pub(super) fn catalogue() -> &'static BTreeMap<u32, Clothing> {
         assert_eq!(clothes.values().filter(|g| g.ordinary).count(), 4078);
         clothes
     })
+}
+
+#[test]
+fn personal_awards_keep_their_owner_and_protected_pairs_stay_locked() {
+    let mut counts = [0; 3];
+    for row in include_str!("../assets/garment-identities.tsv").lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [id, slot, body, rule, _] = fields.as_slice() else { continue };
+        if !matches!(*rule, "G" | "U") {
+            continue;
+        }
+        let item = &catalogue()[&u32::from_str_radix(id, 16).unwrap()];
+        assert_eq!(item.slot, u32::from_str_radix(slot, 16).unwrap());
+        assert_eq!(item.fits(Owner::Jason), *body == "J");
+        assert_eq!(item.fits(Owner::Lucia), *body == "L");
+        if *rule == "G" {
+            assert!(!item.ordinary);
+            counts[2] += 1;
+        } else {
+            assert!(item.ordinary && item.shop_price.is_none());
+            counts[usize::from(*body == "L")] += 1;
+        }
+    }
+    assert_eq!(counts, [2, 5, 55]);
+}
+
+#[test]
+fn unpriced_personal_and_named_outfit_entries_keep_exact_fits() {
+    let mut totals = [0; 2];
+    for line in include_str!("../assets/garment-identities.tsv").lines().skip(1) {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [id, slot, body, source, price] = fields.as_slice() else { panic!("bad garment row") };
+        if !matches!(*source, "B" | "N") {
+            continue;
+        }
+        let row = &catalogue()[&u32::from_str_radix(id, 16).unwrap()];
+        assert_eq!(row.slot, u32::from_str_radix(slot, 16).unwrap());
+        assert_eq!(row.fits(Owner::Jason), *body == "J");
+        assert_eq!(row.fits(Owner::Lucia), *body == "L");
+        assert_eq!(*price, "0");
+        assert!(row.ordinary && row.shop_price.is_none());
+        totals[usize::from(*source == "N")] += 1;
+    }
+    assert_eq!(totals, [102, 4]);
 }
 
 #[test]
