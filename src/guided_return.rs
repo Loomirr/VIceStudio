@@ -10,6 +10,9 @@ use std::{
 };
 
 type Stamp = (u64, SystemTime);
+#[cfg(windows)]
+#[path = "garlic_direct.rs"]
+mod direct;
 fn list(dir: &Path, target: &str) -> Result<BTreeMap<PathBuf, Stamp>, String> {
     if !library::plain_dir(dir) {
         return Err("Select a VIce saves folder in Settings first.".into());
@@ -94,6 +97,7 @@ impl Watch {
     }
 }
 struct Ready {
+    staged: bool,
     built: Built,
     backup: PathBuf,
     library: PathBuf,
@@ -108,6 +112,10 @@ struct Request {
 }
 impl Request {
     fn prepare(self) -> Result<Ready, String> {
+        self.prepare_against(None)
+    }
+
+    fn prepare_against(self, pinned: Option<PathBuf>) -> Result<Ready, String> {
         if digest(&self.export)? != self.exported || digest(&self.encrypted)? != self.protected {
             return Err(
                 "A selected file changed. Choose the export and encrypted result again.".into(),
@@ -123,14 +131,49 @@ impl Request {
         {
             return Err("Keep Uploads in the separate VIce saves folder.".into());
         }
-        let backup =
-            library::backup_for_return(&self.export, &self.library, &self.root.join(BACKUPS))?;
+        let current = library::current_image(&self.export, &self.library)?;
+        let staged =
+            crate::upload_zip::matches_library(&self.encrypted, &current, &slot_image(&slot)?)?;
+        let modified = |p: &Path| {
+            fs::metadata(p)
+                .and_then(|m| m.modified())
+                .map_err(|e| e.to_string())
+        };
+        let exported_at = modified(&self.export)?;
+        let backups = self.root.join(BACKUPS);
+        let backup = if let Some(prior) = pinned {
+            if staged {
+                return Err("The library changed during encryption. Check the protected result in Encrypted.".into());
+            }
+            prior
+        } else if staged {
+            if modified(&current)? < exported_at {
+                return Err(format!(
+                    "{slot} matches the library, but that copy predates this export. Encrypt the new ZIP and save the result in Encrypted."
+                ));
+            }
+            library::previous_backup(&backups, exported_at)?
+        } else {
+            if modified(&self.encrypted)? < exported_at {
+                return Err("This result predates your edited ZIP. Check the newer result in the library or encrypt this export again.".into());
+            }
+            library::backup_for_return(&self.export, &self.library, &backups)?
+        };
         let out = uploads.join(format!(
             "GTA-VI-{slot}-{}.zip",
             chrono::Local::now().format("%Y%m%d-%H%M%S-%f")
         ));
-        let built =
-            crate::upload_zip::build(&self.export, &self.library, &backup, &self.encrypted, &out)?;
+        let built = if staged {
+            crate::upload_zip::pack_staged(
+                &self.export,
+                &self.library,
+                &backup,
+                &self.encrypted,
+                &out,
+            )?
+        } else {
+            crate::upload_zip::build(&self.export, &self.library, &backup, &self.encrypted, &out)?
+        };
         if digest(&self.export)? != self.exported
             || digest(&self.encrypted)? != self.protected
             || built.slot != slot
@@ -140,6 +183,7 @@ impl Request {
             );
         }
         Ok(Ready {
+            staged,
             built,
             backup,
             library: self.library,
@@ -147,8 +191,21 @@ impl Request {
     }
 }
 
+fn when(path: &Path) -> String {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(|t| {
+            chrono::DateTime::<chrono::Local>::from(t)
+                .format("%b %d, %Y  %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|_| "Time unavailable".into())
+}
+
 #[derive(Default)]
 pub(super) struct Guide {
+    #[cfg(windows)]
+    direct: direct::Panel,
     export: PathBuf,
     exported: [u8; 32],
     slot: String,
@@ -315,83 +372,124 @@ impl Guide {
                     .fill(PINK)
                     .desired_height(4.),
             );
-            ui.weak("Your edited ZIP is saved. You can stop here or continue with GarlicTransfer.");
+            ui.weak("Your edited ZIP is saved. Use GarlicTransfer for the final PS5 transfer.");
         });
         ui.add_space(8.);
         if self.ready.is_none() {
-            card(ui, "01    Encrypt in GarlicTransfer", PINK, |ui| {
-                ui.label(
-                    RichText::new(
-                        crate::privacy::file(&self.export),
-                    )
-                    .strong(),
-                );
-                ui.label("Choose Encrypt Your Save, paste the copied ZIP path and approve the operation. Save the result in Encrypted. A remote worker receives the selected data if enabled.");
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            can_open && self.preparing.is_none(),
-                            studio_ui::primary("Copy ZIP path & open GarlicTransfer"),
-                        )
-                        .clicked()
-                    {
-                        if digest(&self.export).ok() != Some(self.exported) {
-                            self.error =
-                                "Edited ZIP changed. Open the correct export again.".into();
-                            return;
-                        }
-                        ui.ctx().copy_text(self.export.display().to_string());
-                        self.error.clear();
-                        if let Some(root) = &folders.root {
-                            match Watch::new(root.join(ENCRYPTED), &self.target) {
-                                Ok(w) => {
-                                    self.watch = Some(w);
-                                    self.encrypted = None;
-                                    self.candidates.clear();
-                                    self.confirmed = false;
-                                    console.note("Watching Encrypted folder");
-                                }
-                                Err(e) => self.error = e,
-                            }
-                        }
-                        open = true;
-                    }
-                    if let Some(root) = &folders.root
-                        && ui.button("Copy Encrypted folder").clicked()
-                    {
-                        ui.ctx()
-                            .copy_text(root.join(ENCRYPTED).display().to_string());
-                    }
-                });
-                if self.watch.is_some() {
-                    if self.candidates.is_empty() {
-                        ui.weak(
-                            "Watching Encrypted for a fresh result with the matching slot name…",
-                        );
-                    }
-                    for (index, p) in self.candidates.clone().into_iter().enumerate() {
+            #[cfg(windows)]
+            if self.preparing.is_none() && self.encrypted.is_none() {
+                if let Some(ready) = self.direct.show(
+                    ui,
+                    &self.export,
+                    self.exported,
+                    &self.slot,
+                    folders.root.as_deref(),
+                    library.as_deref(),
+                ) {
+                    self.ready = Some(Arc::new(ready));
+                    self.watch = None;
+                    self.candidates.clear();
+                    self.error.clear();
+                    console.note("Backup verified");
+                    console.note("Upload ZIP verified");
+                    ui.ctx().request_repaint();
+                    return false;
+                }
+                if self.direct.busy() {
+                    return false;
+                }
+            }
+            card(
+                ui,
+                "Manual   /   GarlicTransfer or existing result",
+                PINK,
+                |ui| {
+                    ui.label(RichText::new(crate::privacy::file(&self.export)).strong());
+                    ui.weak(format!("Exported   /   {}", when(&self.export)));
+                    ui.label("Choose Encrypt Your Save, paste the ZIP path and approve. Save the result in Encrypted, outside the library. A remote worker receives the selected data if enabled.");
+                    ui.horizontal_wrapped(|ui| {
                         if ui
-                            .button(format!(
-                                "Use new result   /   {}",
-                                if crate::privacy::enabled() {format!("Result {}",index+1)} else {crate::privacy::file(&p)}
-                            ))
+                            .add_enabled(
+                                can_open && self.preparing.is_none(),
+                                studio_ui::primary("Copy ZIP path & open GarlicTransfer"),
+                            )
                             .clicked()
                         {
-                            self.choose(p, console);
+                            if digest(&self.export).ok() != Some(self.exported) {
+                                self.error =
+                                    "Edited ZIP changed. Open the correct export again.".into();
+                                return;
+                            }
+                            ui.ctx().copy_text(self.export.display().to_string());
+                            self.error.clear();
+                            if let Some(root) = &folders.root {
+                                match Watch::new(root.join(ENCRYPTED), &self.target) {
+                                    Ok(w) => {
+                                        self.watch = Some(w);
+                                        self.encrypted = None;
+                                        self.candidates.clear();
+                                        self.confirmed = false;
+                                        console.note("Watching Encrypted folder");
+                                    }
+                                    Err(e) => self.error = e,
+                                }
+                            }
+                            open = true;
+                        }
+                        if let Some(root) = &folders.root
+                            && ui.button("Copy Encrypted folder").clicked()
+                        {
+                            ui.ctx()
+                                .copy_text(root.join(ENCRYPTED).display().to_string());
+                        }
+                    });
+                    if self.watch.is_some() {
+                        if self.candidates.is_empty() {
+                            ui.weak(
+                            "Watching Encrypted for a fresh result with the matching slot name…",
+                        );
+                        }
+                        for (index, p) in self.candidates.clone().into_iter().enumerate() {
+                            if ui
+                                .button(format!(
+                                    "Use new result   /   {}",
+                                    if crate::privacy::enabled() {
+                                        format!("Result {}", index + 1)
+                                    } else {
+                                        crate::privacy::file(&p)
+                                    }
+                                ))
+                                .clicked()
+                            {
+                                self.choose(p, console);
+                            }
                         }
                     }
-                }
-                if ui
-                    .add_enabled(
-                        self.preparing.is_none(),
-                        egui::Button::new("Choose an encrypted result…"),
-                    )
-                    .clicked()
-                    && let Some(path) = folders.dialog(ENCRYPTED).pick_file()
-                {
-                    self.choose(path, console);
-                }
-            });
+                    if ui
+                        .add_enabled(
+                            self.preparing.is_none(),
+                            egui::Button::new("Choose an encrypted result…"),
+                        )
+                        .clicked()
+                        && let Some(path) = folders.dialog(ENCRYPTED).pick_file()
+                    {
+                        self.choose(path, console);
+                    }
+                    if let Some(lib) = &library
+                        && ui
+                            .add_enabled(
+                                self.preparing.is_none(),
+                                egui::Button::new("Already saved into the library? Use that slot"),
+                            )
+                            .clicked()
+                    {
+                        match library::current_image(&self.export, lib) {
+                            Ok(path) => self.choose(path, console),
+                            Err(e) => self.error = e,
+                        }
+                    }
+                },
+            );
             if let Some((path, protected)) = &self.encrypted {
                 card(ui, "02    Protect the current library", CYAN, |ui| {
                     ui.label(format!(
@@ -403,12 +501,10 @@ impl Guide {
                         ui.label("Set your saves folder and GarlicTransfer storage, or use Downloads & manual tools.");
                         return;
                     };
-                    ui.label(format!(
-                        "Library   /   {}",
-                        crate::privacy::file(&lib)
-                    ))
-                    .on_hover_text(crate::privacy::path(&lib));
-                    ui.weak("VIce checks the complete protected set, reuses or creates a matching backup and builds a new upload ZIP. No library changes at this step.");
+                    ui.label(format!("Encrypted result   /   {}", when(path)));
+                    ui.label(format!("Library   /   {}", crate::privacy::file(&lib)))
+                        .on_hover_text(crate::privacy::path(&lib));
+                    ui.weak("If the library already contains this result, VIce checks it against the last backup before export. Otherwise VIce protects the current set first. Only a new ZIP is written.");
                     ui.checkbox(&mut self.confirmed,"I encrypted this exact export. The filename alone cannot verify its contents.");
                     if ui
                         .add_enabled(
@@ -442,16 +538,31 @@ impl Guide {
         } else if let Some(ready) = self.ready.clone() {
             let b = &ready.built;
             card(ui, "03    Choose your return method", CYAN, |ui| {
+                if b.slot != "memory.dat" {
+                    ui.label("Manual saves share one autosave. Before testing this slot, save your main progress in a separate manual slot in-game. If you’ve played since downloading, refresh the full set before uploading.");
+                }
                 ui.strong(format!(
                     "{} files verified    /    Only {} changed",
                     b.count, b.slot
                 ));
                 ui.weak(format!(
                     "Backup    /    {}",
-                    crate::privacy::file(&ready
-                        .backup)
+                    crate::privacy::file(&ready.backup)
                 ));
-                if self.copied {
+                if ready.staged {
+                    ui.colored_label(CYAN, "Already in your library. No files were replaced.");
+                    ui.label("In GarlicTransfer, refresh the library and select the complete GTA VI entry, or add the verified ZIP under Upload.");
+                    if ui
+                        .add_enabled(
+                            can_open,
+                            studio_ui::primary("Copy return ZIP path & open GarlicTransfer"),
+                        )
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(b.path.display().to_string());
+                        open = true;
+                    }
+                } else if self.copied {
                     ui.colored_label(
                         CYAN,
                         format!(
@@ -475,8 +586,7 @@ impl Guide {
                     ui.separator();
                     ui.strong(format!(
                         "Or update   /   {}",
-                        crate::privacy::file(&ready
-                            .library)
+                        crate::privacy::file(&ready.library)
                     ))
                     .on_hover_text(crate::privacy::path(&ready.library));
                     ui.label("Finish any active job and close GarlicTransfer first. This replaces one protected file locally. It does not start a console transfer.");
@@ -593,6 +703,4 @@ mod tests {
         fs::remove_file(&p).unwrap();
         assert_eq!(w.poll(target).unwrap().len(), 1);
     }
-
-
 }

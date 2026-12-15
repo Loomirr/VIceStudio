@@ -540,6 +540,22 @@ fn glass_summary(words: [Option<u32>; 3]) -> String {
     format!("Front {front}   /   Rear {rear}   /   Extra shade {third}")
 }
 
+// Only show a pane breakdown if the saved layout itself contains those
+// values. Never expand a compact shop film for a fitted label.
+pub(super) fn fitted_shades(words: &[u32]) -> Option<String> {
+    let [Some(front), Some(rear), Some(other)] = pane_words(words).ok()? else { return None };
+    let [a,b,c] = [front, rear, other].map(|id| {
+        let label = displayed_shade(id);
+        label.replace(" 50%", "")
+    });
+    Some(if a == b && b == c { format!("All · {a}") } else { format!("{a} / {b} / {c}") })
+}
+
+pub(super) fn fitted_film(words: &[u32]) -> Option<(u32, bool)> {
+    let id = mixer::exact_film(words)?;
+    Some((id, linked(id)?.1))
+}
+
 pub(super) fn mounted_summary(words: &[u32]) -> Option<String> {
     let panes = pane_words(words).ok()?;
     panes
@@ -626,6 +642,7 @@ impl Panel {
         v: &Vehicle,
         overview: &Overview,
         enabled: bool,
+        direct_tab: bool,
     ) -> Option<Result<(), String>> {
         let current = match pane_words(&v.words) {
             Ok(words) => words,
@@ -665,10 +682,10 @@ impl Panel {
             else if missing { "Add factory panes".to_owned() } else {direct.map_or_else(||glass_summary(current),|p|p.name.to_string())}
         ))
         .id_salt("glass")
-        .open(pending.then_some(true));
+        .open((direct_tab || pending).then_some(true));
         #[cfg(feature = "ui-capture")]
         let preview_tab = match std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() {
-            Ok("Tint"|"Glass mix"|"Mix repair"|"Glass profile"|"Profile setup") => Some(Tab::Mix),
+            Ok("Tint"|"Glass mix"|"RSX shades"|"Mix repair"|"Glass profile"|"Profile setup") => Some(Tab::Mix),
             Ok("Tint presets") => Some(Tab::Presets),
             Ok("Factory sets") => Some(Tab::Sets),
             Ok("Pane sources") => Some(Tab::Starters),

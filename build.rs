@@ -1,6 +1,16 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    // Optional local metadata. A normal checkout builds without any game files.
+    println!("cargo:rerun-if-env-changed=VICE_LOCAL_WARDROBE");
+    let table = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("local-wardrobe.tsv");
+    if let Some(source) = env::var_os("VICE_LOCAL_WARDROBE") {
+        let source = PathBuf::from(source);
+        println!("cargo:rerun-if-changed={}", source.display());
+        fs::copy(source, table).expect("local wardrobe index");
+    } else {
+        fs::write(table, "").unwrap();
+    }
     println!("cargo:rerun-if-changed=assets/model-photos.tsv");
     let mut models = String::from("&[\n");
     let mut prev = String::new();
@@ -93,11 +103,18 @@ fn main() {
         }
         if let Some(rc) = tools.into_iter().find(|p| p.is_file()) {
             let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("studio.res");
+            let resource = out.with_extension("rc");
+            let version = env!("CARGO_PKG_VERSION");
+            let numeric = format!("{},{},{},0", env!("CARGO_PKG_VERSION_MAJOR"),
+                env!("CARGO_PKG_VERSION_MINOR"), env!("CARGO_PKG_VERSION_PATCH"));
+            let template = fs::read_to_string("assets/studio.rc").unwrap();
+            fs::write(&resource, template.replace("VICE_VERSION_NUM", &numeric)
+                .replace("VICE_VERSION_TEXT", &format!("{version:?}"))).unwrap();
             let status = std::process::Command::new(rc)
                 .arg("/nologo")
                 .arg("/fo")
                 .arg(&out)
-                .arg("assets/studio.rc")
+                .arg(&resource)
                 .status()
                 .expect("run Windows resource compiler");
             assert!(status.success(), "compile VIce icon resource");

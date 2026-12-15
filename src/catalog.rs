@@ -22,15 +22,24 @@ pub fn items() -> &'static [Item] {
     ITEMS.get_or_init(|| {
         let mut items: Vec<Item> = serde_json::from_str(include_str!("../assets/catalog.json"))
             .expect("packaged item catalogue");
+        // Photo captions are keyed by character and inventory ID. A drawable
+        // description may differ even when the image and style match exactly.
+        let captions: std::collections::BTreeMap<_, _> = include_str!("../assets/salon-photos.tsv")
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                Some(((fields.next()?, fields.next()?), fields.next()?))
+            })
+            .collect();
         for line in include_str!("../assets/scalp-salon.tsv").lines() {
             let fields = line.split('\t').collect::<Vec<_>>();
-            let [who, "style", id, title] = fields.as_slice() else {
+            let [who, "style", id, title, _] = fields.as_slice() else {
                 continue;
             };
             let owner = if *who == "J" { "jason" } else { "lucia" };
             items.push(Item {
                 id: id.to_string(),
-                title: title.to_string(),
+                title: captions.get(&(*id, owner)).copied().unwrap_or(*title).to_owned(),
                 group: "Hair".into(),
                 owners: vec![owner.into()],
                 category: "Salon hairstyle".into(),
@@ -90,7 +99,8 @@ pub(crate) fn local_art(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option
 
 fn decode_texture(ctx:&egui::Context, label:&str, bytes:&[u8], filter:TextureOptions) -> Option<(TextureHandle,usize)> {
     let decoded = image::load_from_memory(bytes).ok()?;
-    let limit = ctx.input(|i| i.max_texture_side).min(2048) as u32;
+    let cap = if label == "intro-cortez" { 2560 } else { 2048 };
+    let limit = ctx.input(|i| i.max_texture_side).min(cap) as u32;
     let decoded = if decoded.width().max(decoded.height()) > limit {
         decoded.thumbnail(limit, limit).into_rgba8()
     } else {

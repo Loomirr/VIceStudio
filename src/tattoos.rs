@@ -38,64 +38,20 @@ struct Design {
     location: Option<(&'static str, &'static str, &'static str)>,
 }
 static DESIGNS: LazyLock<BTreeMap<u32, Design>> = LazyLock::new(|| {
-    let mut designs: BTreeMap<_, _> = include_str!("../assets/tattoos.tsv")
-        .lines()
-        .map(|line| {
-            let fields: Vec<_> = line.split('\t').collect();
-            let id = u32::from_str_radix(fields[0], 16).expect("tattoo item ID");
-            (
-                id,
-                Design {
-                    owners: fields[1],
-                    evidence: fields[2],
-                    name: fields[3],
-                    style: "",
-                    location: None,
-                },
-            )
-        })
-        .collect();
-    for line in include_str!("../assets/tattoo-parlours.tsv").lines() {
-        let f: Vec<_> = line.split('\t').collect();
-        let id = u32::from_str_radix(f[0], 16).expect("catalogue ID");
-        let previous = designs.insert(
-            id,
-            Design {
-                owners: f[1],
-                name: f[2],
-                style: "",
-                evidence: "parlour",
-                location: Some((f[3], f[4], f[5])),
-            },
-        );
-        assert!(previous.is_none(), "duplicate tattoo ID");
-    }
-    for line in include_str!("../assets/tattoo-shop-catalogue.tsv").lines() {
-        let fields: Vec<_> = line.split('\t').collect();
-        let [hex, owner, name, style] = fields.as_slice() else {
-            panic!("tattoo shop catalogue columns");
+    let mut designs = BTreeMap::new();
+    for row in include_str!("../assets/studio-ink.tsv").lines() {
+        let columns = row.split('\t').collect::<Vec<_>>();
+        let &[hex, owners, name, style, key, shop, area, evidence] = columns.as_slice() else {
+            panic!("invalid tattoo menu record");
         };
-        let id = u32::from_str_radix(hex, 16).expect("tattoo shop item");
-        let existing = designs.get(&id).copied();
-        let location = existing
-            .filter(|d| d.owners == *owner)
-            .and_then(|d| d.location);
-        designs.insert(
-            id,
-            Design {
-                owners: owner,
-                evidence: "shop",
-                name: if name.is_empty() {
-                    existing
-                        .filter(|d| d.owners == *owner)
-                        .map_or("", |d| d.name)
-                } else {
-                    name
-                },
-                style,
-                location,
-            },
-        );
+        let id = u32::from_str_radix(hex, 16).expect("tattoo kit");
+        assert!(matches!(owners, "J" | "L") && !area.is_empty() && !name.is_empty());
+        assert!(matches!(evidence, "native" | "shop"));
+        let entry = Design {
+            owners, name, style, evidence,
+            location: Some((key, shop, area)),
+        };
+        assert!(designs.insert(id, entry).is_none(), "duplicate tattoo kit");
     }
     designs
 });
@@ -112,7 +68,7 @@ const LAYOUT: &str = "The selected character’s tattoo records have an unfamili
 fn supports(id: u32, owner: usize) -> bool {
     DESIGNS
         .get(&id)
-        .is_some_and(|d| d.evidence != "disputed" && d.owners.contains(["L", "J"][owner]))
+        .is_some_and(|d| d.owners.contains(["L", "J"][owner]))
 }
 fn title(id: u32) -> String {
     DESIGNS
@@ -477,21 +433,33 @@ mod tests {
     }
     #[test]
     fn parlour_entries_match_their_internal_hash_and_game_label() {
+        assert_eq!(DESIGNS.len(), 774);
+        let mut keys = 0;
+        let mut venues = 0;
         for (&id, design) in DESIGNS.iter() {
-            let Some((key, shop, zone)) = design.location else {
-                continue;
-            };
-            assert_eq!(game_hash(key), id);
-            assert!(LABELS.contains_key(&id));
+            let (key, shop, zone) = design.location.unwrap();
             assert!(!zone.is_empty());
+            assert_ne!(supports(id, 0), supports(id, 1));
+            if let Some(name) = LABELS.get(&id) {
+                assert_eq!(design.name, *name);
+            }
+            if key.is_empty() {
+                assert!(shop.is_empty() && design.evidence == "shop");
+                continue;
+            }
+            assert_eq!(game_hash(key), id);
+            keys += 1;
             if shop.is_empty() {
-                assert!(key.contains(if design.owners == "L" {
-                    "_fr1_"
-                } else {
-                    "_mr1_"
-                }));
+                assert!(key.contains(if design.owners == "L" { "_fr1_" } else { "_mr1_" }));
+            } else {
+                venues += 1;
             }
         }
+        assert_eq!((keys, venues), (572, 356));
+        assert!(supports(0xfb5fc5c0, 0));
+        assert_eq!(title(0xfb5fc5c0), "Floral Vine");
+        assert!(supports(0x4a6c9347, 1));
+        assert_eq!(title(0x4a6c9347), "Alligator");
         assert!(!supports(0x02c0568e, 0));
         assert!(supports(0x00875c50, 0));
         assert!(!supports(0x00875c50, 1));
@@ -519,30 +487,16 @@ mod tests {
         let colored = WREATH[0].0;
         assert!(apply(&mut save, colored).unwrap());
         let mut after = Save::load(&save.bytes()).unwrap();
-        // The old reference used a registry append and no equipped flag.
         let view = Snapshot::read(
             &before.section_json(INVENTORY).unwrap(),
             &before.section_json(APPEARANCE).unwrap(),
             1,
         )
         .unwrap();
-        let data = before.section_json(INVENTORY).unwrap();
-        let mut owner = data.pointer(&view.inventory_path).unwrap().clone();
-        armory::main_inventory_child(
-            &mut owner,
-            armory::next_inventory_guid(&data, 1).unwrap(),
-            view.wardrobe,
-            colored,
-            TATTOO_SLOT,
-        )
-        .unwrap();
-        let mut legacy = before.clone();
-        legacy
-            .patch_section(INVENTORY, &[(&view.inventory_path, owner)])
-            .unwrap();
+        // The Python fixture oracle includes the equipped flag and registry link.
         assert_eq!(
-            digest(&legacy, INVENTORY),
-            "3a5f2bd9e423834a7dca3b0fb6d714201f6b1611cd5fa00625d2df4d5002916a"
+            digest(&after, INVENTORY),
+            "5ecc916547ce68e3ca282029fb87621f3820d69900e5fd59796189d744bf8fc0"
         );
         let after_inv = after.section_json(INVENTORY).unwrap();
         assert_eq!(

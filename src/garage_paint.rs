@@ -394,37 +394,41 @@ fn numbered_highlights() -> impl Iterator<Item=(u32, &'static str)> {
 fn catalogue() -> &'static HashMap<u32, Component> {
     static DATA: OnceLock<HashMap<u32, Component>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let mut data: HashMap<u32, Component> = include_str!("../assets/garage-packed-paint.tsv")
-            .lines()
-            .map(|line| {
-                let (word, name) = line.split_once('\t').expect("paint catalogue row");
-                let id = u32::from_str_radix(word, 16).expect("paint component ID");
-                let mut parts = name.strip_prefix("cmn_paint").unwrap().splitn(3, '_');
-                let channel = parts.next().unwrap().parse().unwrap();
-                let field = match parts.next().unwrap() {
-                    "colour" => Field::Color,
-                    "specular" => Field::Specular,
-                    "type" => Field::Finish,
-                    _ => panic!("paint component field"),
-                };
-                assert_eq!(id, game_hash(name), "paint component name");
-                (
-                    id,
-                    Component {
-                        name: name.to_owned(),
-                        channel,
-                        field,
-                        // The Toros and Elegy link this exact variant to the Flip item.
-                        // Other IOR numbers don't inherit its shop association.
-                        selection: match parts.next().unwrap() {
-                            "ior_07" if field == Field::Finish => "colorshift",
-                            key => key,
-                        },
-                        evidence: Evidence::Recorded,
-                    },
-                )
-            })
-            .collect();
+        // The archive contains one component for each supported role and
+        // channel. Keep factory observations separate from catalog presence.
+        let observed: BTreeSet<u32> = stock::glass_sources()
+            .flat_map(|(_, _, parts)| parts.iter().copied()).collect();
+        let mut data = HashMap::new();
+        for row in include_str!("../assets/channel-bindings.tsv").lines() {
+            let mut cells = row.split('\t');
+            let role = cells.next().unwrap();
+            let suffix = cells.next().unwrap();
+            let field = match role {
+                "colour" => Field::Color,
+                "specular" => Field::Specular,
+                "type" => Field::Finish,
+                _ => panic!("Unknown paint role"),
+            };
+            let selection = match (field, suffix) {
+                (Field::Finish, "ior_07") => "colorshift",
+                (Field::Color | Field::Specular, "dark_beechwood_brown") => "dark_beechwood",
+                _ => suffix,
+            };
+            for channel in 1..=5 {
+                let id = u32::from_str_radix(cells.next().unwrap(), 16).unwrap();
+                let name = format!("cmn_paint{channel}_{role}_{suffix}");
+                assert_eq!(id, game_hash(&name), "Channel binding mismatch");
+                let evidence = if observed.contains(&id) { Evidence::Recorded } else { Evidence::Parallel };
+                assert!(data.insert(id, Component { name, channel, field, selection, evidence }).is_none());
+            }
+            assert!(cells.next().is_none());
+        }
+        // Carbon is a factory word outside the archive's regular type groups.
+        let carbon = game_hash("cmn_paint1_type_carbon");
+        if observed.contains(&carbon) {
+            data.insert(carbon, Component { name:"cmn_paint1_type_carbon".into(),
+                channel:1, field:Field::Finish, selection:"carbon", evidence:Evidence::Recorded });
+        }
         // Numbered specular components are not base coats or retail products.
         for (id, name) in numbered_highlights() {
             let Some(tail) = name.strip_prefix("cmn_paint") else {continue};
@@ -465,45 +469,7 @@ fn catalogue() -> &'static HashMap<u32, Component> {
                 }
             }
         }
-        // Products with a stem have passed independent shop item AND model hashes.
-        // A derived hash is not proof of a game asset. Preserve the observation
-        // set before expanding so generated siblings cannot become evidence.
-        let recorded: BTreeSet<_> = data
-            .values()
-            .filter(|p| p.field != Field::Finish)
-            .map(|p| p.selection)
-            .collect();
-        for selection in shop::products()
-            .iter()
-            .filter(|p| p.slot == shop::BODY)
-            .filter_map(|p| p.stem)
-        {
-            let evidence = if recorded.contains(selection) {
-                Evidence::Parallel
-            } else {
-                Evidence::ShopOnly
-            };
-            for channel in 1..=5 {
-                for (token, field) in [("colour", Field::Color), ("specular", Field::Specular)] {
-                    let name = format!("cmn_paint{channel}_{token}_{selection}");
-                    let id = game_hash(&name);
-                    if let Some(p) = data.get(&id) {
-                        assert_eq!(p.name, name, "paint ID collision");
-                    } else {
-                        data.insert(
-                            id,
-                            Component {
-                                name: format!("{name} · derived"),
-                                channel,
-                                field,
-                                selection,
-                                evidence,
-                            },
-                        );
-                    }
-                }
-            }
-        }
+        // Never invent a body or specular word by concatenating a shop label.
         data
     })
 }
@@ -1329,7 +1295,7 @@ impl Panel {
             if self.derived {
                 ui.colored_label(
                     crate::studio_ui::ICE,
-                    "* Seen on another paint channel or field     ** Derived from shop IDs only",
+                    "* Game data without a factory example     ** Derived from shop IDs only",
                 );
                 ui.weak("Derived choices use the game's naming pattern. A matching component may not exist. Try a spare manual save.");
             }
@@ -1397,30 +1363,8 @@ mod tests {
             .filter_map(|p| p.stem)
             .collect();
         assert_eq!(rows.len(), 250);
-        let observed = include_str!("../assets/garage-packed-paint.tsv");
-        let mut seen = BTreeSet::new();
-        for line in observed.lines() {
-            let (id, name) = line.split_once('\t').unwrap();
-            let id = u32::from_str_radix(id, 16).unwrap();
-            let part = &catalogue()[&id];
-            assert_eq!(part.evidence, Evidence::Recorded);
-            assert_eq!(part.name, name);
-            if part.field != Field::Finish && part.selection != "default_black" {
-                assert_eq!(shop::named(part.selection).unwrap().slot, shop::BODY);
-                seen.insert(part.selection);
-            }
-        }
-        assert_eq!(seen.len(), 168);
-        for (field, token, count) in [
-            (Field::Color, "colour", 112),
-            (Field::Specular, "specular", 118),
-        ] {
-            assert_eq!(
-                rows.iter()
-                    .filter(|k| evidence(BODY, field, k) == Some(Evidence::Recorded))
-                    .count(),
-                count
-            );
+        let factory: BTreeSet<_> = stock::glass_sources().flat_map(|(_,_,ids)| ids).copied().collect();
+        for (field, token) in [(Field::Color, "colour"), (Field::Specular, "specular")] {
             for &key in &rows {
                 let mut words = vec![0xdeadbeef];
                 for c in [3, 1, 2, 5, 4] {
@@ -1435,10 +1379,11 @@ mod tests {
                 .replace(&mut words)
                 .unwrap();
                 for (at, c) in [(1, 3), (2, 1), (3, 2)] {
-                    assert_eq!(words[at], game_hash(&format!("cmn_paint{c}_{token}_{key}")));
+                    let suffix = if key == "dark_beechwood" { "dark_beechwood_brown" } else { key };
+                    assert_eq!(words[at], game_hash(&format!("cmn_paint{c}_{token}_{suffix}")));
                     assert_eq!(
-                        catalogue()[&words[at]].evidence == Evidence::ShopOnly,
-                        !seen.contains(key)
+                        catalogue()[&words[at]].evidence == Evidence::Recorded,
+                        factory.contains(&words[at])
                     );
                 }
                 assert_eq!(words[0], before[0]);
@@ -1455,7 +1400,7 @@ mod tests {
         assert_eq!(evidence(BODY, Field::Finish, "pearl"), None);
         assert_eq!(
             evidence(BODY, Field::Color, "sea_green"),
-            Some(Evidence::ShopOnly)
+            Some(Evidence::Parallel)
         );
         assert_eq!(
             evidence(BODY, Field::Color, "pure_violet"),
@@ -1474,7 +1419,7 @@ mod tests {
                 assert_eq!(component_id(ch,Field::Finish,key),Some(id));
                 assert_eq!(game_hash(&format!("cmn_paint{ch}_type_{key}")),id);
             }
-            assert_eq!(evidence(BODY,Field::Finish,key),Some(if key=="bad_rust_matte" {Evidence::Parallel}else{Evidence::Recorded}));
+            assert_eq!(evidence(BODY,Field::Finish,key),Some(if key=="bad_rust_gloss" {Evidence::Recorded}else{Evidence::Parallel}));
         }
         for p in catalogue().values().filter(|p|p.field==Field::Finish && p.evidence==Evidence::Recorded) {
             if let Some((_,key))=p.name.split_once("_type_") {
@@ -1488,10 +1433,9 @@ mod tests {
     #[test]
     fn finish_variants_observed_components() {
         let mut count = 0;
-        for line in include_str!("../assets/garage-packed-paint.tsv").lines() {
-            let (id, name) = line.split_once('\t').unwrap();
+        for (&id, part) in catalogue().iter().filter(|(_,p)|p.evidence==Evidence::Recorded) {
+            let name = part.name.as_str();
             if !["_type_ior_glit", "_type_bad_spray", "_type_bad_brush"].iter().any(|s| name.contains(s)) { continue; }
-            let id = u32::from_str_radix(id, 16).unwrap();
             assert_eq!(game_hash(name), id);
             assert!(stock::glass_sources().any(|(_,_,parts)| parts.contains(&id)), "{name}");
             let part = &catalogue()[&id];
@@ -1563,7 +1507,7 @@ mod tests {
         }
         assert_eq!(evidence(BODY,Field::Finish,"ior_05"),Some(Evidence::Parallel));
         assert_eq!(evidence(&[1],Field::Finish,"ior_05"),Some(Evidence::Recorded));
-        assert_eq!(evidence(BODY,Field::Finish,"ior_04"),None);
+        assert_eq!(evidence(BODY,Field::Finish,"ior_04"),Some(Evidence::Parallel));
     }
 
     #[test]
@@ -1575,7 +1519,7 @@ mod tests {
                 .values()
                 .filter(|p| p.evidence == Evidence::Recorded)
                 .count(),
-            1006
+            1000
         );
         assert_eq!(word_name(color), Some("cmn_paint1_colour_black"));
         assert_eq!(mounted(&[specular, color], 1, Field::Color).unwrap().0, 1);

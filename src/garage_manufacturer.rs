@@ -731,6 +731,7 @@ impl Panel {
         guid: u64,
         enabled: bool,
         source: Option<(&crate::package::Package,usize)>,
+        task: Option<crate::garage::PaintTask>,
     ) -> Option<Result<(), String>> {
         let car = overview.car(guid).filter(|v| v.appearance_editable())?;
         let model = car.model?;
@@ -738,9 +739,9 @@ impl Panel {
             return None;
         }
         if !self.plan.iter().any(Option::is_some) {
-            if !self.trim_presets.pending(){
-                let result=self.body_shop.show(ui,save,car,source);
-                if result.is_some() || self.body_shop.pending(){return result;}
+            if !self.trim_presets.pending() && task != Some(crate::garage::PaintTask::Presets) {
+                let result=self.body_shop.show(ui,save,car,source,task);
+                if task.is_some() || result.is_some() || self.body_shop.pending(){return result;}
             }
             let result=self.trim_presets.show(ui,save,car);
             if result.is_some() || self.trim_presets.pending() { return result; }
@@ -776,7 +777,7 @@ impl Panel {
             header = header.default_open(true);
             ui.scroll_to_cursor(Some(egui::Align::TOP));
         }
-        if self.has_pending() {
+        if self.has_pending() || task.is_some() {
             header = header.open(Some(true));
         }
         let mut commit = false;

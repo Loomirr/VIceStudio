@@ -21,16 +21,16 @@ pub(super) fn index(
         Stroke::new(1., EDGE),
         egui::StrokeKind::Inside,
     );
-    let bar = Rect::from_min_size(bounds.min, vec2(bounds.width(), 40.));
+    let bar = Rect::from_min_size(bounds.min, vec2(bounds.width(), 38.));
     p.text(
         bar.left_center() + vec2(15., 0.),
         egui::Align2::LEFT_CENTER,
-        format!("Manual saves   ·   {}", manuals.len()),
-        display(15.),
+        format!("Save library   ·   {} manual", manuals.len()),
+        display(14.5),
         WHITE,
     );
     if *start != 0 || (selection.is_some() && *selection != latest && latest.is_some()) {
-        let reset = Rect::from_center_size(bar.right_center() - vec2(41., 0.), vec2(72., 30.));
+        let reset = Rect::from_center_size(bar.right_center() - vec2(40., 0.), vec2(68., 28.));
         let button = ui
             .interact(reset, id.with("reset"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -54,8 +54,8 @@ pub(super) fn index(
             (true, "Older manual saves", "›"),
         ] {
             let hit = Rect::from_center_size(
-                bar.right_center() - vec2(if next { 93. } else { 121. }, 0.),
-                vec2(26., 28.),
+                bar.right_center() - vec2(if next { 91. } else { 117. }, 0.),
+                vec2(24., 26.),
             );
             let enabled = if next {
                 *start + rows < manuals.len()
@@ -102,11 +102,30 @@ pub(super) fn index(
             }
         }
     }
-    let h = (bounds.height() - bar.height() - 6.) / rows as f32;
+    let headings = Rect::from_min_size(
+        pos2(bounds.left() + 14., bar.bottom() + 1.),
+        vec2(bounds.width() - 28., 25.),
+    );
+    p.text(
+        headings.left_center() + vec2(40., 0.),
+        egui::Align2::LEFT_CENTER,
+        "MISSION",
+        FontId::proportional(10.5),
+        MUTED,
+    );
+    p.text(
+        headings.right_center() - vec2(2., 0.),
+        egui::Align2::RIGHT_CENTER,
+        "SAVED",
+        FontId::proportional(10.5),
+        MUTED,
+    );
+    p.hline(bounds.x_range().shrink(1.), headings.bottom(), Stroke::new(1., EDGE));
+    let h = (bounds.height() - bar.height() - headings.height() - 4.) / rows as f32;
     for (i, slot) in manuals.iter().skip(*start).take(rows).enumerate() {
         let rect = Rect::from_min_size(
-            pos2(bounds.left() + 6., bar.bottom() + i as f32 * h),
-            vec2(bounds.width() - 12., h - 2.),
+            pos2(bounds.left() + 6., headings.bottom() + i as f32 * h),
+            vec2(bounds.width() - 12., h - 1.),
         );
         let button = ui
             .interact(
@@ -162,7 +181,7 @@ pub(super) fn index(
             .unwrap_or_else(|| slot.name.to_owned());
         let (date, stamp) = slot.time.split_once("   ").unwrap_or(("", ""));
         let clock = stamp.get(..5).unwrap_or("—");
-        let size = (rect.height() - 8.).clamp(30., 40.);
+        let size = (rect.height() - 8.).clamp(27., 34.);
         let tile = Rect::from_center_size(rect.left_center() + vec2(10. + size / 2., 0.), vec2(size, size));
         // PS5 icon0 can repeat across every slot. Use the exact save's local photo only.
         let photo = art.slot_photo(ui.ctx(), slot.fingerprint);
@@ -174,26 +193,22 @@ pub(super) fn index(
             p.rect_filled(tile, 7, fill);
             p.text(tile.center(), egui::Align2::CENTER_CENTER, &code, display(17.), if chosen || hot { BG } else { MUTED });
         }
-        let origin = tile.right_center() + vec2(10., 0.);
+        let origin = tile.right_center() + vec2(9., 0.);
         let mut job =
-            egui::text::LayoutJob::simple_singleline(slot.title.to_owned(), display(14.5), WHITE);
+            egui::text::LayoutJob::simple_singleline(slot.title.to_owned(), display(13.5), WHITE);
         job.wrap.max_rows = 1;
-        job.wrap.max_width = rect.right() - origin.x - 10.;
-        p.galley(origin - vec2(0., 18.), p.layout_job(job), WHITE);
+        job.wrap.max_width = (rect.right() - origin.x - 88.).max(35.);
+        p.galley(origin - vec2(0., 9.), p.layout_job(job), WHITE);
         p.text(
-            origin + vec2(0., 10.),
+            origin + vec2(0., 9.),
             egui::Align2::LEFT_CENTER,
-            if photo.is_some() { format!("{code}  ·  {clock}") } else { clock.to_owned() },
-            FontId::monospace(12.),
+            format!("Manual {code}"),
+            FontId::proportional(11.5),
             ink,
         );
-        p.text(
-            rect.right_center() + vec2(-12., 10.),
-            egui::Align2::RIGHT_CENTER,
-            date,
-            FontId::proportional(12.),
-            ink,
-        );
+        let saved = Rect::from_min_max(pos2(rect.right() - 82., rect.top()), rect.right_bottom() - vec2(10., 0.));
+        p.text(saved.center() - vec2(0., 6.), egui::Align2::CENTER_CENTER, date, FontId::proportional(11.5), ink);
+        p.text(saved.center() + vec2(0., 8.), egui::Align2::CENTER_CENTER, clock, FontId::monospace(11.5), ink);
     }
 }
 

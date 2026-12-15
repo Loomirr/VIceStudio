@@ -7,6 +7,9 @@ use std::{
     time::SystemTime,
 };
 
+#[path = "autosave_recovery.rs"]
+mod recovery;
+
 const TITLE: &str = "PPSA01547";
 const STORY: &str = "sdimg_SAVEDATASARC";
 const COMPANIONS: [&str; 3] = [
@@ -157,9 +160,13 @@ fn snapshot(lib: &Library, path: &Path) -> Result<(), Box<dyn std::error::Error>
                 format!("{:x}", sha2::digest::Output::<Sha256>::from(*hash)),
             );
         }
+        let account = lib.folder.parent().and_then(Path::file_name)
+            .and_then(|n| n.to_str()).ok_or("Missing account folder.")?;
+        let tag = crate::upload_inventory::autosave_binding(
+            account, &original[crate::upload_inventory::AUTO_IMAGE].1);
         out.start_file("backup.json", opt)?;
         out.write_all(&serde_json::to_vec(
-            &serde_json::json!({"title":TITLE,"version":1,"files":index}),
+            &serde_json::json!({"title":TITLE,"version":1,"files":index,"autosave_binding":tag}),
         )?)?;
         out.finish()?;
     }
@@ -174,6 +181,37 @@ fn snapshot(lib: &Library, path: &Path) -> Result<(), Box<dyn std::error::Error>
 
 // Reuse a backup only after reading every protected file. Older backups are
 // intentionally left in place when a previous return changed the library.
+pub(super) fn current_image(workspace: &Path, root: &Path) -> Result<PathBuf, String> {
+    let lib = scan(root)?;
+    let (slot, _) = Package::open(workspace)?.return_identity()?;
+    matches_slot(workspace, &lib, &slot)?;
+    Ok(lib.folder.join(crate::return_check::slot_image(&slot)?))
+}
+
+// Never look past a conflicting backup for a more convenient match.
+pub(super) fn previous_backup(backups: &Path, export_time: SystemTime) -> Result<PathBuf, String> {
+    if !plain_dir(backups) {
+        return Err("Choose your VIce Backups folder first.".into());
+    }
+    let mut latest = None;
+    for entry in fs::read_dir(backups).map_err(|e| e.to_string())? {
+        let e = entry.map_err(|e| e.to_string())?;
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("GTA-VI-original-") || !name.ends_with(".zip") {
+            continue;
+        }
+        let modified = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|e| e.to_string())?;
+        if modified < export_time && latest.as_ref().is_none_or(|(t, _)| modified > *t) {
+            latest = Some((modified, e.path()));
+        }
+    }
+    latest.map(|(_,path)|path).ok_or_else(||"This slot is already in the library. No pre-export backup was found to verify the other files. Keep the library intact.".into())
+}
+
 pub(super) fn backup_for_return(
     workspace: &Path,
     root: &Path,
@@ -206,9 +244,13 @@ pub(super) fn backup_for_return(
         .map(|e| e.path())
         .collect();
     choices.sort();
+    let account = lib.folder.parent().and_then(Path::file_name)
+        .and_then(|n| n.to_str()).ok_or("Missing account folder.")?;
     for path in choices.into_iter().rev().take(4) {
         if File::open(&path)
             .is_ok_and(|file| crate::upload_inventory::verify_backup(file, &before).is_ok())
+            && File::open(&path).is_ok_and(|file| crate::upload_inventory::read_autosave(
+                file, account, &before).is_ok())
         {
             return Ok(path);
         }
@@ -223,6 +265,7 @@ pub(super) fn backup_for_return(
 
 #[derive(Default)]
 pub(super) struct Inbox {
+    recovery: recovery::Panel,
     library: Option<Result<Library, String>>,
     working: Option<Receiver<Result<(PathBuf, PathBuf), String>>>,
     report: Option<Result<String, String>>,
@@ -264,7 +307,7 @@ impl Inbox {
                             reference: Some(zip),
                             ..Default::default()
                         };
-                        "Verified backup ready. Original library and backup filled in for upload."
+                        "Backup verified. You can recover this autosave separately."
                             .to_owned()
                     }));
                 }
@@ -281,7 +324,7 @@ impl Inbox {
             self.library = configured_root().map(|root| scan(&root));
         }
         ui.label("Download the full GTA VI set in GarlicTransfer. Refresh after it finishes, then back up before editing.");
-        ui.add_enabled_ui(self.working.is_none() && bundle.running.is_none(),|ui|{
+        ui.add_enabled_ui(self.working.is_none() && bundle.running.is_none() && !self.recovery.busy(),|ui|{
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Download in GarlicTransfer").clicked(){launch=true}
                 let refresh=ui.button("Refresh downloads").clicked();
@@ -291,6 +334,7 @@ impl Inbox {
                     self.library=root.map(|path|scan(&path));
                     self.report=None;
                     self.chosen=None;
+                    self.recovery=Default::default();
                     *bundle=UploadBundle::default();
                 }
             });
@@ -299,7 +343,7 @@ impl Inbox {
             let dt:chrono::DateTime<chrono::Local>=lib.latest.into();
             ui.strong(format!("GTA VI   ·   {} manual + autosave   /   {} files   /   {:.1} MiB",lib.slots.len()-1,lib.sizes.len(),lib.sizes.values().sum::<u64>() as f64/1048576.));
             ui.weak(format!("Last local write {}. Mission and game time appear after decryption.",dt.format("%b %d, %Y  %H:%M")));
-            if ui.button("Back up this download for upload…").clicked() &&
+            if ui.button("Back up all slots…").clicked() &&
                 let Some(path)=folders.dialog(BACKUPS).add_filter("ZIP",&["zip"]).set_file_name(format!("GTA-VI-original-{}.zip",dt.format("%Y%m%d-%H%M%S"))).save_file(){
                 let lib=lib.clone();
                 let(tx,rx)=mpsc::channel();
@@ -309,7 +353,7 @@ impl Inbox {
             }
             ui.horizontal_wrapped(|ui|{
                 for slot in &lib.slots{
-                    ui.selectable_value(&mut self.chosen,Some(slot.clone()),slot);
+                    ui.selectable_value(&mut self.chosen,Some(slot.clone()),if slot=="memory.dat" { "Autosave" } else { slot.as_str() });
                 }
             });
             if let Some(slot)=&self.chosen{
@@ -322,6 +366,11 @@ impl Inbox {
                 });
             }
         });
+        if let Some(Ok(lib)) = &self.library {
+            ui.add_enabled_ui(self.working.is_none() && bundle.running.is_none(), |ui| {
+                launch |= self.recovery.show(ui, lib, folders);
+            });
+        }
         if self.working.is_some() {
             ui.label("Copying and verifying GTA VI files…");
         }
@@ -361,5 +410,4 @@ mod tests {
         fs::create_dir_all(root.join("Saves/second").join(TITLE)).unwrap();
         assert!(scan(root).is_err());
     }
-
 }

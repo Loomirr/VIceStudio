@@ -1,11 +1,20 @@
-// Field names and domain limits derived from Save Garage 1.55.0 savebrowse.py and player.py.
+// Labels inferred from JSAV keys and recording context are for display only.
+// Domain limits still follow the credited savebrowse.py and player.py research.
+#[path = "save_field_finder.rs"]
+mod finder;
 use crate::save::{Save, raw_at};
 use eframe::egui;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock};
 static NAMES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../assets/save-field-names.json"))
-        .expect("bundled save field names")
+    include_str!("../assets/studio-fields.tsv")
+        .lines()
+        .filter(|row| !row.starts_with('#'))
+        .map(|row| {
+            let (hash, name) = row.split_once('\t').expect("field key and name");
+            (hash.to_owned(), name.to_owned())
+        })
+        .collect()
 });
 fn label(key: &str) -> &str {
     NAMES
@@ -143,6 +152,7 @@ pub struct Browser {
     path: String,
     offset: usize,
     filter: String,
+    finder: finder::Finder,
     original: Option<Save>,
     changed_only: bool,
     cache: Option<(u64, u32, Value)>,
@@ -212,6 +222,7 @@ impl Browser {
             return false;
         };
         if self.cache.as_ref().map(|(r, i, _)| (*r, *i)) != Some((save.revision(), id)) {
+            self.finder.reset();
             match save.section_json(id) {
                 Ok(doc) => self.cache = Some((save.revision(), id, doc)),
                 Err(e) => {
@@ -221,6 +232,8 @@ impl Browser {
             }
         }
         let doc = &self.cache.as_ref().unwrap().2;
+        let reveal = self.edit.is_none()
+            && self.finder.show(ui, doc, &mut self.path, &mut self.offset);
         let mut jump = None;
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -293,16 +306,31 @@ impl Browser {
         let mut draw = |key: String, v: &Value| {
             let path = child(&self.path, &key);
             ui.horizontal_wrapped(|ui| {
+                let active = self.finder.selected(&self.path, &key);
+                let caption = |s: String| {
+                    let text = egui::RichText::new(s);
+                    if active { text.strong().color(crate::studio_ui::ICE) } else { text }
+                };
+                let annotate = |response: egui::Response| {
+                    if active && reveal {
+                        response.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if key.starts_with("$0x") && label(&key) != key {
+                        response.on_hover_text(format!("{key}  ·  Inferred field name"))
+                    } else {
+                        response
+                    }
+                };
                 if let Some(n) = v
                     .as_object()
                     .map(|o| o.len())
                     .or_else(|| v.as_array().map(|a| a.len()))
                 {
-                    if ui.button(format!("{}  ›  {n}", label(&key))).clicked() {
+                    if annotate(ui.button(caption(format!("{}  ›  {n}", label(&key))))).clicked() {
                         jump = Some(path)
                     }
                 } else {
-                    ui.label(label(&key));
+                    annotate(ui.label(caption(label(&key).to_owned())));
                     let text = v.to_string();
                     ui.monospace(text.chars().take(100).collect::<String>());
                     if (v.is_number() || v.is_boolean())
@@ -359,7 +387,20 @@ impl Browser {
 mod tests {
     use super::*;
 
-    use sha2::Digest;
+    #[test]
+    fn field_names_match_the_exact_case_sensitive_save_key() {
+        assert_eq!(NAMES.len(), 631);
+        assert_eq!(label("$0x49c1a68a"), "OutfitFavouriteItemSaveData");
+        assert_eq!(label("$0xdc7073fc"), "VehicleModItemSaveData");
+        assert_eq!(label("$0x8272bc03"), "PreferredActiveOutfitSlot");
+        for (key, name) in NAMES.iter() {
+            assert_eq!(key, &format!("{:08x}", crate::save::game_hash(name)));
+            assert_eq!(label(&format!("$0x{key}")), name);
+        }
+        assert_eq!(label("$0xbf2c8a79"), "gameShapeId");
+        assert_eq!(label("$0xbd63ec24"), "$0xbd63ec24");
+    }
+
     #[test]
     fn story_limits_and_paired_fields_are_guarded() {
         let empty = serde_json::json!({});

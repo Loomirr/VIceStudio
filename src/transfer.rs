@@ -19,6 +19,8 @@ mod garlic_status;
 mod guided;
 #[path = "transfer_library.rs"]
 mod library;
+#[path = "garlic_queue.rs"]
+mod queue;
 use folders::*;
 const APP_426: &str = "ca57419c383c2112718f6cfdc770e1f542784729f8a02f1d21d4f3765bef94ec";
 const ASAR_426: &str = "286b8eb0cec1a3d6cf11d9e12aa12b5406046c35f3f0e3ce3bf20c8026639ef4";
@@ -113,6 +115,7 @@ pub struct TransferPanel {
     guide: Option<guided::Guide>,
     manual: bool,
     console: garlic_status::StatusConsole,
+    queues: queue::Panel,
     inbox: library::Inbox,
     folders: Folders,
     provider: Option<PathBuf>,
@@ -392,6 +395,7 @@ impl Default for TransferPanel {
             guide: None,
             manual: false,
             console: Default::default(),
+            queues: Default::default(),
             folders: Folders::load(),
             inbox: Default::default(),
             opening: None,
@@ -533,13 +537,17 @@ impl TransferPanel {
     pub fn edit_dialog(&self) -> rfd::FileDialog {
         self.folders.dialog(EDITS)
     }
-    pub(crate) fn home_archives(&self) -> &[PathBuf] { self.folders.recent_paths() }
-    #[cfg(test)]
+    pub(crate) fn home_archives(&self) -> &[PathBuf] {
+        self.folders.recent_paths()
+    }
+    #[cfg(any(test, feature="ui-capture"))]
     pub(crate) fn use_test_archive(&mut self, path: &Path) {
         self.folders.root = path.parent().and_then(Path::parent).map(Path::to_path_buf);
         self.folders.refresh();
     }
-    pub(crate) fn refresh_archives(&mut self) { self.folders.refresh(); }
+    pub(crate) fn refresh_archives(&mut self) {
+        self.folders.refresh();
+    }
 
     fn activate_provider(&mut self, ctx: &egui::Context) {
         let Some(path) = self.provider.clone() else {
@@ -595,6 +603,15 @@ impl TransferPanel {
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<PathBuf> {
+        self.queues.show(ui);
+        if let Some((position, total)) = self.console.position {
+            ui.colored_label(
+                CYAN,
+                format!(
+                    "Last reported job position   {position} of {total}  ·  GarlicTransfer activity"
+                ),
+            );
+        }
         if let Some(worker) = &self.opening {
             match worker.try_recv() {
                 Ok(result) => {
@@ -764,9 +781,7 @@ impl TransferPanel {
                 self.set_export(path);
             }
             if let Some((path, kind)) = &self.export {
-                ui.label(
-                    RichText::new(crate::privacy::file(&path)).strong(),
-                );
+                ui.label(RichText::new(crate::privacy::file(&path)).strong());
                 ui.label(match kind {
                     ExportKind::SinglePackage => "This readable ZIP contains one verified story slot and its console metadata. Use Encrypt Your Save to create the protected library file.",
                     ExportKind::CompleteSet => "This ZIP contains the complete readable set. For a console return, use the selected slot’s individual workspace and its own sidecars.",
@@ -878,16 +893,16 @@ mod tests {
     fn picker_distinguishes_readable_slots_and_protected_backups() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("readable.export");
-        fs::write(&path, include_bytes!("../fixtures/wallet-story.jsav")).unwrap();
+        fs::write(&path, include_bytes!("../fixtures/studio-wallet.jsav")).unwrap();
         assert_eq!(readable_kind(&path).unwrap(), ExportKind::LooseSlot);
         fs::write(&path, b"protected image bytes").unwrap();
         assert!(readable_kind(&path).is_err());
         // A distinct local test identity that isn't one of Studio's packaged samples.
         let mut independent =
-            crate::save::Save::load(include_bytes!("../fixtures/wallet-story.jsav")).unwrap();
+            crate::save::Save::load(include_bytes!("../fixtures/studio-wallet.jsav")).unwrap();
         independent
             .replace_section(
-                0x3000010d,
+                0xffce0007,
                 br#"{"test":"independent classification"}"#.to_vec(),
             )
             .unwrap();

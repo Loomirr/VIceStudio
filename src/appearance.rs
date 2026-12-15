@@ -1,4 +1,5 @@
-//! Story and salon hair. Kit classification and story choices follow Save Garage
+//! Story and salon hair. Recorded kit names use native role and mesh data.
+//! Earlier appearance handling follows Save Garage
 //! 1.52.0, engine/storyhair.py and hairdata.py. See NOTICE and CREDITS.md.
 use crate::{catalog, save::Save, wardrobe::OUTFIT_SLOTS};
 use eframe::egui;
@@ -36,17 +37,18 @@ const STYLES: [u32; 9] = [
 ];
 
 struct KitInfo {
+    inferred: bool,
     is_style: bool,
     name: &'static str,
 }
 fn kits() -> &'static BTreeMap<u32, KitInfo> {
     static DATA: OnceLock<BTreeMap<u32, KitInfo>> = OnceLock::new();
     DATA.get_or_init(|| {
-        include_str!("../assets/hair-kits.tsv")
+        let mut catalog: BTreeMap<_, _> = include_str!("../assets/hair-kits.tsv")
             .lines()
             .filter(|line| !line.starts_with('#'))
             .map(|line| {
-                let mut fields = line.splitn(3, '\t');
+                let mut fields = line.splitn(4, '\t');
                 let id = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
                 let is_style = fields.next().unwrap() == "style";
                 (
@@ -54,10 +56,27 @@ fn kits() -> &'static BTreeMap<u32, KitInfo> {
                     KitInfo {
                         is_style,
                         name: fields.next().unwrap(),
+                        inferred: fields.next().expect("hair evidence") != "record",
                     },
                 )
             })
-            .collect()
+            .collect();
+        // Include character-specific native fits when reading purchased styles back.
+        // This reader must not call options::catalogue(), which itself consults kits().
+        for line in include_str!("../assets/hair-options.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+        {
+            let fields: Vec<_> = line.splitn(5, '\t').collect();
+            let id = u32::from_str_radix(fields[1], 16).unwrap();
+            let is_style = fields[2] == "style";
+            let kit = catalog.entry(id).or_insert(KitInfo { inferred: false, is_style, name: fields[4] });
+            assert_eq!(kit.is_style, is_style);
+        }
+        for (id, _, name) in options::scalp_dyes() {
+            catalog.entry(id).or_insert(KitInfo { inferred: false, is_style: false, name });
+        }
+        catalog
     })
 }
 fn hash(v: &Value) -> Option<u32> {
@@ -159,7 +178,7 @@ impl Hair {
                     let choice = choices.entry(kit.id).or_insert_with(|| Choice {
                         style: kits()[&kit.id].is_style,
                         name: kits()[&kit.id].name.to_owned(),
-                        source: "Recorded character look",
+                        source: if kits()[&kit.id].inferred { "Recorded look · inferred style" } else { "Recorded character look" },
                         owned: false,
                     });
                     if choice.source == options::EXTRA_DYE {
@@ -277,7 +296,6 @@ pub struct AppearancePanel {
     hair: Option<(u64, Result<Hair, String>)>,
     style: Option<u32>,
     colour: Option<u32>,
-    extended_dyes: bool,
     query: String,
     notice: String,
 }
@@ -296,7 +314,6 @@ impl AppearancePanel {
         self.style=None;
         self.colour=None;
         self.query.clear();
-        self.extended_dyes=false;
     }
     #[cfg(feature = "ui-capture")]
     pub(crate) fn preview_looks(&mut self) {
@@ -434,7 +451,6 @@ impl AppearancePanel {
             self.colour = None;
             self.notice.clear();
             self.query.clear();
-            self.extended_dyes = false;
         }
         if self.tab == Tab::Cosmetics {
             return self.cosmetics.show(ui, save, self.body);
@@ -511,11 +527,6 @@ impl AppearancePanel {
                 self.query.clear();
             }
         });
-        if ui.checkbox(&mut self.extended_dyes,"Include additional scalp dyes").on_hover_text("These IDs match the game’s scalp dye family. Character-specific wear is unverified.").changed()
-            && !self.extended_dyes
-            && self.colour.and_then(|id|hair.choices.get(&id)).is_some_and(|c| c.source==options::EXTRA_DYE) {
-                self.colour=None;
-        }
         let query = self.query.trim().to_lowercase();
         for (is_style, selection, label, keep) in [
             (true, &mut self.style, "Hairstyle", "Keep current style"),
@@ -531,7 +542,6 @@ impl AppearancePanel {
                 .iter()
                 .filter(|(id, c)| {
                     c.style == is_style
-                        && (self.extended_dyes || c.source != options::EXTRA_DYE)
                         && (query.is_empty()
                             || c.name.to_lowercase().contains(&query)
                             || format!("{id:08x}").contains(&query))
@@ -559,7 +569,10 @@ impl AppearancePanel {
                         ui.weak("No matches for this filter.");
                     }
                     for (&id, c) in choices {
-                        ui.selectable_value(selection, Some(id), &c.name)
+                        let caption = if c.source == options::EXTRA_DYE {
+                            format!("{} (experimental)", c.name)
+                        } else { c.name.clone() };
+                        ui.selectable_value(selection, Some(id), caption)
                             .on_hover_text(format!("{} · {:08x}", c.source, id));
                     }
                 });
@@ -569,6 +582,9 @@ impl AppearancePanel {
                 } else {
                     ""
                 };
+                if c.source == options::EXTRA_DYE {
+                    ui.colored_label(crate::studio_ui::AMBER, "Experimental dye. Color on this character is unverified.");
+                }
                 ui.weak(format!("{}{owned}", c.source));
             }
         }
@@ -629,6 +645,32 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
     #[test]
+    fn every_offered_scalp_choice_reopens_on_its_own_character() {
+        let base = Save::load(include_bytes!("../fixtures/appearance-story.jsav")).unwrap();
+        let sample = Choices::new();
+        for body in [Body::Lucia, Body::Jason] {
+            let other = if body == Body::Jason { Body::Lucia } else { Body::Jason };
+            let sibling = Hair::read(&base, other, &sample).unwrap();
+            let active = Hair::read(&base, body, &sample).unwrap();
+            for (id, option) in options::available(&base, body) {
+                let mut edit = base.clone();
+                let style = option.style.then_some(id);
+                let colour = (!option.style).then_some(id);
+                Hair::apply(&mut edit, body, &sample, style, colour).unwrap();
+                let slot = Save::load(&edit.bytes()).unwrap();
+                let result = Hair::read(&slot, body, &sample).unwrap();
+                assert_eq!(result.current().style.id, style.unwrap_or(active.current().style.id));
+                assert_eq!(result.current().colour.as_ref().unwrap().id,
+                    colour.unwrap_or(active.current().colour.as_ref().unwrap().id));
+                let preserved = Hair::read(&slot, other, &sample).unwrap();
+                assert_eq!(preserved.current().style.id, sibling.current().style.id);
+                assert_eq!(preserved.current().colour.as_ref().unwrap().id,
+                    sibling.current().colour.as_ref().unwrap().id);
+            }
+        }
+    }
+
+    #[test]
     fn long_braid_matches_independent_writer_including_mission_and_outfit_exclusions() {
         let mut save = Save::load(include_bytes!("../fixtures/appearance-story.jsav")).unwrap();
         let sample = Choices::new();
@@ -649,7 +691,7 @@ mod tests {
         );
         assert_eq!(
             format!("{:x}", Sha256::digest(save.bytes())),
-            "2960b87b9668595e5189217096cea9a90c7c721635ce28845d80dd504aed67cb"
+            "08b473401bfd8e76ac50fd0e25235333e4e6b78c35dcee15b443e9ebaa712ee2"
         );
         assert!(
             !Hair::apply(

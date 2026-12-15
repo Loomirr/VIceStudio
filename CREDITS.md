@@ -1,5 +1,282 @@
 # Credits
 
+### VIce Studio 0.16.119 · Vehicle inventory mounts
+
+VIce builds mount names from native component types, story inventory items and model identifiers. The technical vocabulary also uses [Kerosene](https://kerosene.gg/) vehicle labels by ACDevkit and contributors ([MIT notice](notices/Kerosene/LICENSE.txt)), checked against game hashes. The LeonidaPedia vehicle product snapshot corroborates the global registration product and kit category. This replaces 542 stored mount numbers. The build selection, parts lists, item selection, order, offsets, equipment flags and cargo decisions still retain the earlier Save Garage attribution.
+
+### VIce Studio 0.16.118 · Vehicle component labels
+
+VIce groups 11,247 component IDs by 47 unambiguous native vehicle slots. Part identification is separate from fitment. The remaining 21 menus and 233 recognition choices in garage-fitments.json still use credited Save Garage data.
+
+### VIce Studio 0.16.117 · Wardrobe evidence
+
+VIce matched three more pairs of personal awards, four mission pieces and one accessory fit using native story outfits, the LeonidaPedia shop index and the [Kerosene wardrobe index](https://kerosene.gg/research/database/wardrobe/) by ACDevkit and contributors. See the [MIT notice](notices/Kerosene/LICENSE.txt). All 4,805 garment permissions are unchanged. The remaining 743 decisions still use the credited Save Garage research.
+
+### VIce Studio 0.16.115 · Startup sign
+
+Loomirr designed the VIce Studio motel wordmark and neon script. The startup animation uses the original block letters, a smoothed raster rendering of the Rage Italic lettering from the logo design and Loomirr’s Cortez Hotel night capture from GTA VI. The editable artwork stays private.
+
+### VIce Studio 0.16.111 · Matching wardrobe awards
+
+VIce compares the game wardrobe records with LeonidaPedia shop data and the [Kerosene wardrobe index](https://kerosene.gg/research/database/wardrobe/) by ACDevkit and contributors. See the [MIT notice](notices/Kerosene/LICENSE.txt). The paired award rule covers 26 matching designs for Jason and Lucia. It preserves editor permissions and makes no claim about unlock timing. The remaining 754 decisions still use the credited Save Garage research.
+
+### VIce Studio 0.16.110 · Shared garage options
+
+VIce uses the [Kerosene parts list](https://github.com/ACDevkit/Kerosene/blob/main/data/vehicle_parts.txt) by ACDevkit and contributors to distinguish stock and alternate calipers in native factory records. See the [MIT notice](notices/Kerosene/LICENSE.txt). The tuner exhaust check uses the LeonidaPedia shop names and typed factory parts. The two compatibility inferences reproduce menu availability. Their behavior in the game needs testing. Earlier selection rules and remaining fitments still require attribution.
+
+### VIce Studio 0.16.109 · Base vehicle names
+
+VIce checks [Kerosene vehicle kit names](https://kerosene.gg/research/database/vehicle-kits/) by ACDevkit and contributors against native model and configuration records. Sixteen base names differ from the factory labels. See the [MIT notice](notices/Kerosene/LICENSE.txt). The earlier selection and equipment data still require attribution.
+
+### VIce Studio 0.16.108 · Wardrobe and garage
+
+The [Kerosene wardrobe research](https://kerosene.gg/research/database/wardrobe/) by ACDevkit and contributors, dated December 14, 2026, supplies shop and award evidence for VIce's comparison with game records and LeonidaPedia. See the [MIT notice](notices/Kerosene/LICENSE.txt). VIce keeps 96 personal menu items and 22 story awards separate. The earlier Save Garage rules still cover 806 exceptions and unverified decisions.
+
+The garage uses native model, configuration and handling records to keep both upgrade menus on vehicles with separate display and configuration identities. These are editor options. Their presence does not establish a gameplay effect on a trailer.
+
+### VIce Studio 0.16.107 · Vehicle options
+
+VIce now derives the full aerial selection, two additional livery menus and seven more saved part identifiers from vehicle packs, variation groups, rendering records and the credited LeonidaPedia shop data. Earlier Save Garage compatibility choices remain for unresolved vehicles and parts. No selection or ordering has changed.
+
+### VIce Studio 0.16.106 · Story clothing
+
+VIce checks paired clothing records against game outfit variations, wardrobe entries and item slots. Fourteen earlier protection decisions now use that evidence. The other 924 compatibility decisions still use the credited Save Garage research. The rules preserve existing editing behavior. They do not establish when an item unlocks in the game.
+
+### VIce Studio 0.16.105 · Cosmetic channels
+
+VIce now uses game profile groups, game text, native color records and observed saved channels to build its color and coating menus. The color families shown with hex codes are VIce estimates. Older channel labels and remaining appearance recipes retain the Save Garage credits below.
+
+### VIce Studio 0.16.104 · Cosmetic palette
+
+The appearance picker now uses native game profile groups, game text, [LeonidaPedia shop data](https://leonidapedia.wiki/downloads/game-data) and saved channel observations. Color samples come from linked game palette records. The previous 28 compatibility choices were replaced. Other appearance data and earlier references remain credited below.
+
+### VIce Studio 0.16.103 · Cosmetic palette
+
+VIce uses game text, [LeonidaPedia shop data](https://leonidapedia.wiki/downloads/game-data), native profile records and saved appearance observations for wrap choices. The comparison includes the previously credited Company Cars example. Save Garage remains the source of 28 compatibility choices.
+
+### VIce Studio 0.16.102 · Wardrobe
+
+VIce now uses game pickup records for twelve more clothing decisions. The standalone editor includes fifty clothing slot assignments from the local game index. These assignments contain no models or textures. The 938 remaining compatibility decisions still use Save Garage research.
+
+### VIce Studio 0.16.101 · Mission search
+
+VIce links local player variation IDs to individual scene titles using native game text and the existing [LeonidaPedia](https://leonidapedia.wiki/downloads/game-data) script and program summary snapshots. No scripts are bundled. These secondary search terms do not change the saved caption or replace the earlier Save Garage compatibility choices.
+
+### VIce Studio 0.16.100 · Phone directory
+
+VIce derives additional phone labels using local text, contact keys and the credited phone snapshot. Regional spellings were researched using OpenRAGE entries in the [NotHGM hash index](https://github.com/NotHGM/gta6-hash-database) at f58d10098c6dab3f8de94d867db4d8accb24abb0. A separate comparison checks the location codes. Previous Save Garage credit for the remaining assignments and action selection stays in effect.
+
+### VIce Studio 0.16.99 · Wardrobe menu evidence
+
+VIce uses the existing pinned LeonidaPedia shop snapshot and native garment evidence to distinguish clothing listings from wardrobe-only records. The 950 remaining wardrobe decisions still carry the earlier Save Garage attribution.
+
+### VIce Studio 0.16.98 · Special outfit profiles
+
+VIce pairs native base layers using the wardrobe tags and registered variations. Three new pairings are VIce designs informed by compatibility research. Save Garage attribution continues for the earlier preset selection, ordering, identifiers, caption decisions, one flag and wardrobe exceptions.
+
+### VIce Studio 0.16.97 · Vehicle kit selection
+
+VIce uses native model and configuration keys for 223 kit titles and classifies 294 expanded entries by specification. Save Garage attribution continues for retained selections, ordering, other labels, custom assemblies and exceptions.
+
+### VIce Studio 0.16.96 · Vehicle bases and service items
+
+VIce matches vehicle model names to their base specifications in local game data. Additional inventory items can identify existing vehicles in the equipment viewer. Saved service items use game part types and the LeonidaPedia vehicle mod listing. The Save Garage selection, item exceptions, incomplete part lists and menu rules remain credited.
+
+### VIce Studio 0.16.95 · Phone contact search
+
+VIce checks in-game cast resource names against the phone directory. Seven additional search names include Gustavo Herrera and Baelux. Prior Save Garage menu selection, assignment rules and unresolved display labels remain credited.
+
+### VIce Studio 0.16.94 · Special outfits
+
+VIce assembles two themed combinations from native garment states, palette data and registered player appearances. The descriptive uniform caption comes from localized game text and script context. These are editor combinations. The prior Save Garage selection, IDs and remaining overrides retain their existing credits.
+
+### VIce Studio 0.16.93 · Exterior parts and livery placements
+
+VIce matches model bindings and shop items with factory records and sticker placements from local game data. The earlier Save Garage research notes on parts and purchases informed the comparison. Remaining menu data and notices retain their existing credits.
+
+### VIce Studio 0.16.92 · Garage categories and shared chassis
+
+VIce uses typed factory configurations, part groups, native vehicle specifications and the shop index to recreate 11 complete menu families. Shared train menus preserve earlier combined choices across two distinct models in each family. In-game fit across those models remains unverified. Remaining menu selection and exceptions still include credited Save Garage data.
+
+### VIce Studio 0.16.91 · Supplemental phone observations
+
+The local Company Cars example credits a NextGenUpdate community uploader for a modified PS5 save. Four additional handset assignments and registration states match that sample. These observations do not establish unmodified defaults. No save data is distributed. Prior Save Garage menu selection, residual rules and aliases remain credited.
+
+### VIce Studio 0.16.90 · Independent statistics directory
+
+VIce builds stat names and controls from game counter lists and English text, checked LeonidaPedia catalogs, pool venue and mission identifiers, and the prior feature requirements. The numeric editor limits are compatibility choices. Historical Save Garage research, selection and linked-total behavior remain credited pending the separate implementation and notice review.
+
+### VIce Studio 0.16.89 · Statistics and model names
+
+Statistics use native menu labels, catalog identities and typed counters with the existing LeonidaPedia references. The candidate spellings and section joins are partly inferred. The earlier selection, seven residual names and 245 featured rules still depend on Save Garage research and data.
+
+### VIce Studio 0.16.88 · Costume and wardrobe checks
+
+VIce checks the outfit inventory in garment order using wardrobe eligibility and story roster evidence. The wardrobe still uses Save Garage compatibility decisions. Remaining costume selection, labels and inline looks retain their existing credits.
+
+### VIce Studio 0.16.87 · Expanded garage catalogue
+
+VIce uses native base vehicle configurations for 71 expanded model choices and recognizes fixed plate IDs across 332 expanded factory builds. Compatibility selections, inline lists, labels and inventory overrides still use Save Garage data.
+
+### VIce Studio 0.16.86 · Garage inventory links
+
+VIce matched property and container IDs using inventory relationships and game text. Map-code research used unrelated game file names from [NotHGM’s GTA 6 hash database](https://github.com/NotHGM/gta6-hash-database/tree/f58d10098c6dab3f8de94d867db4d8accb24abb0). The compatible property list, labels and seven unobserved parking capacities still use Save Garage data.
+
+### VIce Studio 0.16.85 · Stock vehicle selection
+
+VIce chooses the base factory configuration by its colour field and configuration ID. Some vehicle eligibility, titles, parking, serial and cargo rules still use Save Garage material.
+
+### VIce Studio 0.16.84 · Vehicle choices and story contacts
+
+Wheel ordering now follows factory stock, model specifications and VIce’s picker preferences. Phone assignments use additional local observations. Some menu selections, slot assignments and contact aliases still use Save Garage data.
+
+### VIce Studio 0.16.83 · Vehicle handling and saved parts
+
+The garage uses model handling and configuration data, shop records and native variation groups to identify compatible menu proposals. Some selection rules, fitments and exceptions still include Save Garage material.
+
+### VIce Studio 0.16.82 · Factory parts and wheel grouping
+
+Vehicle menus now use confirmed factory parts to separate shared upgrades from local options. Wheel groups follow verified component names. The remaining vehicle choices and exceptions still include Save Garage material.
+
+### VIce Studio 0.16.81 · Outfit titles and requirements
+
+The editor uses localized game titles and numbers repeat outfits separately for Jason and Lucia. Hair and costume armor stay in the visual layer. Some title assignments, ownership requirements and the preset selection still come from Save Garage.
+
+### VIce Studio 0.16.80 · Finding progress counters
+
+VIce pairs native menu labels with the ID counters seen in two story slots. The stats search includes the associated menu section. Some labels, key choices and featured editing rules still come from Save Garage. The menu reference is credited below.
+
+### VIce Studio 0.16.79 · Mission outfits and contact search
+
+VIce reconstructs two more outfit sequences using related scenes and the order of clothing layers. The new phone search terms use the original contact identifiers and game text. The selection of presets, remaining aliases and phone registration rules still include Save Garage material.
+
+### VIce Studio 0.16.78 · Wardrobe storefronts
+
+The clothing browser uses store prices from the credited game shop data. VIce checks wearable identities, event stock, paired acquisition patterns and collectible links. Prior selection exceptions and remaining wardrobe decisions still use Save Garage 1.52.0 research.
+
+### VIce Studio 0.16.77 · Vehicle assembly
+
+VIce resolves matching factory parts from game configuration and specification records. The existing selection rules, unsupported kits, property data and inventory exceptions still rely on Save Garage 1.52.0. Earlier acknowledgements remain in effect.
+
+### VIce Studio 0.16.76 · Activity and service vehicle names
+
+Game counter identities, native list membership, ordered sightings and [LeonidaPedia shop data](https://leonidapedia.wiki/downloads/game-data) supplied additional vocabulary. Compatibility checks determined which earlier display variants to retain. The remaining selection and rules still rely on the research credited below.
+
+### VIce Studio 0.16.75 · Challenge locations and vehicle search
+
+Native stunt records, English text, vehicle specifications, the district index and [LeonidaPedia vehicle menus](https://leonidapedia.wiki/downloads/game-data) add search vocabulary. Existing statistics permissions, menu membership and unresolved text remain credited below.
+
+### VIce Studio 0.16.74 · Special outfit records
+
+Native player variations, game bundles and saved appearance observations supply 42 ordered garment sequences. The compatibility menu still uses Save Garage 1.52.0 selections, names, remaining presets and policy overrides. See the original credits below.
+
+### VIce Studio 0.16.73 · Collectible story finishes
+
+[LeonidaPedia menu data](https://leonidapedia.wiki/downloads/game-data), native game records and observed inventory relationships provide the rebuilt directory. The inventory badge cites [huoadf’s PS5 report](https://github.com/NotHGM/save-garage/pull/167). The report covers inventory visibility without the award entry. VIce console behavior still needs verification. Original research and implementation credits below remain applicable.
+
+### VIce Studio 0.16.72 · Stat search and factory menus
+
+The game records and [LeonidaPedia](https://leonidapedia.wiki/downloads/game-data) provide menu names, inventory references and technical statistics vocabulary. [Script metadata](https://leonidapedia.wiki/downloads/scripts-and-code) helps identify additional terms. Matching against prior spellings informed the dictionary. Supported keys, remaining vehicle compatibility rules, scoring labels and limits retain their earlier attribution.
+
+### VIce Studio 0.16.71 · Phone directory
+
+The contact browser uses the native story contact and English text resources. The supported edit choices retain the existing Save Garage contact policy and aliases where needed. Original gameplay observations corroborate 34 assignment rules. No private slot or account information is included.
+
+### VIce Studio 0.16.70 · Garage component labels
+
+Typed component, vehicle and shop records identify the paint and livery that collided with unrelated map names. The Shifter design uses a descriptive label and its original ID. The part menus still use attributed fitment rules.
+
+### VIce Studio 0.16.69 · Save data search
+
+VIce infers display labels from case-sensitive field hashes, shapes, subsystem terms and related records. Comparison with the former labels guided research and review of ambiguous names. The new generator uses original game data, common code vocabulary, [LeonidaPedia metadata](https://leonidapedia.wiki/downloads/scripts-and-code), [.NET](https://github.com/dotnet/runtime) reference terms and SixNG schema research. A label is a hypothesis. It grants no editing permissions. The bounds and write rules remain credited separately.
+
+### VIce Studio 0.16.68 · Wardrobe and garage lookups
+
+VIce resolves clothing slots and character assignments from game storefront data, original inventory observations and mesh associations. This includes 45 items sold only at the Mud Club. The storefront data comes from [LeonidaPedia](https://leonidapedia.wiki/downloads/game-data), build 1.0.2.1. Vehicle fragment tags, shop data and paired name hashes support 4,804 component labels. Prior menu rules, 78 technical names and 4,760 clothing grant rules retain the attribution below.
+
+### VIce Studio 0.16.67 · Salon and tattoo menus
+
+VIce matches native game wardrobe and inventory records with the [LeonidaPedia shops catalog](https://leonidapedia.wiki/downloads/game-data) for Xbox build 1.0.2.1. The game supplies item names, variant labels and menu locations. VIce derives character fit from observed game records. Thanks to [GTA6 Fashion](https://gta6fashion.com/catalogue) and [GTA6 Help](https://gta6help.com/api/clothing/appearance/) for supporting appearance research. The original Save Garage menu tables are retired.
+
+### VIce Studio 0.16.66 · Shared garage parts
+
+Shared car and bike wheel lists, plate designs, finishes and upgrades use game component categories and the LeonidaPedia shop listing. Model compatibility and exceptions still use the previously credited Save Garage research.
+
+### VIce Studio 0.16.65 · Autosave recovery
+
+VIce creates a separate GTA VI return archive using a prior backup and a fresh full download. GarlicTransfer handles the PS5 transfer.
+
+### VIce Studio 0.16.64 · Map exploration
+
+VIce uses the game discovery roster, English region labels and level polygons. The extra Vice City shape occurs in edited examples. Its original discovery type remains unverified. Leave covered uses polygon intersection, so results around boundaries can differ. Earlier section handling is credited below.
+
+### VIce Studio 0.16.63 · Hair and facial appearance
+
+Kit recognition uses wardrobe metadata, player variations, mesh names and palette families. A matching inferred hairstyle in an existing look does not prove a shop sells it. Facial options use native kit IDs and descriptive labels. Earlier editor logic remains under review.
+
+### VIce Studio 0.16.62 · Story outfits
+
+Player variation records, matching outfit registrations and native inventory rows supply the story outfit catalog. VIce uses scene prefixes and game text to suggest a name. 127 previous presets now suggest a different name. All prior label keys are available in the name picker. Existing support for item eligibility and special outfits still carries the research credits below.
+
+### VIce Studio 0.16.61 · Discovery and salon
+
+Discovery page membership comes from game study lists. The editor checks them against English game text, inventory keys and observations from two local saves. Four unverified legacy entries are still available by request and add no checklist credit. Purchased scalp styles use wardrobe inventory and drawable checks. The extra dyes match the inventory roster but lack confirmed shop availability for that character. The separate hairstyle and face labels still rely on earlier work.
+
+Save data labels are generated by matching candidate names to observed field hashes. The vocabulary was informed by the older Save Garage labels. The domain limits, counter logic and earlier research credits remain under review.
+
+### VIce Studio 0.16.60 · Practice saves and catalog sources
+
+The [practice saves](fixtures/README.md) now come from local generators. VIce reads the 923 fixed plate identifiers from game component relationships, including indirect plate references. Card pickup and item associations come from the local story archive. The English card text and location names come from the game dictionaries. [GTAVIMap](https://jeanropke.github.io/GTAVIMap/) supplies the card set and shop group references. Local region records confirm the locations. Two store keys were checked against game names indexed in the [community hash database](https://github.com/NotHGM/gta6-hash-database). The counter logic and eligibility for editing remain subject to the earlier research credits.
+
+The scalp dye catalog uses native wardrobe records and hash checks. Color names and fit evidence use game text, [GTA6 Fashion](https://gta6fashion.com/) and GameMapa. Unconfirmed shades use readable forms of the archive names. The broader style and shop tables still use earlier data.
+
+The activity menu, story cheat inputs and vehicle discovery pages use the local story records and English game text. Vehicle discovery counters were compared with two local saves. The 931 alternate vehicle configurations use ordered component records from the game. They still rely on the existing garage for parking and inventory rules. The salon picker uses character-specific appearance records and keeps the existing kit labels where available.
+
+### VIce Studio 0.16.59 · Local catalog rebuild
+
+The character picker, four Lucia shortcuts, Dook and Kodak layers, NPC wardrobe, model matches and wearing states now use a local Xbox 1.0.2.1 archive index and VIce’s save observations. SixNG reads the model variations. The character names associated with archive keys are hash checked. The separate [GTA VI Explorer](https://six.mics.dev/clothes/outfits) streetwear descriptions and palette samples remain credited below. A matching model family is a search aid. It cannot establish ownership or appearance in game.
+
+The vehicle shop lookup uses the cached [LeonidaPedia vehicle catalog](https://leonidapedia.wiki/catalog/vehicle-mods/) with archive checks on item IDs and component pairings. Color and finish bindings were verified against the game component lists for each channel. The separate model fitment data still uses earlier research. The Kenton and stunt tables were regenerated from [GTAVIMap](https://jeanropke.github.io/GTAVIMap/) with county assignments from [PowerPyx](https://www.powerpyx.com/). The wallet example comes from a new synthetic generator. Earlier version notes below describe the historical sources. Other material still uses the upstream sources and terms credited here.
+
+
+### VIce Studio 0.16.55 · Offline appearance checks
+
+VIce’s built-in lookups contain sorted 128-bit fingerprints made from numerical texture IDs independently checked against Xbox 1.0.2.1. The second list records additional identifiers referenced by the story archive. Neither list contains texture images, paths, player records or game archive content. The stolen accessory editor pairs the character’s script inventory with the matching appearance cache in the open save.
+
+### VIce Studio 0.16.53 · Local texture checks
+
+The read-only Rust indexer uses format research from [ttpf-viewer’s Xbox notes](https://github.com/paryzius/ttpf-viewer/blob/main/docs/xbox.md) and [shared texture format](https://github.com/paryzius/ttpf-viewer/blob/main/docs/shared.md). Field names were checked against the [NotHGM hash database](https://github.com/NotHGM/gta6-hash-database/blob/66a512b7943ac226c3d1a6764b65f2f2eeac1410/data/save/json_keys.tsv). The game files stay on the player’s machine.
+
+### VIce Studio 0.16.46 · NPC readback
+
+The shared item table matches the game IDs from [NotHGM’s NPC piece index](https://github.com/NotHGM/save-garage/blob/v1.60.0/engine/npcpiecedata.py) against VIce’s player inventory data and the game item index. Only IDs and wearer names are included. © 2026 NotHGM, [GPLv3](LICENSE) with [NOTICE](NOTICE). [Support the research](https://savegarage.dev/support).
+
+VIce compared its original game IDs against the [v1.60.0 item index](https://github.com/NotHGM/save-garage/blob/v1.60.0/engine/gamewardrobeitems.py), [character appearance research](https://github.com/NotHGM/save-garage/blob/v1.60.0/engine/charlooks.py) and [reported PS5 behavior](https://github.com/NotHGM/save-garage/issues/312). Thanks to NotHGM and the community testers. The empty-row experiment and save readback are local Rust implementations. No new render assets were imported.
+
+### VIce Studio 0.16.45 · Closet matches
+
+VIce matched garment model names, fit and slot against its existing player items. The local lookup table uses game facts from NotHGM’s [NPC piece index](https://github.com/NotHGM/save-garage/blob/75fc819a1835f741d8160f9084acf416edb48a61/engine/npcpiecedata.py), [garment families](https://github.com/NotHGM/save-garage/blob/v1.55.0/engine/garmentfamilies.py) and [wardrobe index](https://github.com/NotHGM/save-garage/blob/v1.55.0/engine/gamewardrobeitems.py). © 2026 NotHGM, [GPLv3](LICENSE) with [NOTICE](NOTICE). [Support the research](https://savegarage.dev/support). The inventory synchronization and Sovereign experiment are VIce’s own Rust implementations. The model matches do not establish in-game appearance or persistence.
+
+### VIce Studio 0.16.44 · Jason’s current necklace
+
+The experimental pendant uses one game render record for kit 958612ae from [NotHGM’s character cache research](https://github.com/NotHGM/save-garage/blob/4232e85db6fc4a2ecd35e8611f61f68902dd7c8b/engine/charlookscache.py) (verified Git blob cbc4a5835528f7999c25622b31092410cdf4dc9f). The [community save comparisons](https://github.com/NotHGM/save-garage/blob/4232e85db6fc4a2ecd35e8611f61f68902dd7c8b/tests/test_kodakchain_160.py) informed the worn layer and cache checks. VIce implements the edit independently in Rust. © 2026 NotHGM, [GPLv3](LICENSE) with [NOTICE](NOTICE). [Support the research](https://savegarage.dev/support).
+
+### VIce Studio 0.16.41 · Xbox file handoff
+
+Local Rust implementation based on the public schema and placement behavior documented in [Save Garage workspaces](https://github.com/NotHGM/save-garage/blob/4232e85db6fc4a2ecd35e8611f61f68902dd7c8b/engine/xbox_cloud/workspaces.py) and [Xbox editor handoff](https://github.com/NotHGM/save-garage/blob/4232e85db6fc4a2ecd35e8611f61f68902dd7c8b/engine/xbox_cloud/controller.py). The folder watcher and local read-back checks use the same release’s dated folder and sent.json conventions. Credit to NotHGM and LotteWS. VIce does not bundle a sign-in bridge or upload to Xbox.
+
+### VIce Studio 0.16.39 · Local PC saves and NPC inventory
+
+The PC ZIP layout follows the [VIctory container research](https://github.com/Noamb15/gta6-ps5-to-victory/blob/main/src/victory.rs) and NotHGM's [platform notes](https://github.com/NotHGM/save-garage/blob/75fc819a1835f741d8160f9084acf416edb48a61/engine/platforms.py). The ASAV parameter source is read as data, separately from the app. The NPC inventory experiment uses the piece references below and the existing clothing inventory writer. A mapped inventory slot and a successful read-back do not establish in-game fit or menu visibility.
+
+### VIce Studio 0.16.38 · NPC jewelry and queue status
+
+Jewelry IDs, model names, fit and wearer associations are adapted from NotHGM’s [Save Garage NPC piece research](https://github.com/NotHGM/save-garage/blob/75fc819a1835f741d8160f9084acf416edb48a61/engine/npcpiecedata.py) (v1.60.0, GPLv3 and NOTICE). VIce matched 742 IDs to wearing states in its existing catalogs. A dash in the state column marks an optional, unverified default. The pendant’s wearer is documented. Identifying the design as “1800” is a hypothesis.
+
+The optional queue panel reads [GarlicSaves public statistics](https://garlicsaves.com/api/v1/stats). GarlicTransfer by earthonion provides the activity format. The client and account are separate.
+
+The [Save Garage 1.60.0 release](https://github.com/NotHGM/save-garage/releases/tag/v1.60.0) inspired the progress checklist. VIce uses its existing Rust readers and its own CSV and JSON layout.
+
 ### VIce Studio 0.15.4 · Wheel and cabin palettes
 
 The local references for the palette are Mic Scripts’ GTA VI Explorer vehicle mods (slot names and counts) and LeonidaPedia vehicle mods (item, component and color names), credited below. VIce matched those records with existing factory and save observations. All editing logic, the Channel 06 title and the illustrative finish swatches are native Rust. Existing photo credits still apply. No new external assets were downloaded for this version.
@@ -379,7 +656,7 @@ Basketball state, county mapping, completion weights and discovery rules follow 
 
 The collectible IDs, reading and style counters, hideout loot links, and two wardrobe links follow Save Garage 1.55.0’s research. Issues #116 and #138 supplied evidence for the hideout watch dependency. The selection UI and verification are native to VIce. [Collectible mappings](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/collectibles2.py) · [Watch wardrobe mappings](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/hideoutwatches.py) · [Independent style totals](https://www.powerpyx.com/gta-6-all-luxury-watches-locations/)
 
-The 480 card IDs, pocket item IDs, player keys and card labels in `assets/collectible-cards.tsv` come from Save Garage 1.55.0’s card data. Issue #121 and the accompanying format notes distinguish discoveries from pocket items. VIce’s selectors, inventory writes and slot verification are native Rust. [Card data](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/carddata.py) · [Card pickup research](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/collectibles2.py) · [Set names and totals](https://gtaplaybook.com/gta6/answers/collectible-cards/)
+Before 0.16.60 the 480 card IDs, pocket item IDs, player keys and card labels in `assets/collectible-cards.tsv` come from Save Garage 1.55.0’s card data. Issue #121 and the accompanying format notes distinguish discoveries from pocket items. VIce’s selectors, inventory writes and slot verification are native Rust. [Card data](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/carddata.py) · [Card pickup research](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/collectibles2.py) · [Set names and totals](https://gtaplaybook.com/gta6/answers/collectible-cards/)
 
 The model-to-compendium keys, page qualifiers and category caps in `assets/vehicle-compendium.json` follow Save Garage 1.55.0. The reference credits GTA.ZONE’s categories via SaveRift, vehicle model data published by DurtyFree, and comparisons with game-written saves. VIce reuses its own vehicle display names and credited preview images. [Vehicle discovery mappings](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/vehicles_compendium.py) · [Discovery table research](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/compendium.py)
 
@@ -393,7 +670,7 @@ Fencing buyer eligibility, earnings relationships, vehicle counts and challenge 
 
 The 41 relic and 33 underwater discovery IDs and names in `assets/kenton.json` were matched using jeanropke’s GTAVIMap save index and label data. Save Garage 1.55.0 supplied the unique collectible record format and its comparison for the first five returned sets. PowerPyx confirms the seven formal set names and checklist target. [GTAVIMap data credits](https://jeanropke.github.io/GTAVIMap/) · [Pinned Kenton research](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/collectibles2.py) · [Kenton sets](https://www.powerpyx.com/gta-6-all-kenton-sets-locations-search-the-dive-sites/)
 
-Location IDs and the robbery counter relationships in `assets/robberies.json` follow Save Garage 1.55.0’s save comparisons. The eight vault IDs come from jeanropke’s GTAVIMap save index and each location’s vault-objective entry. PowerPyx and GTA Bites confirm the eight bank names and distinguish the vault branches from local branches with the same names. The selection and writer are native Rust. [Pinned robbery research](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/robberies.py) · [GTAVIMap data credits](https://jeanropke.github.io/GTAVIMap/) · [Bank jobs and vaults](https://www.powerpyx.com/gta-6-all-bank-jobs-locations-bank-vaults) · [Branch map cards](https://www.gtabites.com/guides/gta-6-how-to-open-bank-vaults)
+Originally, location IDs and the robbery counter relationships in `assets/robberies.json` follow Save Garage 1.55.0’s save comparisons. The eight vault IDs come from jeanropke’s GTAVIMap save index and each location’s vault-objective entry. PowerPyx and GTA Bites confirm the eight bank names and distinguish the vault branches from local branches with the same names. The selection and writer are native Rust. [Pinned robbery research](https://github.com/NotHGM/save-garage/blob/6a98d07f7a02053477ff9c13035c7176193c783b/engine/robberies.py) · [GTAVIMap data credits](https://jeanropke.github.io/GTAVIMap/) · [Bank jobs and vaults](https://www.powerpyx.com/gta-6-all-bank-jobs-locations-bank-vaults) · [Branch map cards](https://www.gtabites.com/guides/gta-6-how-to-open-bank-vaults)
 
 
 ### Expanded story catalogues in VIce Studio 0.8.0

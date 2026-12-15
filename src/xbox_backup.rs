@@ -13,6 +13,13 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+#[cfg(windows)]
+#[path = "xbox_stage.rs"]
+pub(crate) mod stage;
+#[cfg(windows)]
+#[path = "xbox_sync.rs"]
+pub(crate) mod sync;
+
 const TITLE: &str = "2035456122";
 const DATA: &str = "Save Game Data";
 const HEADER: &str = "Save Game Header";
@@ -156,13 +163,15 @@ fn original_layout(mut read: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Result
     if source.schema != 1
         || !source.complete
         || source.files.len() >= MAX_FILES
-        || source.target["title_id"].as_str() != Some(TITLE)
+        || !(source.target["title_id"].as_str() == Some(TITLE)
+            || source.target["title_id"].as_u64() == TITLE.parse::<u64>().ok())
         || !source.target["scid"]
             .as_str()
             .is_some_and(|scid| scid.to_ascii_lowercase().ends_with("7952987a"))
     {
         return Err("Choose a complete original GTA VI Xbox download.".into());
     }
+    let mut story_ids = BTreeSet::new();
     let mut names = BTreeSet::new();
     let mut expected = BTreeSet::from([
         "title_metadata.json".to_owned(),
@@ -192,19 +201,30 @@ fn original_layout(mut read: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Result
                 );
             }
         }
-        if slot_number(&container.container.name).is_some() {
-            let data = atom_names
-                .remove(DATA)
-                .ok_or("A story container is missing Save Game Data.")?;
-            let header = atom_names
-                .remove(HEADER)
-                .ok_or("A story container is missing Save Game Header.")?;
-            let slot = xbox_slot(&read(&data, MAX_FILE)?, &read(&header, 0x128)?)?;
-            if slot.name != container.container.name {
-                return Err("A story container name and its ASAV slot disagree.".into());
+        // A cloud container label may be opaque. Its checked ASAV pair identifies the slot.
+        let label = &container.container.name;
+        let prefix = label.rsplit_once(',').filter(|(_, suffix)| suffix.eq_ignore_ascii_case("savedGame"))
+            .map_or(label.as_str(), |(name, _)| name);
+        let named = slot_number(prefix).is_some();
+        let Some(data) = atom_names.remove(DATA) else {
+            if named || atom_names.contains_key(HEADER) {
+                return Err("A story container is missing Save Game Data.".into());
             }
-            slots.push(Pair { data, header });
+            continue;
+        };
+        let bytes = read(&data, MAX_FILE)?;
+        if !named && !bytes.starts_with(b"ASAV") {
+            continue;
         }
+        let header = atom_names.remove(HEADER).ok_or("A story container is missing Save Game Header.")?;
+        let slot = xbox_slot(&bytes, &read(&header, 0x128)?)?;
+        if named && slot.name != prefix {
+            return Err("A story container name and its ASAV slot disagree.".into());
+        }
+        if !story_ids.insert(slot.name) {
+            return Err("Two Xbox containers claim the same story slot.".into());
+        }
+        slots.push(Pair { data, header });
     }
     if !source.files.keys().eq(expected.iter()) {
         return Err(
@@ -376,6 +396,105 @@ fn source_manifest(root: &Path) -> Result<Manifest> {
 pub(crate) fn inspect(root: &Path) -> Result<Summary> {
     let manifest = source_manifest(root)?;
     verified_source(root, &manifest)
+}
+
+/// Binds an editing session to verified file contents, including sibling slots.
+#[cfg(windows)]
+pub(crate) struct Download {
+    root: PathBuf,
+    manifest: Manifest,
+    pub summary: Summary,
+}
+
+#[cfg(windows)]
+impl Download {
+    pub fn open(root: PathBuf) -> Result<Self> {
+        let manifest = source_manifest(&root)?;
+        let summary = verified_source(&root, &manifest)?;
+        if summary.slots.is_empty() {
+            return Err("No Xbox story slots found in this download.".into());
+        }
+        Ok(Self { root, manifest, summary })
+    }
+
+    pub fn recheck(&self) -> Result<()> {
+        let fresh = source_manifest(&self.root)?;
+        if fresh != self.manifest {
+            return Err("The Xbox download changed. Reopen it before continuing.".into());
+        }
+        verified_source(&self.root, &fresh)?;
+        Ok(())
+    }
+
+    pub fn read_slot(&self, index: usize) -> Result<(Vec<u8>, Vec<u8>)> {
+        self.recheck()?;
+        self.read_pair(index)
+    }
+
+    fn read_pair(&self, index: usize) -> Result<(Vec<u8>, Vec<u8>)> {
+        let fresh = &self.manifest;
+        let pair = fresh.slots.get(index).ok_or("Select a listed Xbox slot.")?;
+        let hashes = file_fingerprints(fresh);
+        let read = |name: &str, limit| -> Result<Vec<u8>> {
+            let bytes = read_limited(&mut original_file(&self.root, name)?, limit)?;
+            if &fingerprint(&mut bytes.as_slice(), bytes.len() as u64)? != hashes[name] {
+                return Err("The selected Xbox file changed during verification.".into());
+            }
+            Ok(bytes)
+        };
+        let data = read(&pair.data, MAX_FILE)?;
+        let header = read(&pair.header, 0x128)?;
+        if xbox_slot(&data, &header)? != self.summary.slots[index] {
+            return Err("Xbox story identity changed.".into());
+        }
+        Ok((data, header))
+    }
+
+    pub fn snapshot(&self, baseline: &Download, index: usize, data: &[u8], header: &[u8], parent: &Path) -> Result<PathBuf> {
+        self.check_output(parent)?;
+        baseline.check_output(parent)?;
+        let selected = self.summary.slots.get(index).ok_or("Unknown slot.")?;
+        if &xbox_slot(data, header)? != selected {
+            return Err("The return slot no longer matches the Xbox download.".into());
+        }
+        self.recheck()?;
+        baseline.recheck()?;
+        let temp = tempfile::Builder::new().prefix(&format!("VIce Xbox {} ", chrono::Local::now().format("%Y%m%d-%H%M%S"))).tempdir_in(parent)?;
+        backup(&baseline.root, &temp.path().join("Original.zip"))?;
+        let set = temp.path().join("Story slots");
+        fs::create_dir(&set)?;
+        for (i, slot) in self.summary.slots.iter().enumerate() {
+            let dir = set.join(&slot.name);
+            fs::create_dir(&dir)?;
+            let previous;
+            let pair = if i == index {
+                (data, header)
+            } else {
+                previous = self.read_pair(i)?;
+                (previous.0.as_slice(), previous.1.as_slice())
+            };
+            for (name, bytes) in [(DATA, pair.0), (HEADER, pair.1)] {
+                let mut file = OpenOptions::new().write(true).create_new(true).open(dir.join(name))?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                if fs::read(dir.join(name))? != bytes { return Err("Xbox copy failed verification.".into()); }
+            }
+        }
+        let archive = temp.path().join("Edited stories.zip");
+        backup(&set, &archive)?;
+        self.recheck()?;
+        baseline.recheck()?;
+        Ok(temp.keep().join("Story slots"))
+    }
+
+    pub fn path(&self) -> &Path { &self.root }
+
+    pub fn check_output(&self, parent: &Path) -> Result<()> {
+        if parent.canonicalize()?.starts_with(self.root.canonicalize()?) {
+            return Err("Choose a folder outside the original Xbox download.".into());
+        }
+        Ok(())
+    }
 }
 
 fn verified_source(root: &Path, manifest: &Manifest) -> Result<Summary> {

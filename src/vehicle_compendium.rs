@@ -49,8 +49,8 @@ impl Evidence {
             Self::Reference => "Compendium reference save",
             Self::Likely => "Key inferred from game text",
             Self::Edition => "Edition entry",
-            Self::Inferred => "Lower-confidence model key",
-            Self::Readback => "Category counter unresolved",
+            Self::Inferred => "Optional discovery",
+            Self::Readback => "Unidentified vehicle · view only",
             Self::Uncounted => "Listed without a category counter",
         }
     }
@@ -66,6 +66,8 @@ struct Page(String, u32, u32);
 struct Catalogue {
     pages: Vec<Page>,
     models: Vec<Model>,
+    #[serde(default)]
+    legacy_aliases: BTreeMap<u32, Vec<u32>>,
 }
 
 pub(crate) fn vehicle_class(model:u32)->Option<&'static str>{
@@ -74,8 +76,18 @@ pub(crate) fn vehicle_class(model:u32)->Option<&'static str>{
 }
 
 static DATA: LazyLock<Catalogue> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../assets/vehicle-compendium.json"))
-        .expect("bundled vehicle compendium")
+    let mut catalogue: Catalogue = serde_json::from_str(include_str!("../assets/vehicle-compendium.json"))
+        .expect("bundled vehicle compendium");
+    // Preserve VIce's existing opt-in policy even for now-resolved native keys.
+    for model in &mut catalogue.models {
+        if matches!(model.5, Evidence::Readback) { continue; }
+        match model.0.as_str() {
+            "riataclassic" | "wymankitcar" | "deviant" | "stanier55" | "transgressor" => model.5 = Evidence::Edition,
+            "calder" | "216cstreamer" | "swift" => model.5 = Evidence::Inferred,
+            _ => {}
+        }
+    }
+    catalogue
 });
 
 fn count(stats: &Table, qualifier: u32) -> Result<u32, String> {
@@ -113,9 +125,19 @@ impl Snapshot {
         })
     }
 
+    fn recorded_flag(&self, key: u32) -> Option<u32> {
+        self.entries.get(&key).copied().or_else(|| {
+            DATA.legacy_aliases
+                .get(&key)?
+                .iter()
+                .filter_map(|alias| self.entries.get(alias).copied())
+                .max()
+        })
+    }
+
     fn can_add(&self, model: &Model, extended: bool) -> bool {
         model.5.editable(extended)
-            && !self.entries.contains_key(&model.2)
+            && self.recorded_flag(model.2).is_none()
             && (DATA.pages[model.4].1 == 0 || self.pages[model.4].is_some())
     }
 
@@ -158,7 +180,7 @@ fn apply(
     let mut increases = vec![0_u32; DATA.pages.len()];
     for &i in selected {
         let model = DATA.models.get(i).ok_or("Choose a supported vehicle.")?;
-        if before.entries.contains_key(&model.2) {
+        if before.recorded_flag(model.2).is_some() {
             continue;
         }
         if !before.can_add(model, extended) {
@@ -273,7 +295,7 @@ impl Panel {
         if ui
             .checkbox(
                 &mut self.extended,
-                "Include edition entries and lower-confidence model keys",
+                "Include edition and optional discoveries",
             )
             .changed()
         {
@@ -287,11 +309,14 @@ impl Panel {
             .enumerate()
             .filter(|(_, model)| {
                 self.page.is_none_or(|i| i == model.4)
-                    && (!self.only_missing || !snapshot.entries.contains_key(&model.2))
+                    && (!self.only_missing || snapshot.recorded_flag(model.2).is_none())
                     && (needle.is_empty()
                         || model.3.to_lowercase().contains(&needle)
                         || model.0.contains(&needle)
-                        || format!("{:08x}", model.2).contains(&needle))
+                        || format!("{:08x}", model.2).contains(&needle)
+                        || DATA.legacy_aliases.get(&model.2).is_some_and(|aliases| {
+                            aliases.iter().any(|id| format!("{id:08x}").contains(&needle))
+                        }))
             })
             .collect();
         ui.horizontal_wrapped(|ui| {
@@ -357,7 +382,7 @@ impl Panel {
                     if ui.small_button("Preview").clicked() {
                         self.preview = Some(i);
                     }
-                    if let Some(flag) = snapshot.entries.get(&model.2) {
+                    if let Some(flag) = snapshot.recorded_flag(model.2) {
                         ui.weak(format!("Recorded · flag {flag}"));
                     } else {
                         ui.weak(model.5.note());
@@ -380,7 +405,12 @@ impl Panel {
             });
         }
         ui.collapsing("Other recorded vehicle IDs", |ui| {
-            let known: BTreeSet<_> = DATA.models.iter().map(|model| model.2).collect();
+            let known: BTreeSet<_> = DATA
+                .models
+                .iter()
+                .map(|model| model.2)
+                .chain(DATA.legacy_aliases.values().flatten().copied())
+                .collect();
             let list = egui::ScrollArea::vertical()
                 .id_salt("unknown-vehicle-compendium-ids")
                 .max_height(115.);
@@ -446,8 +476,15 @@ mod tests {
                 .iter()
                 .filter(|model| model.5.editable(true))
                 .count(),
-            272
+            277
         );
+        assert_eq!(DATA.models.iter().filter(|m| m.5.editable(true) && !m.5.editable(false)).count(), 8);
+        let canonical: BTreeSet<_> = DATA.models.iter().map(|model| model.2).collect();
+        let mut known = canonical.clone();
+        for (&key, aliases) in &DATA.legacy_aliases {
+            assert!(canonical.contains(&key));
+            assert!(aliases.iter().all(|alias| known.insert(*alias)));
+        }
         let airboat = DATA
             .models
             .iter()
@@ -456,6 +493,92 @@ mod tests {
         assert_eq!(airboat.1, game_hash("airgator"));
         assert_eq!(airboat.2, game_hash("airboat"));
         assert_ne!(airboat.1, airboat.2);
+    }
+
+    fn empty_vehicle_compendium() -> Save {
+        use serde_json::json;
+
+        let mut save = Save::load(include_bytes!("../fixtures/armory-story.jsav")).unwrap();
+        let mut qualifiers: Vec<_> = DATA.pages.iter().filter(|p| p.1 != 0).map(|p| p.1).collect();
+        qualifiers.extend([BASE_TOTAL, game_hash("vehicles")]);
+        let values = qualifiers.len();
+        qualifiers.push(game_hash("vehiclesdiscovered"));
+        let stats = json!({"$0x7a47cb05":{"$0x0635cbd9":{
+            "$0x50983a95": [game_hash(STAT), game_hash("totalprogressmade")],
+            "$0x592f1d24": qualifiers,
+            "$0xe93457ea": [game_hash("story000")],
+            "$0x085ee24c": {
+                "$0x92f37a48": vec![0; values], "$0x4d20ff5b": (0..values).collect::<Vec<_>>(),
+                "$0x46be9d78": vec![0; values], "$0x450ce2f0": vec![0; values],
+            },
+            "$0x0d49085d": {
+                "$0x92f37a48": [1], "$0x4d20ff5b": [values],
+                "$0x46be9d78": [0], "$0x450ce2f0": [0.0],
+            },
+        }}});
+        save.replace_section(0x0635cbd9, serde_json::to_vec(&stats).unwrap()).unwrap();
+        let memory = json!({"$0x7a47cb05":{"$0xdbf71c51":{"$0x1b02caf4":[{
+            "$0x53786a88": MODEL_GROUP,
+            "$0x872289a1": {"$content":"int_array","$data":[]},
+            "$0x4b621302": {"$content":"int_array","$data":[]},
+        }]}}});
+        save.replace_section(SECTION, serde_json::to_vec(&memory).unwrap()).unwrap();
+        save
+    }
+
+    #[test]
+    fn model_hash_alias_is_recorded_and_reapply_leaves_all_bytes_untouched() {
+        let mut save = empty_vehicle_compendium();
+        let swamp = DATA.models.iter().position(|row| row.0 == "swamp").unwrap();
+        let canonical = DATA.models[swamp].2;
+        let alias = game_hash("swamp");
+        assert_eq!(DATA.legacy_aliases[&canonical], [alias]);
+        Memory::read(&save, MODEL_GROUP).unwrap().append(&mut save, &[alias], 1).unwrap();
+        let prior = save.bytes();
+        let view = Snapshot::read(&save, &Table::read(&save).unwrap()).unwrap();
+        assert_eq!(view.recorded_flag(canonical), Some(1));
+        assert!(!view.can_add(&DATA.models[swamp], true));
+        let outcome = apply(&mut save, &BTreeSet::from([swamp]), true, 3).unwrap();
+        assert_eq!((outcome.added, outcome.counted), (0, 0));
+        assert_eq!(save.bytes(), prior);
+    }
+
+    #[test]
+    fn readback_transport_member_reserves_one_cap_slot_and_uncounted_model_adds_no_credit() {
+        let qualifier = 0x127d7901;
+        let unresolved = 0x865b7f60;
+        let lowline = 0x7fc98542;
+        let transport = DATA.pages.iter().position(|page| page.1 == qualifier).unwrap();
+        assert_eq!(DATA.pages[transport].2, 6);
+        let unknown = DATA.models.iter().position(|row| row.2 == unresolved).unwrap();
+        let applicable: BTreeSet<_> = DATA.models.iter().enumerate()
+            .filter(|(_, row)| (row.4 == transport && row.5.editable(false)) || row.2 == lowline)
+            .map(|(index, _)| index).collect();
+        assert_eq!(applicable.len(), 6);
+
+        for recorded in [false, true] {
+            let mut save = empty_vehicle_compendium();
+            if recorded {
+                Memory::read(&save, MODEL_GROUP).unwrap().append(&mut save, &[unresolved], 1).unwrap();
+                let stats = Table::read(&save).unwrap();
+                let mut changes = BTreeMap::new();
+                for key in [qualifier, BASE_TOTAL, game_hash("vehicles")] {
+                    stats.queue_story(&mut changes, STAT, key, Scalar::Int(1)).unwrap();
+                }
+                stats.write_changes(&mut save, &changes).unwrap();
+            } else {
+                let initial = save.bytes();
+                assert!(apply(&mut save, &BTreeSet::from([unknown]), true, 1).is_err());
+                assert_eq!(save.bytes(), initial);
+            }
+            let outcome = apply(&mut save, &applicable, false, 3).unwrap();
+            assert_eq!((outcome.added, outcome.counted), (6, 5));
+            let check = Snapshot::read(&save, &Table::read(&save).unwrap()).unwrap();
+            assert_eq!(check.base, 5 + u32::from(recorded));
+            assert_eq!(check.pages[transport], Some(5 + u32::from(recorded)));
+            assert_eq!(check.recorded_flag(lowline), Some(3));
+            assert_eq!(check.recorded_flag(unresolved), recorded.then_some(1));
+        }
     }
 
     fn verify_reference(name: &str, actual: &Save, expected: &Save) {

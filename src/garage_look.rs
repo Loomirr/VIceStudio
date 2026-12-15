@@ -1,6 +1,8 @@
 //! Portable selections contain only catalog IDs. Resolve each against the receiving
 //! vehicle rather than copying a donor record, its part order or inventory rows.
 use super::*;
+#[path = "garage_fitted_look.rs"]
+mod fitted;
 #[path = "garage_look_panel.rs"]
 mod controls;
 #[path = "garage_look_followup.rs"]

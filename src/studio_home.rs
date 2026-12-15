@@ -8,6 +8,8 @@ mod home_import;
 use home_import::Imports;
 #[path="home_signs.rs"]
 mod home_signs;
+#[path="motel_neon.rs"]
+mod motel_neon;
 #[path="home_library.rs"]
 mod home_library;
 
@@ -30,14 +32,14 @@ pub(super) struct Home {
     customizing: bool,
     art_tab: u8,
     card_aspect: Option<f32>,
-    concept: usize,
+    sunset_icon: std::cell::OnceCell<Option<egui::TextureHandle>>,
     art: Option<Art>,
     mark: std::cell::OnceCell<Option<egui::TextureHandle>>,
     selected: usize,
     scan: Option<(PathBuf, Picker)>,
 }
 
-fn shot_guide(ui: &mut egui::Ui, rect: Rect, concept: &mut usize, lettering: &mut Lettering) {
+fn shot_guide(ui: &mut egui::Ui, rect: Rect) {
     let p = ui.painter_at(rect);
     let area = |left: f32, top: f32, right: f32, bottom: f32| {
         Rect::from_min_max(
@@ -55,159 +57,22 @@ fn shot_guide(ui: &mut egui::Ui, rect: Rect, concept: &mut usize, lettering: &mu
         p.text(tag.center(), egui::Align2::CENTER_CENTER, label, display(11.), BG);
     }
     ui.colored_label(MUTED,"Hide the HUD. Keep the left half dark and the subject in the pink box.");
-    let ideas = [
-        ("Sundown", "Cut a slanted VI out of a peach sunset. Split the bottom third into pink and blue reflections. Draw just the disc for the sidebar.",
-         "At sunset, stand under a dark bridge. Put the last strip of sun between two palms on the right, just above the water. Keep the skyline near the middle.",
-         "Shoot the same stretch of water twice. Catch a blue wake for the manual save and a pink sunset reflected in a mirror for the autosave."),
-        ("Ocean Drive", "Sketch the stepped corner of a hotel in ice blue. Make the lit windows a pink I and add a single cream star over the roof.",
-         "After rain, crouch beside a parked car on a neon hotel strip. Frame the building corner on the right, with the car roof leading toward the entrance.",
-         "Take a close shot of the blue room number and a second of the pink key tag against the dashboard."),
-        ("Photo finish", "Turn the V into the torn edge of a race ticket. Use a stripe of pink perforations for the I and stamp 06 into the corner.",
-         "Park the RSX across the top of a parking ramp at dusk. Shoot from one level down, with the headlights just above the ramp on the right.",
-         "Match the angle of a blue wheel rim to a red tail lamp. Fill the right half of each frame."),
-        ("Beach patrol", "Draw the V as two planks of a lifeguard tower. Make its pink rescue float the I. Hand-paint the small ce like a beach sign.",
-         "At dawn, line up a lifeguard tower with the rising sun. Stand in the shade of the boardwalk and put the stairs on the right.",
-         "Pair the tower number in blue shade with a pink reflection on wet sand."),
-        ("Fast lane", "Turn the VI into two lanes of a split highway. Use a dashed white centerline and a single pink exit arrow.",
-         "Look down from an overpass at dusk. Follow the curve of the road to the right and catch the RSX under one streetlight.",
-         "Use a close-up of the blue road sign and a matching shot of the taillights."),
-        ("Last check-in", "Trace VI in ice-blue neon. Bend the pink underline into a roadside arrow. For the app icon, cut VI through a coral motel key tag.",
-         "Park the RSX below a vacancy sign after rain. Get down to wheel height and let the reflections run toward you.",
-         "Shoot the glowing tail lamp for the manual save and the neon sign for the autosave."),
-        ("Marina", "Turn two sails into a V. Make the mast the I and slip a pink half sun behind it.",
-         "Shoot through the shadow of a bridge at sunrise. Frame the boat on the right as it clears the pier.",
-         "Pair a close-up of the bow with an overhead view of the wake."),
-        ("Soundcheck", "Draw a VU meter in ice blue. Use one pink needle for the I and hand-letter STUDIO on a cassette label.",
-         "Shoot from the back seat at blue hour. Leave the dashboard dark and catch a strip of skyline through the windshield.",
-         "Pair the illuminated radio dial with a tight shot of the skyline in the mirror."),
-        ("Low tide", "Draw the V as two reflections that break into ripples. Make the I a pink pier piling.",
-         "Set the camera just above the water at dusk. Put the lit end of a pier on the right and keep the sky out of frame.",
-         "Pair a pink reflection in the wake with a blue close-up of rope around a cleat."),
-        ("Pit pass", "Cut the VI out of a blue pit pass. Run a hot pink barcode under the lettering and keep a tear-off corner.",
-         "Frame the car through a half-open garage door. Put the front wheel in a stripe of sun and leave the left wall dark.",
-         "Shoot a close-up of the caliper for the manual save and the brake lights for the autosave."),
-        ("Red eye", "Draw two intersecting jet trails for the V. Add a pink runway light as the I and stamp STUDIO on a boarding stub.",
-         "Get low beside the airport fence at sunset. Catch a plane banking into the upper right with a line of runway lights below it.",
-         "Pair a silhouette of the tail fin with the runway lights reflected on a hood."),
-        ("Channel 06", "Make the V a rooftop aerial over a rounded TV frame. Use a pink tuning needle for the I and trail the cable into the letters ce.",
-         "At blue hour, frame a rooftop antenna against the bright strip above the skyline. Put the tower on the right and keep the foreground in shade.",
-         "Pair red tower lights with a single blue apartment window."),
-        ("Last wash", "Cut two foam streaks through a navy car wash token to make the V. Turn a pink coin slot into the I.",
-         "Park just outside the wash at sunset. Stand in the shade and shoot along the wet side of the car, with the windshield on the right.",
-         "Pair beads of water on the mirror with the wash sign reflected in the roof."),
-        ("Night receipt", "Print VI in black on thermal paper. Stamp ce in pink. Tear the bottom edge at an angle for the sidebar icon.",
-         "Shoot through a gas station window at night. Leave the window frame on the left and park the car at the far pump on the right.",
-         "Pair a glowing pump number with a rear light reflected in glass."),
-        ("Side B", "Draw an ice-blue vinyl record with a pink label. Cut the V out of the grooves and use the tonearm as the I. For the square icon, keep just the record and needle.",
-         "Park outside a club at blue hour. Frame the entrance on the right through the car window, with the dark door pillar on the left.",
-         "Fill the right side with a blue speaker grille for Manual and the pink ring of a tail lamp for Auto. Keep both circles the same size."),
-        ("Take six", "Set VI in a black film frame. Leave six pink and blue sprocket holes along the edges and angle one corner like a strip of negative.",
-         "Shoot through a parking deck opening at dusk. Keep the skyline inside the gap on the right. Let the concrete ceiling and pillars frame the shot.",
-         "Take two frames from the same spot. Catch the RSX entering from the right, then leaving with a streak of red light."),
-        ("Lucky six", "Make a tilted pink die with six dark pips. Connect the two rows into a VI for your small mark. Try a cream wordmark like a vintage hotel sign.",
-         "Shoot across a pool after dark. Put a lit diving board or a striped umbrella on the right, leaving the left in deep blue shade.",
-         "Match a blue pool tile number with pink light rippling over the same tile. Shoot both from directly above."),
-        ("Rearview", "Use a blue rearview mirror as a frame. Draw the V with two reflections on the road and the I with a lit hotel tower. Keep the sunset pink.",
-         "From a parked car at dusk, frame the skyline in the passenger mirror on the right. Leave the interior on the left in shadow.",
-         "Without moving the camera, catch the blue city lights in the glass. Wait for a passing car to fill it with pink light for the second shot."),
-        ("Room service", "Draw a navy hotel key fob with a cutout VI. Thread a pink cord through the top and loop it into ce.",
-         "At night, shoot through a breezeway toward a cyan motel pool. Put the lit door and room number in the right third.",
-         "Match a blue tile number in the pool with a pink door number under the walkway light."),
-        ("Carbon copy", "Draw a cream parking stub with a pink VI punched through both layers. Offset the pale blue duplicate just below the tear.",
-         "After rain, frame the RSX under a parking booth light from the passenger side. Leave the dark concrete wall on the left.",
-         "Shoot the plate straight on, then capture the same plate upside down in a puddle. Use the reflection for the autosave."),
-        ("Flyover", "Fold a paper plane from a Vice City street map. Let the creases form a V and add a single pink flight path for the I. Keep the app icon to three solid folds.",
-         "From a garage roof, catch an aircraft just above the palms on the right at dusk. Let a dark overhang cover the left edge.",
-         "Frame the same spot twice. Catch blue runway lights for the manual card and the red beacon against the sky for auto."),
-        ("Deep end", "Make a V from the bent rails of a chrome pool ladder. Draw the I as a pink tile with a white 6. Add a rippled reflection only on the wide title.",
-         "Get down to water level at a motel pool. Put the lit steps on the right and leave the left half in deep blue shade.",
-         "Shoot a depth marker through still water and then again as a swimmer passes. Match the framing."),
-        ("Last lap", "Turn a tachometer needle and its shadow into a V. Make the redline a pink I and use six chunky blue ticks around the dial.",
-         "At night, frame the RSX from low behind the rear wheel. Put the brake light on the right and let the road disappear to the left.",
-         "Match a wheel centre in cool shade with a red circular tail lamp. Keep both circles the same size."),
-        ("Twin fins", "Draw a blue chrome V like a classic trunk badge. Turn the I into a narrow pink tail lamp. Hand-letter ce like a model name. Keep just VI on the icon.",
-         "At dusk, park a classic coupe under a neon sign. Get down to trunk height. Put the rear corner on the right and leave dark asphalt on the left.",
-         "Shoot the chrome badge with a blue reflection, then the same corner with the brakes lit. Keep both details in the upper half."),
-        ("Collect call", "Loop a blue phone cord into a V. Use a pink handset for the I. Print STUDIO on a cream coin-return label.",
-         "Frame a lit phone booth or storefront through a parked car window after dark. Use the door pillar as the dark left edge.",
-         "Frame the same window twice. Catch Lucia in cool light and Jason in pink. Keep their eyes just above centre."),
-        ("Icebox", "Carve VI into a tilted blue ice cube. Let a single pink drip underline ce. Save the frost texture for the large version.",
-         "Stand in the shade of a filling station at noon. Frame a white cooler or glowing drinks machine on the right against a turquoise sky.",
-         "Fill one frame with a blue grille and the next with a pink price label. Keep the bottom third clear for the save name."),
-        ("Strike six", "Draw the V as two blue matchsticks with a single pink flame over the I. Put the small ce on the paper sleeve.",
-         "At dusk, shoot through the open door of a diner. Put the brightest pink sign at the right edge of the window. Leave the booth on the left in shadow.",
-         "Shoot the same chrome counter twice. Look for cold blue reflections first, then pink lights from a car outside."),
-        ("Split fare", "Fold a turquoise cab receipt into a V and use a hot pink meter digit for the I. Put six little fare ticks under ce.",
-         "Through a parked cab window, put the mirror on the right against the evening skyline. Keep the roofline level.",
-         "Catch a face in a side mirror at dusk, then a pair of brake lights in the same glass after dark."),
-        ("Six knots", "Make the V from two white wake lines on deep blue. Set a pink channel buoy between them as the I. Let ce trail behind like a boat name.",
-         "From a low bridge, frame a boat turning away on the right at blue hour. Keep the wake near the centre line and the left bank in shade.",
-         "Frame a blue mooring line and a pink life ring against the same dock. Keep the details high so the mission title clears them."),
-    ];
-    ui.add_space(3.);
-    let copy=ui.horizontal_wrapped(|ui|{
-        ui.label(RichText::new("Art direction").font(display(18.)).color(WHITE));
-        let (sample,label)=match ideas[*concept].0 {
-            "Twin fins"=>(Lettering::LastLap,"Last lap"),
-            "Collect call"=>(Lettering::Vacancy,"Vacancy"),
-            "Icebox"=>(Lettering::DeepEnd,"Deep end"),
-            "Flyover"=>(Lettering::Flyover,"Flyover"),
-            "Deep end"=>(Lettering::DeepEnd,"Deep end"),
-            "Last lap"=>(Lettering::LastLap,"Last lap"),
-            "Rearview"=>(Lettering::Rearview,"Rearview"),
-            "Room service"=>(Lettering::Vacancy,"Vacancy"),
-            "Carbon copy"=>(Lettering::PitPass,"Pit pass"),
-            "Side B"=>(Lettering::SideB,"Side B"),
-            "Take six"=>(Lettering::TakeSix,"Take six"),
-            "Lucky six"=>(Lettering::Lucky,"Lucky six"),
-            "Sundown"=>(Lettering::Sundown,"Sundown"),
-            "Ocean Drive"=>(Lettering::OceanDrive,"Ocean Drive"),
-            "Photo finish"=>(Lettering::PitPass,"Pit pass"),
-            "Last check-in"=>(Lettering::Vacancy,"Vacancy"),
-            "Marina"=>(Lettering::Marina,"Marina"),
-            "Low tide"=>(Lettering::Waterline,"Waterline"),
-            "Pit pass"|"Red eye"|"Night receipt"=>(Lettering::PitPass,"Pit pass"),
-            "Channel 06"=>(Lettering::Channel,"Channel 06"),
-            "Last wash"=>(Lettering::Waterline,"Waterline"),
-            "Soundcheck"=>(Lettering::NightShift,"Night shift"),
-            _=>(Lettering::BlueHour,"Blue Hour"),
-        };
-        if *concept >= 23 {
-            ui.colored_label(ICE, "Sketch idea");
-        } else if *lettering==sample {
-            ui.colored_label(ICE,format!("Using {label}"));
-        } else if ui.button(format!("Try {label}")).on_hover_text("Preview this title with your current photo").clicked(){
-            *lettering=sample;
-        }
-        ui.button("Copy art brief").clicked()
-    }).inner;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing=vec2(4.,4.);
-        ui.spacing_mut().interact_size.y=24.;
-        ui.spacing_mut().button_padding=vec2(8.,3.);
-        for (i, idea) in ideas.iter().enumerate().skip(23).rev() {
-            ui.selectable_value(concept, i, idea.0);
-        }
-    });
-    ui.collapsing("More art ideas", |ui| {
+    ui.add_space(6.);
+    ui.label(RichText::new("Three scenic shots").font(display(18.)).color(WHITE));
+    ui.label("Capture wide at full resolution. Aim for 3200 × 1200 after cropping.");
+    for (name, file, hint) in [
+        ("Causeway at dusk", "Home.png", "Frame the skyline through a gap in the palms. Keep the bridge in shadow on the left."),
+        ("Motel after rain", "Motel.png", "Shoot low across wet pavement. Put the neon sign on the right with its reflection just below it."),
+        ("Marina at sunrise", "Waterfront.png", "Keep a dark pier in the foreground. Catch a boat wake leading toward the sun on the right."),
+    ] {
+        ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing=vec2(4.,4.);
-            ui.spacing_mut().interact_size.y=24.;
-            for (i, idea) in ideas.iter().enumerate().take(23).rev() {
-                ui.selectable_value(concept,i,idea.0);
-            }
+            ui.strong(name);
+            ui.colored_label(ICE, file);
         });
-    });
-    let (name, mark, banner, pair) = ideas[*concept];
-    studio_ui::accent_card(ui, PINK, |ui| {
-        for (label, text) in [("01   WORDMARK    1600 × 320   PNG", mark), ("02   COVER    3200 × 1200", banner), ("03   SAVE CARDS    1280 × 720", pair)] {
-            ui.label(RichText::new(label).monospace().size(12.).color(ICE));
-            ui.label(text);
-        }
-    });
-    if copy {
-            ui.ctx().copy_text(format!("{name}\nWordmark.png  ·  1600 × 320 transparent\n{mark}\nHome.jpg  ·  3200 × 1200\n{banner}\nManual.jpg and Auto.jpg  ·  1280 × 720\n{pair}\nTurn off the HUD. Keep the left half dark and the subject on the right."));
+        ui.label(hint);
     }
+    ui.weak("Start with Home.png. Place the shots in Artwork, then choose Reload artwork.");
 }
 
 struct Art {
@@ -221,10 +86,13 @@ struct Art {
     portraits: Imports,
     logo: Option<egui::TextureHandle>,
     lettering: Lettering,
+    steady_neon: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 enum Lettering {
+    MotelNeon,
+    SunsetBlock,
     Flyover,
     DeepEnd,
     LastLap,
@@ -262,6 +130,8 @@ struct HomeStyle {
     prefer_slot_photo: bool,
     #[serde(default)]
     hide_guide: bool,
+    #[serde(default)]
+    steady_neon: bool,
 }
 
 #[derive(Clone,Copy,Debug,serde::Serialize,serde::Deserialize)]
@@ -288,6 +158,15 @@ impl Framing {
     }
 }
 
+pub(super) fn saved_steady() -> bool {
+    std::env::current_exe().ok().and_then(|p| HomeStyle::read(&p.with_file_name("vice-home.json")))
+        .is_some_and(|style| style.steady_neon)
+}
+impl Home {
+    pub(super) fn steady(&self) -> bool {
+        self.art.as_ref().map_or_else(saved_steady, |a| a.steady_neon)
+    }
+}
 impl HomeStyle {
     fn read(path: &std::path::Path) -> Option<Self> {
         let meta = fs::symlink_metadata(path).ok()?;
@@ -309,7 +188,20 @@ impl HomeStyle {
 }
 
 impl Lettering {
-    fn paint(self, ui: &egui::Ui, area: Rect, image: Option<&egui::TextureHandle>) {
+    fn paint(self, ui: &egui::Ui, area: Rect, image: Option<&egui::TextureHandle>, steady: bool) {
+        if self == Self::SunsetBlock {
+            if let Some(tex) = catalog::texture(ui.ctx(), "sunset-block", include_bytes!("../assets/art/sunset-block.png")) {
+                let aspect = tex.aspect_ratio() * 0.9;
+                let height = area.height().min(area.width() / aspect);
+                let rect = Rect::from_min_size(area.left_center() - vec2(0., height / 2.), vec2(height * aspect, height));
+                ui.painter_at(area).image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, pos2(0.9, 1.)), WHITE);
+            }
+            return;
+        }
+        if self == Self::MotelNeon {
+            motel_neon::paint(ui, area, steady);
+            return;
+        }
         let p = ui.painter_at(area);
         let h = area.height().min(area.width() / if matches!(self,Self::SideB|Self::Rearview|Self::Flyover) {5.4}else{4.95});
         let origin = area.left_center() - vec2(0., h / 2.);
@@ -514,6 +406,11 @@ impl Lettering {
 
 impl Home {
     pub(super) fn mark(&self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
+        if self.art.as_ref().is_some_and(|art| art.lettering == Lettering::SunsetBlock) {
+            return self.sunset_icon.get_or_init(|| {
+                catalog::texture(ctx, "sunset-icon", include_bytes!("../assets/art/sunset-block-icon.png"))
+            }).as_ref();
+        }
         self.mark
             .get_or_init(|| {
                 let custom = std::env::current_exe()
@@ -630,7 +527,7 @@ mod tests {
         let path = dir.path().join("vice-home.json");
         assert!(HomeStyle::read(&path).is_none());
         for title in [
-            Lettering::Rearview, Lettering::SideB, Lettering::TakeSix, Lettering::Lucky,
+            Lettering::MotelNeon, Lettering::SunsetBlock, Lettering::Rearview, Lettering::SideB, Lettering::TakeSix, Lettering::Lucky,
             Lettering::Sundown,
             Lettering::OceanDrive,
             Lettering::BlueHour,
@@ -652,6 +549,7 @@ mod tests {
                 gallery: false,
                 prefer_slot_photo: true,
                 hide_guide: true,
+                steady_neon: true,
             }
             .store(&path)
             .unwrap();
@@ -659,11 +557,11 @@ mod tests {
             assert_eq!(prefs.title, title);
             assert_eq!(prefs.crops["Motor club"].x,0.75);
             assert_eq!(prefs.backdrop, "Motor club");
-            assert!(prefs.timeline && prefs.hide_guide && prefs.prefer_slot_photo);
+            assert!(prefs.steady_neon && prefs.timeline && prefs.hide_guide && prefs.prefer_slot_photo);
         }
         fs::write(&path, br#"{"title":"BlueHour","backdrop":"After hours"}"#).unwrap();
         let legacy = HomeStyle::read(&path).unwrap();
-        assert!(!legacy.timeline && !legacy.hide_guide && !legacy.prefer_slot_photo);
+        assert!(!legacy.steady_neon && !legacy.timeline && !legacy.hide_guide && !legacy.prefer_slot_photo);
         assert!(legacy.crops.is_empty());
         fs::write(&path, b"broken").unwrap();
         assert!(HomeStyle::read(&path).is_none());
@@ -788,10 +686,11 @@ impl Art {
         } else if logo.is_some() {
             Lettering::Custom
         } else {
-            Lettering::Flyover
+            Lettering::MotelNeon
         };
         #[cfg(feature = "ui-capture")]
         let lettering = match std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() {
+            Ok("Home Sunset") => Lettering::SunsetBlock,
             Ok("Home Flyover"|"Home Flyover Guide") => Lettering::Flyover,
             Ok("Home Last Lap") => Lettering::LastLap,
             Ok("Home Deep End") => Lettering::DeepEnd,
@@ -820,6 +719,7 @@ impl Art {
             .or_else(||originals[i].clone()));
         Self {
             imports, portraits, originals, cards,
+            steady_neon: prefs.as_ref().is_some_and(|p| p.steady_neon),
             crops:prefs.map(|p|p.crops).unwrap_or_default(),
             photos: Default::default(),
             scenes,
@@ -862,266 +762,98 @@ impl Art {
 }
 
 impl Studio {
-    pub(super) fn home_banner(&mut self, ui: &mut egui::Ui) {
-        let w = ui.available_width();
-        let compact = w < 630. || ui.ctx().screen_rect().height() < 760.;
-        let h = if compact {
-            if ui.ctx().screen_rect().height() < 650. {
-                155.
-            } else {
-                178.
-            }
-        } else {
-            (w * 0.212).clamp(228., 284.)
-        };
-        let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        let art = self.home.art.get_or_insert_with(|| {
+    fn header_art(&mut self, ui: &egui::Ui) -> &mut Art {
+        self.home.art.get_or_insert_with(|| {
             let prefs = std::env::current_exe()
                 .ok()
                 .and_then(|p| HomeStyle::read(&p.with_file_name("vice-home.json")));
             if let Some(style) = prefs.as_ref() {
-                self.home.view = if style.gallery {LibraryView::Gallery} else if style.timeline {LibraryView::Timeline} else {LibraryView::Latest};
+                self.home.view = if style.gallery {
+                    LibraryView::Gallery
+                } else if style.timeline {
+                    LibraryView::Timeline
+                } else {
+                    LibraryView::Latest
+                };
                 self.home.prefer_slot_photo = style.prefer_slot_photo;
                 self.home.hide_guide = style.hide_guide;
             }
             Art::load(ui.ctx(), prefs)
-        });
-        if !self.home.customizing && self.home.art_tab != 2 {
-            self.home.concept = match art.lettering {
-                Lettering::Flyover => 20,
-                Lettering::DeepEnd => 21,
-                Lettering::LastLap => 22,
-                Lettering::SideB => 14, Lettering::TakeSix => 15, Lettering::Lucky => 16, Lettering::Rearview => 17,
-                Lettering::Sundown => 0, Lettering::OceanDrive => 1, Lettering::Marina => 6,
-                Lettering::Vacancy => 5, Lettering::PitPass => 9, Lettering::Waterline => 8,
-                Lettering::Channel => 11, Lettering::NightShift => 7, _=>self.home.concept,
-            };
-        }
+        })
+    }
+
+    pub(super) fn wordmark(&mut self, ui: &egui::Ui, rect: Rect) {
+        let art = self.header_art(ui);
+        art.lettering
+            .paint(ui, rect, art.logo.as_ref(), art.steady_neon);
+    }
+    pub(super) fn home_banner(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
+        // Keep the save entry point compact while retaining the customizable Home artwork.
+        let compact = w < 760.;
+        let h = if compact { 126. } else { 128. };
+        let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let art = self.header_art(ui);
         let p = ui.painter_at(r);
+        let pad = 14.;
         art.backdrop(ui, r);
-        let left = r.left() + if compact { 19. } else { 34. };
-        let tight = h < 170.;
-        let y = r.center().y
-            - if tight {
-                69.
-            } else if compact {
-                79.
-            } else {
-                103.
-            };
-        p.add(studio_ui::gradient_box(
-            Rect::from_min_size(pos2(left, y + 6.), vec2(36., 3.)),
-            1.5,
-        ));
+        p.rect_filled(r, 10, C::from_black_alpha(162));
+        p.rect_stroke(r, 10, Stroke::new(1., EDGE), egui::StrokeKind::Inside);
+        let title = Rect::from_min_size(r.min + vec2(pad, 8.), vec2((w * 0.48).max(1.), 44.));
+        art.lettering.paint(ui, title, art.logo.as_ref(), art.steady_neon);
         p.text(
-            pos2(left + 46., y),
+            pos2(r.left() + pad, r.top() + 60.),
             egui::Align2::LEFT_TOP,
-            if w < 472. {
-                "STORY SAVE EDITOR"
-            } else {
-                "GRAND THEFT AUTO VI    /    STORY SAVES"
-            },
-            FontId::monospace(11.5),
-            ICE,
+            if compact { "Open a save or choose one below." } else { "Open a save or choose one below. Your original stays unchanged." },
+            FontId::proportional(13.),
+            WHITE,
         );
-        let text_h: f32 = if tight {
-            43.
-        } else if compact {
-            56.
-        } else {
-            (w * 0.082).clamp(74.,94.)
-        };
-        let reserve = if w >= 472. { 150. } else { 58. };
-        let title = Rect::from_min_size(
-            pos2(left, y + 21.),
-            vec2((r.right() - left - reserve).max(1.), text_h),
-        );
-        art.lettering.paint(ui, title, art.logo.as_ref());
-        if art.scenes.len() > 1 && w >= 390. {
-            let n = art.scenes.len();
-            let full = w >= 600.;
-            let pos = r.right_bottom() - vec2(16., 14.);
-            let strip = if w >= 780. && w >= n as f32 * 55. + 545. { n as f32 * 55. } else { 0. };
-            let area = Rect::from_min_max(
-                pos - vec2(
-                    if full { 158. + strip } else { 68. },
-                    if strip > 0. { 42. } else { 33. },
-                ),
-                pos,
-            );
-            p.rect_filled(area, 9, C::from_rgba_unmultiplied(12, 11, 24, 222));
-            p.rect_stroke(
-                area,
-                9,
-                Stroke::new(1., C::from_white_alpha(75)),
-                egui::StrokeKind::Inside,
-            );
-            if full {
-                p.text(
-                    area.center() - vec2(strip * 0.5, 0.),
-                    egui::Align2::CENTER_CENTER,
-                    art.scenes[art.current].0,
-                    display(13.),
-                    WHITE,
-                );
-            }
-            if strip > 0. {
-                for (index, (name, tex)) in art.scenes.iter().enumerate() {
-                    let tile = Rect::from_min_size(
-                        area.min + vec2(120. + 55. * index as f32, 6.),
-                        vec2(49., 30.),
-                    );
-                    let button = ui
-                        .interact(
-                            tile,
-                            ui.make_persistent_id(("scene-thumb", index)),
-                            Sense::click(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(*name);
-                    button.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
-                            true,
-                            format!("Preview {name}"),
-                        )
-                    });
-                    let ratio = tile.aspect_ratio() / tex.aspect_ratio();
-                    let size = vec2(ratio.min(1.), ratio.recip().min(1.));
-                    let uv = if *name == "Motor club" {
-                        Rect::from_center_size(pos2(0.47, 0.47), size * 0.56)
-                    } else {
-                        Rect::from_center_size(pos2(0.5, 0.5), size)
-                    };
-                    p.add(
-                        egui::epaint::RectShape::filled(tile, 5, C::WHITE)
-                            .with_texture(tex.id(), uv),
-                    );
-                    let border = if index == art.current {
-                        ICE
-                    } else if button.hovered() || button.has_focus() {
-                        PINK
-                    } else {
-                        EDGE
-                    };
-                    p.rect_stroke(tile, 5, Stroke::new(1.5, border), egui::StrokeKind::Inside);
-                    if button.clicked() {
-                        art.current = index;
-                    }
-                }
-            }
-            for (dir, caption, label) in [(-1, "‹", "Previous backdrop"), (1, "›", "Next backdrop")]
-            {
-                let x = if dir < 0 {
-                    area.left() + 17.
-                } else {
-                    area.right() - 17.
-                };
-                let hit = Rect::from_center_size(pos2(x, area.center().y), vec2(32., 32.));
-                let resp = ui
-                    .interact(hit, ui.make_persistent_id(label), Sense::click())
+
+        // Scene controls remain available in the banner on wide screens, while the
+        // full artwork and framing controls remain in Customize Home at every size.
+        if !compact && art.scenes.len() > 1 {
+            let center = pos2(r.right() - 118., r.top() + 25.);
+            p.text(center, egui::Align2::CENTER_CENTER, art.scenes[art.current].0, display(13.), WHITE);
+            for (dir, label, caption) in [(-1_i32, "Previous backdrop", "‹"), (1_i32, "Next backdrop", "›")] {
+                let pos = center + vec2(dir as f32 * 91., 0.);
+                let hit = Rect::from_center_size(pos, vec2(32., 34.));
+                let button = ui.interact(hit, ui.make_persistent_id(label), Sense::click())
                     .on_hover_text(label)
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
-                });
-                let hot = resp.hovered() || resp.has_focus();
-                if hot {
-                    p.rect_filled(hit.shrink(2.), 7, PANEL);
-                }
-                p.text(
-                    hit.center() - vec2(0., 2.),
-                    egui::Align2::CENTER_CENTER,
-                    caption,
-                    display(24.),
-                    if hot { PINK } else { ICE },
-                );
-                if resp.clicked() {
-                    art.current = (art.current as i32 + dir).rem_euclid(n as i32) as usize;
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+                if button.hovered() || button.has_focus() { p.rect_filled(hit, 7, PANEL); }
+                p.text(hit.center(), egui::Align2::CENTER_CENTER, caption, display(24.), if button.hovered() { PINK } else { ICE });
+                if button.clicked() {
+                    art.current = (art.current as i32 + dir).rem_euclid(art.scenes.len() as i32) as usize;
                 }
             }
         }
-        {
-            let icon_only = w < 472.;
-            let width = if icon_only {34.} else {110.};
-            let hit = Rect::from_min_size(r.right_top() + vec2(-width-12., 14.), vec2(width, 31.));
-            let button = ui
-                .interact(hit, ui.make_persistent_id("customize-home"), Sense::click())
-                .on_hover_text("Customize Home")
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            button.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Customize Home")
+
+        let mut customize = false;
+        let mut open = false;
+        let mut scan = false;
+        let action_rect = if compact {
+            Rect::from_min_max(pos2(r.left() + pad, r.bottom() - 42.), r.right_bottom() - vec2(pad, 8.))
+        } else {
+            Rect::from_min_max(pos2(r.right() - 292., r.bottom() - 43.), r.right_bottom() - vec2(pad, 8.))
+        };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(action_rect), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Customize").clicked() { customize = true; }
+                if ui.button("Scan folder…").clicked() { scan = true; }
+                if ui.add(studio_ui::primary("Open save…")).clicked() { open = true; }
             });
-            let hot = button.hovered() || button.has_focus();
-            p.rect_filled(hit, 9, C::from_rgba_unmultiplied(12, 11, 24, 222));
-            p.rect_stroke(
-                hit,
-                9,
-                Stroke::new(1., if hot { ICE } else { C::from_white_alpha(75) }),
-                egui::StrokeKind::Inside,
-            );
-            studio_ui::icon(&p, hit.left_center() + vec2(17., 0.), Icon::Sparkle, PINK);
-            if !icon_only {
-            p.text(
-                hit.center() + vec2(11., 0.),
-                egui::Align2::CENTER_CENTER,
-                "Customize",
-                display(13.),
-                if hot { ICE } else { WHITE },
-            );
-            }
-            if button.clicked() {
-                self.home.customizing = true;
-            }
-        }
-        let mut controls = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("home-banner")
-                .max_rect(Rect::from_min_max(
-                    pos2(left, y + text_h + 26.),
-                    r.right_bottom() - vec2(10., 6.),
-                ))
-                .layout(Layout::top_down(Align::Min)),
-        );
-        controls.set_clip_rect(ui.clip_rect().intersect(r));
-        controls.label(
-            RichText::new(if w < 490. {"Drop a decrypted save here."}else{"Drop a decrypted save, ZIP or folder here."})
-                .size(if compact {14.}else{15.})
-                .color(WHITE),
-        );
-        controls.add_space(if tight { 0. } else if compact {4.} else {10.});
-        controls.horizontal_wrapped(|ui| {
-            let wide = !compact && w >= 720.;
-            let button = |ui:&mut egui::Ui,label:&str,icon:Icon,main:bool|{
-                let size=if wide {vec2(156.,41.)}else if w>=470.{vec2(130.,33.)}else{vec2(103.,32.)};
-                let (box_rect,action)=ui.allocate_exact_size(size,Sense::click());
-                let hot=action.hovered()||action.has_focus();
-                let p=ui.painter();
-                if main {p.add(studio_ui::gradient_box(box_rect,9.));}
-                else {p.rect_filled(box_rect,9,C::from_rgba_unmultiplied(23,22,41,230));}
-                let ink=if main{BG}else{WHITE};
-                p.rect_stroke(box_rect,9,Stroke::new(1.,if hot{WHITE}else if main{C::TRANSPARENT}else{C::from_white_alpha(78)}),egui::StrokeKind::Inside);
-                let has_icon=size.x>=130.;
-                if has_icon{studio_ui::icon(p,box_rect.left_center()+vec2(if wide{23.}else{18.},0.),icon,if main{ink}else{ICE});}
-                p.text(box_rect.center()+vec2(if has_icon{12.}else{0.},0.),egui::Align2::CENTER_CENTER,label,display(if wide{15.}else{13.5}),ink);
-                action.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,label));
-                action.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-            };
-            if button(ui,"Open save…",Icon::File,true) {
-                self.open_dialog();
-            }
-            if button(ui,"Scan folder…",Icon::Folder,false)
-                && let Some(folder) = rfd::FileDialog::new().pick_folder()
-            {
-                self.imports = Some(Picker::start(vec![folder]));
-            }
         });
+        if open { self.open_dialog(); }
+        if scan && let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            self.imports = Some(Picker::start(vec![folder]));
+        }
         #[cfg(feature = "ui-capture")]
-        if let Ok(page @ ("Home Artwork" | "Home Framing" | "Home Cards" | "Home Motel Guide" | "Home Channel Guide" | "Home Ocean Guide" | "Home Sundown Guide" | "Home Side Guide" | "Home Rearview Guide" | "Home Flyover Guide" | "Home Twin Guide" | "Home Wake Guide")) = std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() {
+        if let Ok(page @ ("Home Artwork" | "Home Framing" | "Home Cards")) = std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() {
             self.home.art_tab = match page { "Home Cards"=>1, "Home Artwork"=>0, _=>2 };
-            self.home.concept=match page {"Home Wake Guide"=>28,"Home Twin Guide"=>23,"Home Channel Guide"=>11,"Home Motel Guide"=>5,"Home Ocean Guide"=>1,"Home Side Guide"=>14,"Home Rearview Guide"=>17,"Home Flyover Guide"=>20,_=>0};
             self.home.customizing = true;
         }
+        if customize { self.home.customizing = true; }
         if self.home.customizing {
             self.art_dialog(ui.ctx(), r, title);
         }
@@ -1163,7 +895,7 @@ impl Studio {
                     drag.on_hover_cursor(egui::CursorIcon::Grab);
                     art.backdrop(ui,preview);
                     let area=egui::emath::RectTransform::from_to(banner,preview).transform_rect(title);
-                    art.lettering.paint(ui,area,art.logo.as_ref());
+                    art.lettering.paint(ui,area,art.logo.as_ref(),art.steady_neon);
                     ui.horizontal_wrapped(|ui|{
                         ui.colored_label(ICE,"Drag to frame");
                         let mut crop=art.crops.get(*name).copied().unwrap_or_else(||Framing::initial(name));
@@ -1173,7 +905,7 @@ impl Studio {
                         if ui.button("Reset crop").clicked(){art.crops.remove(*name);}
                     });
                     if self.home.art_tab==2 {
-                        shot_guide(ui,preview,&mut self.home.concept,&mut art.lettering);
+                        shot_guide(ui,preview);
                         return;
                     }
                     art.import_controls(ui);
@@ -1183,30 +915,29 @@ impl Studio {
                             ui.checkbox(&mut self.home.hide_guide,"Hide first edit guide");
                         });
                     });
-                    let mut styles=vec![(Lettering::SideB,"Side B"),(Lettering::TakeSix,"Take six"),(Lettering::Lucky,"Lucky six"),(Lettering::Sundown,"Sundown"),(Lettering::OceanDrive,"Ocean Drive"),(Lettering::BlueHour,"Blue Hour"),(Lettering::Marina,"Marina"),(Lettering::NightShift,"Night shift"),(Lettering::Waterline,"Waterline")];
-                    styles.insert(0,(Lettering::Rearview,"Rearview"));
-                    styles.insert(0,(Lettering::LastLap,"Last lap"));
-                    styles.insert(0,(Lettering::DeepEnd,"Deep end"));
-                    styles.insert(0,(Lettering::Flyover,"Flyover"));
-                    styles.push((Lettering::PitPass,"Pit pass"));
-                    styles.push((Lettering::Vacancy,"Vacancy"));
-                    styles.push((Lettering::Channel,"Channel 06"));
+                    let mut styles=vec![(Lettering::MotelNeon,"Motel neon"),(Lettering::SunsetBlock,"Sunset block")];
                     if art.logo.is_some(){styles.push((Lettering::Custom,"My wordmark"));}
-                    let cols=if ui.available_width()>=535.{5}else if ui.available_width()>=430.{4}else if ui.available_width()>=324.{3}else{2};
+                    let cols=2;
                     let width=(ui.available_width()-9.*(cols-1) as f32)/cols as f32;
                     for row in styles.chunks(cols){
                         ui.horizontal(|ui|{
                             for &(style,label) in row{
-                                let (tile,button)=ui.allocate_exact_size(vec2(width,50.),Sense::click());
+                                let (tile,button)=ui.allocate_exact_size(vec2(width,76.),Sense::click());
                                 button.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,label));
                                 let ink=if art.lettering==style {ICE}else if button.hovered()||button.has_focus(){PINK}else{EDGE};
                                 let p=ui.painter_at(tile);
                                 p.rect(tile,9,BG,Stroke::new(1.5,ink),egui::StrokeKind::Inside);
-                                style.paint(ui,Rect::from_min_size(tile.min+vec2(8.,4.),vec2(width-16.,22.)),art.logo.as_ref());
+                                style.paint(ui,Rect::from_min_size(tile.min+vec2(8.,4.),vec2(width-16.,46.)),art.logo.as_ref(),true);
                                 p.text(tile.left_bottom()+vec2(9.,-13.),egui::Align2::LEFT_CENTER,label,display(13.),if art.lettering==style {ICE}else{WHITE});
                                 if button.on_hover_cursor(egui::CursorIcon::PointingHand).clicked(){art.lettering=style;}
                             }
                         });
+                    }
+                    if art.lettering == Lettering::MotelNeon {
+                        let mut enabled = !art.steady_neon;
+                        if ui.checkbox(&mut enabled, "Neon flicker").changed() {
+                            art.steady_neon = !enabled;
+                        }
                     }
                     ui.label(RichText::new("Backdrop").font(display(17.)).color(WHITE));
                     let mut selected=art.current;
@@ -1268,7 +999,7 @@ impl Studio {
                         if let Err(err)=std::env::current_exe().and_then(|exe|{
                             let imports=art.imports.store(&exe.with_file_name("Artwork"))?;
                             let portraits=art.portraits.store(&exe.with_file_name("Artwork"))?;
-                            let style=HomeStyle{imports,portraits,crops:art.crops.clone(),title:art.lettering,backdrop:scene.to_string(),timeline:self.home.view==LibraryView::Timeline,gallery:self.home.view==LibraryView::Gallery,prefer_slot_photo:self.home.prefer_slot_photo,hide_guide:self.home.hide_guide};
+                            let style=HomeStyle{imports,portraits,crops:art.crops.clone(),title:art.lettering,backdrop:scene.to_string(),timeline:self.home.view==LibraryView::Timeline,gallery:self.home.view==LibraryView::Gallery,prefer_slot_photo:self.home.prefer_slot_photo,hide_guide:self.home.hide_guide,steady_neon:art.steady_neon};
                             style.store(&exe.with_file_name("vice-home.json"))
                         }){
                             self.error=Some(format!("Couldn’t save Home preferences. {err}"));

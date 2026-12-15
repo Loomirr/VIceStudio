@@ -132,14 +132,15 @@ impl Panel {
         save: &mut Save,
         car: &Vehicle,
         source: Option<(&crate::package::Package,usize)>,
+        task: Option<crate::garage::PaintTask>,
     ) -> Option<Result<(), String>> {
         let model = car.model?;
         if self.history.glass_pending() {
             return self.history.review_glass(ui,save,car,source);
         }
-        if self.review.is_none() {
-            let result = self.studio.show(ui, save, car);
-            if result.is_some() || self.studio.pending() {
+        if self.review.is_none() && task!=Some(crate::garage::PaintTask::Body) {
+            let result = self.studio.show(ui, save, car,task.is_some());
+            if task.is_some() || result.is_some() || self.studio.pending() {
                 return result;
             }
         }
@@ -274,7 +275,7 @@ impl Panel {
         if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("Paint links") {
             ui.scroll_to_cursor(Some(egui::Align::TOP));
         }
-        header.show(ui, |ui| {
+        let body = |ui:&mut egui::Ui| {
             let items = match current {
                 Ok(items) => items,
                 Err(error) => {
@@ -454,7 +455,8 @@ impl Panel {
                     self.review = Some(Review::new(car, model, items, Choice::Factory));
                 }
             });
-        });
+        };
+        if task.is_some() {ui.scope(body);} else {header.show(ui,body);}
         None
     }
 }

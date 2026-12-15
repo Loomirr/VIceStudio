@@ -1,6 +1,6 @@
 use super::*;
 use crate::studio_ui::{self, ICE, MUTED, PINK, WHITE, display};
-use egui::{Align2, Color32 as C, CursorIcon, Rect, RichText, Sense, Stroke, vec2};
+use egui::{Align2, Color32 as C, CursorIcon, RichText, Sense, Stroke, vec2};
 
 #[derive(Default)]
 pub(in super::super) struct Studio {
@@ -10,6 +10,7 @@ pub(in super::super) struct Studio {
     family: Option<&'static str>,
     page: usize,
     code: String,
+    copy_for: Option<(u64, [bool; 3])>,
     message: String,
     review: bool,
     cached: Option<(u64, Vec<u32>, Result<Change, String>)>,
@@ -24,8 +25,8 @@ fn color(p: &shop::Product) -> C {
     let [r, g, b] = p.rgb;
     C::from_rgb(r, g, b)
 }
-fn tab(ui: &mut egui::Ui, label: &str, subtitle: &str, active: bool, ink: C) -> bool {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 57.), Sense::click());
+fn tab(ui: &mut egui::Ui, label: &str, subtitle: &str, detail: &str, active: bool, ink: C) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 47.), Sense::click());
     let p = ui.painter_at(rect);
     let hot = active || r.hovered() || r.has_focus();
     p.rect(
@@ -40,7 +41,7 @@ fn tab(ui: &mut egui::Ui, label: &str, subtitle: &str, active: bool, ink: C) -> 
         egui::StrokeKind::Inside,
     );
     p.text(
-        rect.left_top() + vec2(11., 14.),
+        rect.left_top() + vec2(11., 11.),
         Align2::LEFT_CENTER,
         label,
         display(12.),
@@ -55,12 +56,12 @@ fn tab(ui: &mut egui::Ui, label: &str, subtitle: &str, active: bool, ink: C) -> 
         galley
     };
     p.with_clip_rect(zone.intersect(p.clip_rect())).galley(
-        rect.left_top() + vec2(10., 37. - text.size().y / 2.),
+        rect.left_top() + vec2(10., 30. - text.size().y / 2.),
         text,
         WHITE,
     );
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    r.on_hover_text(subtitle)
+    r.on_hover_text(detail)
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
 }
@@ -90,6 +91,7 @@ impl Studio {
     }
     fn select(&mut self, look: Look, car: &Vehicle) {
         self.look = look;
+        self.copy_for = None;
         self.message.clear();
         self.review = false;
         self.approved=false;
@@ -118,6 +120,60 @@ impl Studio {
             }
         }
     }
+    fn copy_button(&mut self, ui: &mut egui::Ui, car: &Vehicle, fitted: &fitted::Fitted) {
+        let mounted = fitted.selection([true; 3]);
+        if fitted.copyable([true; 3]) != Look::default()
+            && ui.button("Copy fitted look").on_hover_text("Choose the matched settings to copy.").clicked() {
+            self.message.clear();
+            self.copy_for = Some((car.guid, mounted.0.map(|id| id != 0)));
+        }
+    }
+    fn copy_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        car: &Vehicle,
+        fitted: &fitted::Fitted,
+        mounted: Look,
+        clipboard: egui::Id,
+    ) {
+        if self.copy_for.is_some_and(|(guid, _)| guid != car.guid) {
+            self.copy_for = None;
+        }
+        if let Some((_, include)) = &mut self.copy_for {
+            let mut close = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Include");
+                for (i, selected) in include.iter_mut().enumerate() {
+                    let known = fitted.copyable([true; 3]).0[i] != 0;
+                    let label = if known && mounted.0[i] == 0 { "Color (shop equivalent)" } else { LABELS[i] };
+                    *selected &= known;
+                    ui.add_enabled(known, egui::Checkbox::new(selected, label))
+                        .on_hover_text(&fitted.0[i].detail);
+                }
+                let copy = fitted.copyable(*include);
+                if ui.add_enabled(copy != Look::default(), studio_ui::primary("Copy settings")).clicked() {
+                    self.code = copy.encode();
+                    ui.ctx().copy_text(self.code.clone());
+                    ui.ctx().data_mut(|data| data.insert_temp(clipboard, copy));
+                    self.message = "Copied. Choose another car and select Use copied look.".into();
+                    close = true;
+                }
+                close |= ui.button("Cancel").clicked();
+            });
+            if close { self.copy_for = None; }
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                self.copy_button(ui, car, fitted);
+                if let Some(look) = ui.ctx().data(|data| data.get_temp::<Look>(clipboard)) {
+                    let summary = (0..3).filter_map(|i| look.product(i).map(|p| p.name)).collect::<Vec<_>>().join(" · ");
+                    if ui.button("Use copied look").on_hover_text(&summary).clicked() {
+                        self.select(look, car);
+                    }
+                    ui.colored_label(MUTED, summary);
+                }
+            });
+        }
+    }
     fn switch(&mut self, tab: usize) {
         self.view = tab;
         self.query.clear();
@@ -125,46 +181,42 @@ impl Studio {
         self.review = false;
         self.approved = false;
     }
-    fn picker(&mut self, ui: &mut egui::Ui, car: &Vehicle) {
+    fn picker(&mut self, ui: &mut egui::Ui, car: &Vehicle, fitted: &fitted::Fitted, inline_copy: bool) {
+        let mounted = fitted.selection([true;3]);
         let i = self.view;
-        ui.horizontal_wrapped(|ui| {
-            let filter = egui::TextEdit::singleline(&mut self.query)
-                .desired_width(138.)
-                .hint_text(format!("Find {}", LABELS[i].to_lowercase()))
-                .char_limit(52);
-            if ui.add(filter).changed() {
-                self.page = 0;
-            }
-            if i == 0 {
-                egui::ComboBox::from_id_salt("studio-family")
-                    .width(110.)
-                    .selected_text(self.family.unwrap_or("All colors"))
-                    .show_ui(ui, |ui| {
-                        for family in std::iter::once(None)
-                            .chain(shop::FAMILIES.iter().copied().chain(["Indexed"]).map(Some))
-                        {
-                            if ui
-                                .selectable_value(
-                                    &mut self.family,
-                                    family,
-                                    family.unwrap_or("All colors"),
-                                )
-                                .changed()
-                            {
-                                self.page = 0;
-                            }
-                        }
-                    });
-            }
-            if ui
-                .add_enabled(self.look.0[i] != 0, egui::Button::new("Keep current"))
-                .clicked()
-            {
-                let mut look = self.look;
-                look.0[i] = 0;
-                self.select(look, car);
-            }
-        });
+        if i == 0 {
+            const HUES: [u32; 12] = [
+                0x14141b, 0x858999, 0xfdfbfa, 0xff555e, 0x539bff, 0x44cf8b,
+                0xff85b9, 0xb076ee, 0xff9348, 0xffda55, 0x996446, 0xe0c596,
+            ];
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                ui.spacing_mut().button_padding = vec2(4., 2.);
+                let old = self.family;
+                ui.selectable_value(&mut self.family, None, "All");
+                for (family, rgb) in shop::FAMILIES.into_iter().zip(HUES) {
+                    let (rect, response) = ui.allocate_exact_size(vec2(22., 24.), Sense::click());
+                    let active = self.family == Some(family);
+                    let [_, r, g, b] = rgb.to_be_bytes();
+                    let pen = ui.painter();
+                    pen.circle(rect.center(), 7.5, C::from_rgb(r,g,b), Stroke::new(1., C::from_white_alpha(95)));
+                    if active || response.hovered() || response.has_focus() {
+                        pen.circle_stroke(rect.center(), 10., Stroke::new(1.5, if active { PINK } else { ICE }));
+                    }
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, family));
+                    if response.on_hover_text(family).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        self.family = if active { None } else { Some(family) };
+                    }
+                }
+                ui.selectable_value(&mut self.family, Some("Indexed"), "Indexed")
+                    .on_hover_text("64 additional colors grouped by game ID");
+                if old != self.family { self.page = 0; }
+                if inline_copy {
+                    ui.add_space(5.);
+                    self.copy_button(ui, car, fitted);
+                }
+            });
+        }
         let query = self.query.trim().to_ascii_lowercase();
         let single_finish = i == 1 && car.model == Some(game_hash("apc"))
             && first_channel::<1>(&car.words,true).is_some();
@@ -196,7 +248,7 @@ impl Studio {
             choices.sort_by_key(|p| p.name);
         }
         let cols = if i == 0 {
-            (ui.available_width() / 126.).floor().clamp(2., 5.) as usize
+            (ui.available_width() / 70.).floor().clamp(3., 9.) as usize
         } else {
             (ui.available_width() / 195.).floor().clamp(1., 3.) as usize
         };
@@ -204,7 +256,16 @@ impl Studio {
         let pages = choices.len().div_ceil(per).max(1);
         self.page = self.page.min(pages - 1);
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(MUTED, format!("{} choices", choices.len()));
+            ui.spacing_mut().button_padding=vec2(7.,3.);
+            let filter = egui::TextEdit::singleline(&mut self.query)
+                .desired_width(138.)
+                .hint_text(format!("Find {}", LABELS[i].to_lowercase()))
+                .char_limit(52);
+            if ui.add(filter).changed() {
+                self.page = 0;
+            }
+            let title = if i == 0 { self.family.unwrap_or("colors") } else { "choices" };
+            ui.colored_label(MUTED, format!("{} {title}", choices.len()));
             if pages > 1 {
                 if ui
                     .add_enabled(self.page > 0, egui::Button::new("Previous"))
@@ -226,53 +287,41 @@ impl Studio {
             ui.columns(cols, |cells| {
                 for (cell, p) in cells.iter_mut().zip(row) {
                     let selected = self.look.0[i] == p.id;
+                    let fitted = mounted.0[i] == p.id;
                     let caption = if i == 0 && self.family == Some("Indexed") {
                         format!("{}   {}", index_label(p.id).unwrap(), p.name)
                     } else {
                         p.name.to_owned()
                     };
                     let click = if i == 0 {
-                        let (r, response) = cell
-                            .allocate_exact_size(vec2(cell.available_width(), 51.), Sense::click());
+                        let (r, response) = cell.allocate_exact_size(vec2(cell.available_width(),43.), Sense::click());
                         let painter = cell.painter_at(r);
-                        let edge = if selected {
-                            PINK
-                        } else if response.hovered() || response.has_focus() {
-                            ICE
-                        } else {
-                            studio_ui::EDGE
-                        };
-                        painter.rect(
-                            r,
-                            7,
-                            studio_ui::BG,
-                            Stroke::new(if selected { 2. } else { 1. }, edge),
-                            egui::StrokeKind::Inside,
-                        );
-                        let chip =
-                            Rect::from_min_size(r.min + vec2(4., 4.), vec2(r.width() - 8., 19.));
-                        painter.rect_filled(chip, 4, color(p));
-                        painter.text(
-                            r.left_bottom() + vec2(7., -15.),
-                            Align2::LEFT_CENTER,
-                            &caption,
-                            display(if caption.len() > 14 { 11.5 } else { 13. }),
-                            if selected { PINK } else { WHITE },
-                        );
+                        let center=r.center();
+                        let hot=response.hovered()||response.has_focus();
+                        let radius=if hot{17.}else{15.};
+                        painter.circle(center,radius,color(p),Stroke::new(1.,C::from_white_alpha(90)));
+                        if selected || hot || fitted {
+                            painter.circle_stroke(center,radius+4.,Stroke::new(1.8,if selected {PINK}else{ICE}));
+                            if selected{
+                                painter.circle_filled(center,8.,C::from_black_alpha(130));
+                                painter.line_segment([center+vec2(-4.,0.),center+vec2(-1.,3.)],Stroke::new(1.5,WHITE));
+                                painter.line_segment([center+vec2(-1.,3.),center+vec2(4.,-3.)],Stroke::new(1.5,WHITE));
+                            }
+                        }
                         response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &caption)
                         });
                         response
                     } else {
                         cell.add(
-                            egui::Button::new(&caption)
+                            egui::Button::new(if fitted { format!("{caption} · Fitted") } else { caption.clone() })
                                 .min_size(vec2(cell.available_width(), 33.))
                                 .wrap()
                                 .selected(selected),
                         )
                     };
                     if click
-                        .on_hover_text(format!("{} · {:08X}", p.name, p.id))
+                        .on_hover_text(format!("{}{} · {:08X}", caption, if fitted { " · Fitted" } else { "" }, p.id))
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -289,6 +338,7 @@ impl Studio {
         ui: &mut egui::Ui,
         save: &mut Save,
         car: &Vehicle,
+        direct_tab: bool,
     ) -> Option<Result<(), String>> {
         if self
             .cached
@@ -321,46 +371,71 @@ impl Studio {
             ui.scroll_to_cursor(Some(egui::Align::TOP));
         }
         let mut result = None;
-        egui::CollapsingHeader::new("Paint & glass studio").id_salt(("studio-look",car.guid))
-        .open(self.pending().then_some(true)).show(ui,|ui|{
+        let pending = self.pending();
+        let body = |ui:&mut egui::Ui|{
             ui.set_min_width(ui.available_width());
-            if !self.review{
+            let presets = |this: &mut Self, ui: &mut egui::Ui| {
                 ui.horizontal_wrapped(|ui|{
+                    ui.spacing_mut().item_spacing.x=6.;
+                    let w=((ui.available_width()-19.)/4.).clamp(105.,140.);
                     for (title,look) in PRESETS{
                         let accent=color(look.product(0).unwrap());
-                        let hot=self.look==look;
-                        let (r,response)=ui.allocate_exact_size(vec2(124.,33.),Sense::click());
+                        let hot=this.look==look;
+                        let (r,response)=ui.allocate_exact_size(vec2(w,28.),Sense::click());
                         let p=ui.painter_at(r);
                         p.rect(r,7,studio_ui::PANEL,Stroke::new(1.,if hot||response.has_focus()||response.hovered(){ICE}else{studio_ui::EDGE}),egui::StrokeKind::Inside);
                         p.circle(r.left_center()+vec2(15.,0.),7.,accent,Stroke::new(1.,C::from_white_alpha(115)));
                         p.text(r.left_center()+vec2(29.,0.),Align2::LEFT_CENTER,title,display(14.),WHITE);
                         response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,true,title));
-                        if response.on_hover_text(format!("{} · {} · {}",look.label(0),look.label(1),look.label(2))).on_hover_cursor(CursorIcon::PointingHand).clicked(){self.select(look,car);}
+                        if response.on_hover_text(format!("{} · {} · {}",look.label(0),look.label(1),look.label(2))).on_hover_cursor(CursorIcon::PointingHand).clicked(){this.select(look,car);}
                     }
                 });
-            }
+            };
+            let compact = ui.ctx().screen_rect().height() < 720.;
+            if !self.review && !compact { presets(self, ui); }
+            let fitted = fitted::Fitted::read(car);
+            let mounted = fitted.selection([true; 3]);
             let mut switch=None;
             ui.columns(3,|cols|for (i,col) in cols.iter_mut().enumerate(){
-                if tab(col,LABELS[i],self.look.label(i),self.view==i && !self.review,[ICE,C::from_rgb(217,187,255),PINK][i]){
+                let current = &fitted.0[i];
+                let (name, subtitle, detail) = match self.look.product(i) {
+                    Some(p) => (format!("{} · Preview", LABELS[i]), p.name, format!("Preview · {}\nFitted · {}", p.name, current.detail)),
+                    None => (LABELS[i].to_owned(), current.name.as_str(), current.detail.clone()),
+                };
+                if tab(col,&name,subtitle,&detail,self.view==i && !self.review,[ICE,C::from_rgb(217,187,255),PINK][i]){
                     switch=Some(i);
                 }
             });
             if let Some(i)=switch{self.switch(i);}
+            let clipboard = egui::Id::new("garage-fitted-look");
+            let inline_copy = self.view == 0 && !self.pending() && self.copy_for.is_none()
+                && ui.ctx().data(|data| data.get_temp::<Look>(clipboard)).is_none();
+            if !self.pending() && !self.review && !inline_copy {
+                self.copy_controls(ui, car, &fitted, mounted, clipboard);
+            }
             let mut discard=false;
+            if self.pending() || self.review {
             ui.horizontal_wrapped(|ui|{
                 if self.review{
                     if ui.button("Edit look").clicked(){self.review=false;self.approved=false;}
                 }else if let Some(repair)=&self.repair{
                     let label=if repair.setup.is_some(){"Review film and look"}else if repair.partial(){"Review layers"}else{"Review repair"};
                     if ui.add(studio_ui::primary(label)).clicked(){self.review=true;}
-                }else if ui.add_enabled(self.cached.as_ref().is_some_and(|(_,_,v)|v.is_ok()),studio_ui::primary("Review look")).clicked(){self.review=true;}
+                }else if self.pending() && ui.add_enabled(self.cached.as_ref().is_some_and(|(_,_,v)|v.is_ok()),studio_ui::primary("Review look")).clicked(){self.review=true;}
                 if self.pending(){
-                    if ui.button("Copy look code").on_hover_text("Only the three selections are copied. No save data or account details.").clicked(){
+                    if !self.review && self.look.0[self.view] != 0 && ui.button("Keep current").on_hover_text("Clear just the selected tab’s preview.").clicked() {
+                        let mut look = self.look;
+                        look.0[self.view] = 0;
+                        self.select(look, car);
+                    }
+                    if self.pending() && ui.button("Copy look code").on_hover_text("Only the three selections are copied. No save data or account details.").clicked(){
+                        ui.ctx().data_mut(|data|data.insert_temp(clipboard,self.look));
                         self.code=self.look.encode();ui.ctx().copy_text(self.code.clone());self.message="Look code copied".into();
                     }
                     discard=ui.button("Discard look").clicked();
                 }
             });
+            }
             if discard {self.select(Look::default(),car);}
             if !self.message.is_empty(){ui.colored_label(ICE,&self.message);}
             if let Some(repair)=&self.repair {
@@ -496,7 +571,8 @@ impl Studio {
                     });
                 }
             }else{
-                self.picker(ui,car);
+                self.picker(ui,car,&fitted,inline_copy);
+                if compact { presets(self, ui); }
                 ui.horizontal_wrapped(|ui|{
                     ui.add(egui::TextEdit::singleline(&mut self.code).char_limit(72).desired_width(312.).hint_text("Paste a VI1 look code"));
                     if ui.button("Load look").clicked(){
@@ -504,7 +580,11 @@ impl Studio {
                     }
                 });
             }
-        });
+        };
+        if direct_tab {ui.scope(body);} else {
+            egui::CollapsingHeader::new("Paint & glass studio").id_salt(("studio-look",car.guid))
+                .open(pending.then_some(true)).show(ui,body);
+        }
         if result.as_ref().is_some_and(Result::is_ok) {
             self.select(Look::default(), car);
         }

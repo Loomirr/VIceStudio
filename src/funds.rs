@@ -664,11 +664,18 @@ mod tests {
 
     #[test]
     fn ambiguous_shared_checking_leaves_the_slot_intact() {
-        let mut save = Save::load(include_bytes!("../fixtures/wallet-story.jsav")).unwrap();
+        let mut save = Save::load(include_bytes!("../fixtures/studio-wallet.jsav")).unwrap();
         let data = save.section_json(INV).unwrap();
         let mut inventories = data.pointer(INVS).unwrap().clone();
-        inventories[0]["$0x3e226822"] = json!(0xc0000002u32);
-        inventories[1]["$0x3e226822"] = json!(0xc0000003u32);
+        // Construct two distinct, independently valid checking accounts.
+        let (root, slot) = Kind::Checking.root();
+        for (i, node) in inventories.as_array_mut().unwrap().iter_mut().enumerate() {
+            let main = &mut node[MAIN];
+            main["$0xbe8e255c"]["$data"] = json!([root, CHECKING[0].0]);
+            main["$0x12ae4287"]["$data"] = json!([slot, game_hash("slotid_currency_cash_container")]);
+            main[QUANTITIES] = json!([1, 1]);
+            assert!(read_account(node, Kind::Checking, i).unwrap().is_some());
+        }
         save.patch_section(INV, &[(INVS, inventories)]).unwrap();
         let original = save.bytes();
         assert!(account(&save.section_json(INV).unwrap(), Kind::Checking).is_err());

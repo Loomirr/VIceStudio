@@ -6,6 +6,7 @@ mod armory;
 mod cards;
 mod catalog;
 mod character;
+mod checklist;
 mod collectibles;
 mod compendium;
 mod completion;
@@ -21,8 +22,12 @@ mod import_picker;
 mod kenton;
 mod map_reveal;
 mod model_view;
+mod ocean;
 mod package;
 mod paint_palette;
+#[cfg(windows)]
+#[path = "pc_port.rs"]
+mod pc_port;
 mod phone_customization;
 mod privacy;
 mod respray_catalog;
@@ -75,16 +80,27 @@ fn main() -> eframe::Result<()> {
         .ok()
         .and_then(|height| height.parse::<f32>().ok())
         .map_or(height_hint, |height| height.clamp(500., 1200.));
+    let viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("VIce Studio")
+        .with_icon(eframe::egui::IconData {
+            rgba: icon.into_raw(),
+            width,
+            height,
+        })
+        .with_inner_size([width_hint, height_hint])
+        .with_min_inner_size([640.0, 500.0]);
+    #[cfg(feature = "ui-capture")]
+    let viewport = if std::env::var_os("VICE_INTRO_FRAMES")
+        .is_some_and(|p| std::path::Path::new(&p).is_dir())
+    {
+        viewport
+            .with_position([-12000., -12000.])
+            .with_active(false)
+    } else {
+        viewport
+    };
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("VIce Studio")
-            .with_icon(eframe::egui::IconData {
-                rgba: icon.into_raw(),
-                width,
-                height,
-            })
-            .with_inner_size([width_hint, height_hint])
-            .with_min_inner_size([640.0, 500.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

@@ -1,4 +1,5 @@
-// Story appearance kits from Save Garage 1.55.0 barber.py and storyhair.py.
+// Face choices use native appearance records. Earlier edit logic references
+// Save Garage 1.55.0 barber.py and storyhair.py. See CREDITS.md.
 use super::{APPEARANCE, BASE, Body, KIT, KITS, OUTFIT_SLOTS, PLAYERS, RECORDS, STATE, Save, hash};
 use eframe::egui;
 use serde::Deserialize;
@@ -14,7 +15,6 @@ struct Catalogue {
     lashes: Vec<(u32, String)>,
     beard: Vec<(u32, String)>,
     beard_ids: BTreeSet<u32>,
-    styles: BTreeSet<u32>,
     colours: BTreeSet<u32>,
 }
 static DATA: LazyLock<Catalogue> = LazyLock::new(|| {
@@ -68,7 +68,7 @@ pub(super) fn is_beard(id: u32) -> bool {
     DATA.beard_ids.contains(&id)
 }
 pub(super) fn is_scalp_style(id: u32) -> bool {
-    DATA.styles.contains(&id)
+    super::kits().get(&id).is_some_and(|kit| kit.is_style)
 }
 pub(super) fn is_scalp_colour(id: u32) -> bool {
     DATA.colours.contains(&id)
@@ -117,7 +117,7 @@ fn apply_look(save: &mut Save, kind: Kind, choice: u32) -> Result<usize, String>
             })
             .collect::<Option<Vec<_>>>();
         let Some(kits) = parsed else { continue };
-        if !kits.iter().any(|(id, _)| DATA.styles.contains(id)) {
+        if !kits.iter().any(|(id, _)| is_scalp_style(*id)) {
             continue;
         }
         let candidates: Vec<_> = kits
@@ -139,7 +139,7 @@ fn apply_look(save: &mut Save, kind: Kind, choice: u32) -> Result<usize, String>
             [] if kind == Kind::Beard => {
                 let anchor = kits
                     .iter()
-                    .rposition(|(id, _)| DATA.styles.contains(id) || DATA.colours.contains(id))
+                    .rposition(|(id, _)| is_scalp_style(*id) || DATA.colours.contains(id))
                     .ok_or("Missing beard anchor.")?;
                 let mut next = pieces.clone();
                 next.insert(anchor+1,json!({(KIT):{"$data":format!("0x{choice:08x}")},(STATE):{"$data":format!("0x{BASE:08x}")}}));

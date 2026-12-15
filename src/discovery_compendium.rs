@@ -100,7 +100,7 @@ impl Mode {
     }
 
     fn can_add(self, entry: &Entry, experimental: bool) -> bool {
-        self == Self::Animals || entry.4 || experimental
+        entry.4 || experimental
     }
 }
 
@@ -265,6 +265,7 @@ impl Panel {
             [(Mode::Animals, "Animals"), (Mode::Weapons, "Weapons")],
         );
         if prior != self.mode {
+            self.experimental = false;
             self.kind = None;
             self.preview = None;
             self.search.clear();
@@ -321,7 +322,7 @@ impl Panel {
             if ui
                 .checkbox(
                     &mut self.experimental,
-                    "Include keys named in game data without a reference discovery",
+                    "Include lower-confidence game keys",
                 )
                 .changed()
             {
@@ -330,10 +331,14 @@ impl Panel {
             }
             ui.weak("Use Armory to change the weapons or variants a character carries.");
         } else {
+            if ui.checkbox(&mut self.experimental, "Include additional wildlife without page credit").changed() {
+                self.selected.retain(|&i| mode.can_add(&mode.entries()[i], self.experimental));
+            }
             ui.checkbox(&mut self.examined, "Set the examined flag on new animals");
         }
         let entries = mode.entries();
         let needle = self.search.trim().to_lowercase();
+        let typed_key = game_hash(&needle);
         let mut visible: Vec<_> = entries
             .iter()
             .enumerate()
@@ -343,7 +348,8 @@ impl Panel {
                     && (needle.is_empty()
                         || entry.2.to_lowercase().contains(&needle)
                         || entry.1.contains(&needle)
-                        || format!("{:08x}", entry.0).contains(&needle))
+                        || entry.0 == typed_key
+                        || format!("{:08x}", entry.0).contains(needle.trim_start_matches("0x")))
             })
             .collect();
         visible.sort_by(|(_, a), (_, b)| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
@@ -414,9 +420,9 @@ impl Panel {
                     if let Some(flag) = snapshot.recorded.get(&entry.0) {
                         ui.weak(format!("Recorded · flag {flag}"));
                     } else if entry.4 {
-                        ui.weak("Seen in a save");
+                        ui.weak("Verified game key");
                     } else {
-                        ui.weak("Game catalogue key");
+                        ui.weak("Optional · unverified in game");
                     }
                 });
             }
@@ -427,7 +433,14 @@ impl Panel {
             ui.horizontal_wrapped(|ui| {
                 match mode {
                     Mode::Weapons => {
-                        if !catalog::item_art(ui, "Weapons", &entry.1, "", size) {
+                        let ident = if entry.1.is_empty() {
+                            catalog::items().iter()
+                                .find(|item| item.group == "Weapons" && game_hash(&item.id) == entry.0)
+                                .map_or("", |item| item.id.as_str())
+                        } else {
+                            &entry.1
+                        };
+                        if !catalog::item_art(ui, "Weapons", ident, "", size) {
                             catalog::glyph_preview(ui, "Weapons", size);
                         }
                     }
@@ -497,7 +510,7 @@ mod tests {
                 .map(|entry| entry.0)
                 .collect::<BTreeSet<_>>()
                 .len(),
-            245
+            259
         );
         assert_eq!(
             DATA.weapons
@@ -505,22 +518,37 @@ mod tests {
                 .map(|entry| entry.0)
                 .collect::<BTreeSet<_>>()
                 .len(),
-            228
+            235
         );
         assert_eq!(
             DATA.weapons
                 .iter()
                 .filter(|entry| entry.4 && entry.3 == Role::Standard)
                 .count(),
-            65
+            66
         );
         assert_eq!(
             DATA.weapons
                 .iter()
                 .filter(|entry| entry.4 && entry.3 == Role::Variant)
                 .count(),
-            92
+            130
         );
+    }
+
+    #[test]
+    fn study_page_membership_is_separate_from_optional_text_aliases() {
+        assert_eq!(DATA.animals.iter().filter(|a| Mode::Animals.counts(a)).count(), 232);
+        for (mode, ids) in [
+            (Mode::Animals, [0x9d60cdcb, 0xc8b62bda]),
+            (Mode::Weapons, [0xf575ff13, 0xb6bbbe49]),
+        ] {
+            for id in ids {
+                let row = mode.entries().iter().find(|x| x.0 == id).unwrap();
+                assert!(!mode.counts(row) && row.3 == Role::Other);
+                assert!(!mode.can_add(row, false) && mode.can_add(row, true));
+            }
+        }
     }
 
     fn assert_reference(name: &str, actual: &Save, expected: &Save) {

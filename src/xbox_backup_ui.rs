@@ -10,7 +10,15 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
+#[cfg(windows)]
+#[path="xbox_desk.rs"]
+mod desk;
+
 enum Report {
+    #[cfg(windows)]
+    Download(std::sync::Arc<xbox_backup::Download>),
+    #[cfg(windows)]
+    Edit(Box<crate::session::Source>),
     Files(String, Summary),
     OpenedBackup(Summary, Vec<VerifiedSlot>),
     Comparison(Vec<SlotDifference>),
@@ -28,14 +36,22 @@ pub(crate) struct Panel {
     worker: Option<(&'static str, Receiver<JobResult>)>,
     #[cfg(windows)]
     conversion: Conversion,
+    #[cfg(windows)]
+    pub desk: desk::Desk,
 }
 
+#[cfg(windows)]
+#[derive(Default)]
+struct ResultSlots(Vec<StorySlot>, String);
 #[cfg(windows)]
 #[derive(Default)]
 struct Conversion {
     parameters: Option<PathBuf>,
     xbox: Option<crate::xbox_conversion::XboxSelection>,
     ps5: Option<PathBuf>,
+    pc_zip: Option<PathBuf>,
+    pc_slots: ResultSlots,
+    selected_pc: Option<StorySlot>,
 }
 
 #[cfg(windows)]
@@ -45,21 +61,49 @@ enum ConversionAction {
     EditXbox,
     PrepareXbox,
     PreparePs5,
+    ExtractPc,
+    RebuildPc,
+    RecoverPc,
 }
 
 #[cfg(windows)]
 impl Conversion {
     fn show(&mut self, ui: &mut egui::Ui) -> Option<ConversionAction> {
         let mut action = None;
-        ui.collapsing("Local story conversion", |ui| {
-            ui.label("Use a local Xbox story pair and your ASAV parameters. Conversion also uses a PS5 slot ZIP with its sidecars.");
+        egui::CollapsingHeader::new("Local story conversion").default_open(false).show(ui, |ui| {
+            ui.weak("Select a PC ZIP to list slots. Choose ASAV parameters to export or rebuild a copy.");
             if ui.button("Choose ASAV parameters…").clicked() {
                 self.parameters = rfd::FileDialog::new()
-                    .add_filter("ASAV parameters", &["json", "py"]).pick_file().or(self.parameters.take());
+                    .add_filter("ASAV parameters", &["json", "py", "txt"]).pick_file().or(self.parameters.take());
+            }
+            if self.parameters.is_none() && let Some(local)=std::env::current_exe().ok().and_then(|p|p.parent().map(|d|d.join("Local/ASAV-reference.txt"))) && local.is_file() && ui.button("Use local ASAV reference").clicked(){
+                self.parameters=Some(local);
             }
             if self.parameters.is_some() {
                 ui.weak("ASAV parameter file selected");
             }
+            ui.separator();
+            ui.strong("PC port • VIctory ZIP");
+            if ui.button("Choose a PC port save ZIP…").clicked() && let Some(path)=rfd::FileDialog::new().add_filter("PC port save ZIP",&["zip"]).pick_file(){
+                self.pc_zip=Some(path.clone());self.selected_pc=None;
+                self.pc_slots=match crate::pc_port::list(&path){
+                    Ok(rows)=>{if rows.len()==1{self.selected_pc=Some(rows[0].clone());}ResultSlots(rows,String::new())},
+                    Err(e)=>ResultSlots(vec![],e),
+                };
+            }
+            if let Some(zip)=&self.pc_zip {ui.weak(crate::privacy::path(zip));}
+            if !self.pc_slots.1.is_empty(){ui.label(crate::privacy::message(&self.pc_slots.1));}
+            for slot in &self.pc_slots.0{
+                ui.selectable_value(&mut self.selected_pc,Some(slot.clone()),format!("{} · {} · {:.2}%",slot.name,slot.mission,slot.percent));
+            }
+            let pc_ready=self.parameters.is_some() && self.selected_pc.is_some();
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(pc_ready,egui::Button::new("Export PC slot as JSAV…")).clicked(){action=Some(ConversionAction::ExtractPc);}
+                if ui.add_enabled(pc_ready,egui::Button::new("Rebuild PC ZIP from edited JSAV…")).clicked(){action=Some(ConversionAction::RebuildPc);}
+                if ui.add_enabled(pc_ready && self.selected_pc.as_ref().is_some_and(|s|s.autosave),egui::Button::new("Copy autosave to free manual slot…")).clicked(){action=Some(ConversionAction::RecoverPc);}
+            });
+            ui.weak("Importing a PC ZIP can replace the entire save set. Back up the current profile first.");
+            ui.separator();
             if ui.button("Choose an Xbox slot folder…").clicked()
                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
             {
@@ -126,12 +170,27 @@ impl Panel {
         if let Some((_, receive)) = self.worker.as_ref() {
             match receive.try_recv() {
                 #[cfg(windows)]
+                Ok(Ok(Report::Download(download))) => {
+                    self.worker = None;
+                    self.source = Some(download.path().to_owned());
+                    self.desk = desk::Desk::new(download);
+                    self.result = None;
+                }
+                #[cfg(windows)]
+                Ok(Ok(Report::Edit(source))) => {
+                    self.worker = None;
+                    self.desk.open = Some(source);
+                    self.result = None;
+                }
+                #[cfg(windows)]
                 Ok(Ok(Report::XboxSelected(selection))) => {
                     self.worker = None;
                     self.conversion.xbox = Some(selection);
                     self.result = None;
                 }
                 Ok(result) => {
+                    #[cfg(windows)]
+                    if result.is_err() { self.conversion.parameters = None; }
                     self.worker = None;
                     self.result = Some(result);
                 }
@@ -143,9 +202,19 @@ impl Panel {
             }
         }
 
-        ui.colored_label(crate::studio_ui::ICE,"Local files only · No changes to Xbox cloud saves.");
+        ui.colored_label(
+            crate::studio_ui::ICE,
+            "VIce edits local copies. Save Garage handles Xbox cloud downloads and sends.",
+        );
         ui.add_space(12.0);
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
+            #[cfg(windows)]
+            self.xbox_workflow(ui);
+            #[cfg(windows)]
+            if let Some(action) = self.conversion.show(ui) {
+                self.start_conversion(ui.ctx(), action);
+            }
+
             studio_ui::surface(16).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.heading("Create a backup");
@@ -210,10 +279,6 @@ impl Panel {
                 });
                 if let Some(path) = &self.archive { ui.weak(crate::privacy::path(&path)); }
             });
-            #[cfg(windows)]
-            if let Some(action) = self.conversion.show(ui) {
-                self.start_conversion(ui.ctx(), action);
-            }
         });
         ui.add_space(12.0);
         if let Some((label, _)) = &self.worker {
@@ -240,7 +305,7 @@ impl Panel {
             }
             Some(Ok(Report::Comparison(differences))) => show_comparison(ui, differences),
             #[cfg(windows)]
-            Some(Ok(Report::XboxSelected(_))) => {}
+            Some(Ok(Report::XboxSelected(_) | Report::Download(_) | Report::Edit(_))) => {}
             Some(Err(message)) => {
                 ui.colored_label(studio_ui::PINK, crate::privacy::message(message));
             }
@@ -275,6 +340,75 @@ impl Panel {
                     .map(Report::XboxSelected)
                     .map_err(|error| error.to_string())
             });
+            return;
+        }
+        if matches!(
+            action,
+            ConversionAction::ExtractPc | ConversionAction::RebuildPc | ConversionAction::RecoverPc
+        ) {
+            let (Some(parameters), Some(pc_zip)) = (
+                self.conversion.parameters.clone(),
+                self.conversion.pc_zip.clone(),
+            ) else {
+                return;
+            };
+            let Some(choice) = self.conversion.selected_pc.clone() else {
+                return;
+            };
+            let manual = matches!(action, ConversionAction::RecoverPc);
+            let edited = if matches!(action, ConversionAction::RebuildPc) {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose the edited JSAV story copy")
+                    .add_filter("Readable story slot", &["jsav"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                Some(path)
+            } else {
+                None
+            };
+            let output = if matches!(action, ConversionAction::ExtractPc) {
+                rfd::FileDialog::new()
+                    .add_filter("Readable story slot", &["jsav"])
+                    .set_file_name(format!("{}.jsav", choice.name))
+                    .save_file()
+            } else {
+                rfd::FileDialog::new()
+                    .set_title("Save a rebuilt copy; the source ZIP stays intact")
+                    .add_filter("PC port save ZIP", &["zip"])
+                    .set_file_name("PC-save-edited.zip")
+                    .save_file()
+            };
+            let Some(output) = output else {
+                return;
+            };
+            self.start(
+                ctx,
+                "Verifying PC story and writing a local copy…",
+                move || {
+                    let parameters = Parameters::read(&parameters)?;
+                    let slot = if manual || edited.is_some() {
+                        crate::pc_port::rebuild(
+                            &parameters,
+                            &pc_zip,
+                            &choice,
+                            edited.as_deref(),
+                            &output,
+                        )?
+                    } else {
+                        crate::pc_port::extract(&parameters, &pc_zip, &choice, &output)?
+                    };
+                    Ok(Report::Files(
+                        "Verified local copy.".into(),
+                        Summary {
+                            files: 1,
+                            slots: vec![slot],
+                            indexed: false,
+                        },
+                    ))
+                },
+            );
             return;
         }
         let (Some(parameters), Some(xbox)) = (
@@ -313,6 +447,9 @@ impl Panel {
                 .set_title("Choose where to put the edited Xbox pair")
                 .pick_folder(),
             ConversionAction::SelectXbox(_) => return,
+            ConversionAction::ExtractPc
+            | ConversionAction::RebuildPc
+            | ConversionAction::RecoverPc => unreachable!(),
         };
         let Some(output) = output else {
             return;
@@ -352,6 +489,9 @@ impl Panel {
                     ConversionAction::SelectXbox(_) => {
                         return Err("Choose a conversion operation.".into());
                     }
+                    ConversionAction::ExtractPc
+                    | ConversionAction::RebuildPc
+                    | ConversionAction::RecoverPc => unreachable!(),
                 };
                 let (path, slot, files) = result.map_err(|error| error.to_string())?;
                 Ok(Report::Files(

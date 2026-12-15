@@ -94,6 +94,9 @@ impl Built {
     }
 
     fn install(&self, backup: &Path) -> Result<String> {
+        if self.expected == self.original {
+            return Err("The library already contains this slot.".into());
+        }
         let _guard = INSTALL_LOCK
             .lock()
             .map_err(|_| "A local installation was interrupted. Restart VIce before retrying.")?;
@@ -477,6 +480,26 @@ fn verify_bundle(zip: &mut File, files: &Fingerprints) -> Result<()> {
     Ok(())
 }
 
+/// Create a provider-compatible ZIP. No library installation or upload.
+pub(crate) fn restore_autosave(
+    folder: &Path,
+    current_backup: &Path,
+    original: Fingerprints,
+    image: &[u8],
+    output: &Path,
+) -> std::result::Result<(), String> {
+    crate::upload_inventory::verify(current_backup, &original)?;
+    let parent = output.parent().ok_or("Choose an output directory.")?;
+    let stage = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let source = stage.path().join(crate::upload_inventory::AUTO_IMAGE);
+    File::create_new(&source)
+        .and_then(|mut f| f.write_all(image))
+        .map_err(|e| e.to_string())?;
+    build_selected("memory.dat", folder, &source, output, original, None)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 fn build_selected(
     slot: &str,
     folder: &Path,
@@ -484,6 +507,64 @@ fn build_selected(
     output: &Path,
     original: Fingerprints,
     destination_user: Option<String>,
+) -> Result<Built> {
+    pack(
+        slot,
+        folder,
+        encrypted_zip,
+        output,
+        original,
+        destination_user,
+        None,
+    )
+}
+
+pub(crate) fn matches_library(
+    path: &Path,
+    current: &Path,
+    target: &str,
+) -> std::result::Result<bool, String> {
+    (|| -> Result<bool> {
+        require_regular_file(path)?;
+        require_regular_file(current)?;
+        let mut file = File::open(current)?;
+        let size = file.metadata()?.len();
+        let mut input = ProtectedInput::open(path, target, size)?;
+        Ok(scan(&mut input.reader()?, size)? == scan(&mut file, size)?)
+    })()
+    .map_err(|e| e.to_string())
+}
+
+pub(crate) fn pack_staged(
+    workspace: &Path,
+    library: &Path,
+    earlier: &Path,
+    encrypted: &Path,
+    output: &Path,
+) -> std::result::Result<Built, String> {
+    let (slot, account) = Package::open(workspace)?.return_identity()?;
+    let folder = library.join("Saves").join(&account).join(TITLE);
+    let current = fingerprints(&folder)?;
+    pack(
+        &slot,
+        &folder,
+        encrypted,
+        output,
+        current,
+        original_profile(library, &account),
+        Some(earlier),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn pack(
+    slot: &str,
+    folder: &Path,
+    encrypted_zip: &Path,
+    output: &Path,
+    original: Fingerprints,
+    destination_user: Option<String>,
+    earlier: Option<&Path>,
 ) -> Result<Built> {
     let target = slot_image(slot)?;
     if output.exists() {
@@ -517,10 +598,17 @@ fn build_selected(
     drop(entry);
     let mut updated = encrypted.reader()?;
     let replacement = scan(&mut updated, size)?;
-    if replacement == old {
-        return Err(
-            "The protected image is identical to the original. Choose the encrypted edit.".into(),
-        );
+    if let Some(backup) = earlier {
+        if replacement != old {
+            return Err(
+                "The selected result no longer matches the library. Check the slot again.".into(),
+            );
+        }
+        require_regular_file(backup)?;
+        crate::upload_inventory::verify_staged(File::open(backup)?,&original,&target,header)
+            .map_err(|_|"This result is already in the library. Its latest pre-export backup must differ only in the selected slot. No ZIP was created.")?;
+    } else if replacement == old {
+        return Err("This result is already in the library. Use Return this slot to compare it with a pre-export backup.".into());
     }
     drop(updated);
     let mut expected = original.clone();
@@ -688,6 +776,49 @@ mod tests {
             backup,
             built,
         }
+    }
+
+    #[test]
+    fn already_staged_needs_an_earlier_backup_with_exactly_one_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("current");
+        fs::create_dir(&folder).unwrap();
+        let image = folder.join(FIRST);
+        fs::write(&image, b"prot-new").unwrap();
+        fs::write(folder.join(SECOND), b"prot-two").unwrap();
+        let prior = dir.path().join("before.zip");
+        let output = dir.path().join("out.zip");
+        let input = dir.path().join("input.zip");
+        make_protected(&input, FIRST, b"prot-new");
+        assert!(matches_library(&input, &image, FIRST).unwrap());
+        assert!(matches_library(&image, &image, FIRST).unwrap());
+        let attempt = || {
+            pack(
+                "SARC0012",
+                &folder,
+                &input,
+                &output,
+                fingerprints(&folder).unwrap(),
+                None,
+                Some(&prior),
+            )
+        };
+        for (first, second) in [
+            (&b"prot-new"[..], &b"prot-two"[..]),
+            (b"prot-old", b"prot-xxx"),
+            (b"xxxx-old", b"prot-two"),
+            (b"prot-", b"prot-two"),
+        ] {
+            write_backup(&prior, &[(FIRST, first), (SECOND, second)]);
+            assert!(attempt().is_err() && !output.exists());
+        }
+        write_backup(&prior, &[(FIRST, b"prot-old")]);
+        assert!(attempt().is_err());
+        write_backup(&prior, &[(FIRST, b"prot-old"), (SECOND, b"prot-two")]);
+        let built = attempt().unwrap();
+        assert!(built.install_selected(&prior).is_err());
+        assert_eq!(built.expected, fingerprints(&folder).unwrap());
+        verify_bundle(&mut File::open(output).unwrap(), &built.expected).unwrap();
     }
 
     #[test]
@@ -861,5 +992,4 @@ mod tests {
         }
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
-
 }

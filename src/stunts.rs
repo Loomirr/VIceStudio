@@ -556,6 +556,29 @@ fn apply(
     Ok(true)
 }
 
+pub(crate) fn checklist(stats: &Table) -> Result<Vec<crate::checklist::Row>, String> {
+    let mut entries = Vec::new();
+    for family in Family::ALL {
+        for s in rows(stats, family)? {
+            let (status, done) = match (s.state, s.found) {
+                (3, _) => ("Completed with bonus", true),
+                (1, _) => ("Completed", true),
+                (0, true) => ("Found", false),
+                (0, false) => ("Undiscovered", false),
+                _ => return Err("Unknown stunt status.".into()),
+            };
+            entries.push(crate::checklist::Row::new(
+                family.label(),
+                s.id,
+                &IDS.names[&s.id],
+                status,
+                Some(done),
+            ));
+        }
+    }
+    Ok(entries)
+}
+
 struct Snapshot {
     total: Counts,
     rows: [Vec<Stunt>; 4],
@@ -767,5 +790,4 @@ mod tests {
             assert_eq!(counts, expected);
         }
     }
-
 }

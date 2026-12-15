@@ -1,4 +1,4 @@
-//! Cosmetic IDs come from the pinned item catalogue and game label tables.
+//! Cosmetic IDs and body fit come from the native wardrobe. See CREDITS.md for menu labels.
 //! Same-ID worn kits for fingernails and grillz were checked on a test save.
 use super::{
     APPEARANCE, BASE, BASE_LOOK, Body, KIT, KITS, PLAYERS, RECORDS, STATE, Save, barber, hash,
@@ -60,7 +60,7 @@ struct Choice {
 }
 
 static CHOICES: LazyLock<Vec<Choice>> = LazyLock::new(|| {
-    let mut options: Vec<_> = include_str!("../assets/salon-cosmetics.tsv")
+    let mut options: Vec<_> = include_str!("../assets/studio-salon.tsv")
         .lines()
         .filter(|line| !line.starts_with('#'))
         .map(|line| {
@@ -362,6 +362,17 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn studio_menu_keeps_unique_owners_and_labels() {
+        let mut ids = std::collections::HashSet::new();
+        for choice in super::CHOICES.iter() {
+            assert!(ids.insert(choice.id) && !choice.label.is_empty());
+        }
+        assert_eq!(ids.len(), 195);
+        assert_eq!(super::allowed(super::Body::Lucia, super::Kind::Fingernails, 0x97332679).map(|choice| choice.label),
+                   Some("Cherries & Leopard Print"));
+    }
+
     use super::*;
 
     #[test]

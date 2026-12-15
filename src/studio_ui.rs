@@ -3,10 +3,14 @@ use eframe::egui::{
     Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
-pub(crate) const BG: C = C::from_rgb(12, 11, 24);
-pub(crate) const RAIL: C = C::from_rgb(16, 15, 28);
-pub(crate) const PANEL: C = C::from_rgb(29, 28, 46);
-pub(crate) const EDGE: C = C::from_rgb(57, 55, 77);
+#[path = "console_badge.rs"]
+mod console_badge;
+pub(crate) use console_badge::Console;
+
+pub(crate) const BG: C = C::from_rgb(14, 15, 23);
+pub(crate) const RAIL: C = C::from_rgb(19, 20, 30);
+pub(crate) const PANEL: C = C::from_rgb(27, 28, 41);
+pub(crate) const EDGE: C = C::from_rgb(55, 57, 74);
 pub(crate) const MUTED: C = C::from_rgb(193, 189, 209);
 pub(crate) const WHITE: C = C::from_rgb(239, 245, 251);
 pub(crate) const PINK: C = C::from_rgb(255, 152, 205);
@@ -25,8 +29,8 @@ pub(crate) fn dollars(amount: i64) -> String {
     }
     result
 }
-const ACTIVE: C = C::from_rgb(51, 50, 78);
-const HOVER: C = C::from_rgb(46, 43, 67);
+pub(crate) const ACTIVE: C = C::from_rgb(35, 56, 72);
+pub(crate) const HOVER: C = C::from_rgb(42, 44, 61);
 
 pub(crate) fn configure(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -58,6 +62,14 @@ pub(crate) fn configure(ctx: &egui::Context) {
             }
         }
     }
+    let mut ocean = headings.clone();
+    if let Some(windir) = std::env::var_os("WINDIR")
+        && let Ok(data) = std::fs::read(std::path::Path::new(&windir).join("Fonts/georgiaz.ttf"))
+    {
+        fonts.font_data.insert("ocean-title".into(),egui::FontData::from_owned(data).into());
+        ocean.insert(0,"ocean-title".into());
+    }
+    fonts.families.insert(FontFamily::Name("ocean".into()),ocean);
     poster.extend(headings.iter().cloned());
     fonts.families.insert(FontFamily::Name("poster".into()), poster);
     fonts
@@ -305,6 +317,39 @@ pub(crate) fn accent_card<R>(
     card.inner
 }
 
+/// Compact export action for both the save header and the narrow status bar.
+pub(crate) fn export_button(label: &'static str) -> impl egui::Widget {
+    move |ui: &mut egui::Ui| {
+        let text = ui.painter().layout_no_wrap(label.into(), display(14.), BG);
+        let size = vec2(text.size().x + 46., ui.spacing().interact_size.y.max(31.));
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+        if ui.is_rect_visible(rect) {
+            let fill = if response.is_pointer_button_down_on() {
+                SKY
+            } else if response.hovered() {
+                C::from_rgb(209, 241, 255)
+            } else {
+                ICE
+            };
+            let painter = ui.painter();
+            painter.rect_filled(rect, 7, fill);
+            if response.has_focus() {
+                painter.rect_stroke(rect.expand(2.), 9, Stroke::new(1.5, PINK), StrokeKind::Outside);
+            }
+            let center = pos2(rect.left() + 19., rect.center().y);
+            let ink = Stroke::new(1.6, BG);
+            let pt = |x, y| center + vec2(x, y);
+            painter.add(Shape::line(vec![pt(-4., -2.), pt(0., -6.), pt(4., -2.)], ink));
+            painter.line_segment([pt(0., -6.), pt(0., 2.)], ink);
+            painter.add(Shape::line(vec![pt(-6., 1.), pt(-6., 5.), pt(6., 5.), pt(6., 1.)], ink));
+            let origin = pos2(rect.left() + 33., rect.center().y - text.size().y * 0.5);
+            painter.galley(origin, text, BG);
+        }
+        response
+    }
+}
+
 pub(crate) fn primary(text: &str) -> impl egui::Widget + use<> {
     let label = RichText::new(text).strong().color(BG);
     move |ui:&mut egui::Ui| {
@@ -513,7 +558,7 @@ pub(crate) fn nav_row(
     glyph: Icon,
     selected: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 33.), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), if ui.ctx().screen_rect().height()<750. {29.} else {34.}), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, title)
     });
@@ -561,7 +606,7 @@ pub(crate) fn nav_row(
         } else {
             FontId::proportional(14.)
         },
-        if selected { WHITE } else { MUTED },
+        if selected { SKY } else { MUTED },
     );
     response
 }

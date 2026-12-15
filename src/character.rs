@@ -412,7 +412,7 @@ mod tests {
         assert!(apply(&mut save, 1, 2, 91).unwrap());
         assert_eq!(
             format!("{:x}", Sha256::digest(save.bytes())),
-            "76540ade248a9f76efa6ed9a7642d9ca9b4fc3f553b6bd2206bd69b3539cab20"
+            "c04266141cff9cf8f81d3db4515701d3156a3e9503cd47840b6f25fbd13ccd62"
         );
         for id in [0xd3f59a5e, 0x6296c122, 0x46f14889] {
             assert_eq!(save.section_bytes(id), before.section_bytes(id));

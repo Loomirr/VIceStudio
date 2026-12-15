@@ -1,8 +1,9 @@
 /target/
-/Artwork/
 /Saves/
 /Backups/
 /Exports/
+# Local Discord drafts, media and preview packs
+Announcements/
 *.exe
 *.pdb
 *.dll
@@ -18,3 +19,65 @@ sdimg_*
 SARC*
 !fixtures/*.jsav
 !fixtures/two-slot-outfits.zip
+
+# Only PNG and ICO exports for new artwork. Existing tracked catalog photos stay in Git.
+/assets/art/**/*
+!/assets/art/**/
+!/assets/art/**/*.[pP][nN][gG]
+!/assets/art/**/*.[iI][cC][oO]
+
+# Private artwork stays out of Git, including nested folders and mixed case.
+[aA][rR][tT][wW][oO][rR][kK]/
+*.[sS][vV][gG]
+*.[sS][vV][gG][zZ]
+*.[pP][sS][dD]
+*.[pP][sS][bB]
+*.[aA][iI]
+*.[eE][pP][sS]
+*.[cC][dD][rR]
+*.[kK][rR][aA]
+*.[kK][rR][zZ]
+*.[xX][cC][fF]
+*.[oO][rR][aA]
+*.[aA][fF][dD][eE][sS][iI][gG][nN]
+*.[aA][fF][pP][hH][oO][tT][oO]
+*.[aA][fF][pP][uU][bB]
+*.[aA][fF]
+*.[fF][iI][gG]
+*.[sS][kK][eE][tT][cC][hH]
+*.[cC][lL][iI][pP]
+*.[pP][rR][oO][cC][rR][eE][aA][tT][eE]
+*.[bB][lL][eE][nN][dD]
+*.[bB][lL][eE][nN][dD]1
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[pP][dD][nN]
+*.[xX][dD]
+*.[iI][nN][dD][dD]
+*.[aA][sS][eE][pP][rR][iI][tT][eE]
+*.[aA][eE][pP]
+*.[pP][sS][dD][tT]
+
+# Keep other design exports private even when saved outside the art directory.
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[wW][eE][bB][pP]
+*.[hH][eE][iI][cC]
+*.[hH][eE][iI][fF]
+*.[gG][iI][fF]
+*.[aA][vV][iI][fF]
+*.[bB][mM][pP]
+*.[pP][dD][fF]
+*.[dD][nN][gG]
+
+# Local research, personal captures and generated caches
+/Local/
+/screenshots/
+__pycache__/
+*.py[cod]
+*.mp3
+*.mp4
+*.mov
+*.rpf
+*.bak
+*.tmp

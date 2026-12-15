@@ -46,6 +46,8 @@ where
 
 #[derive(Deserialize)]
 struct BackupIndex {
+    #[serde(default)]
+    autosave_binding: Option<String>,
     version: u32,
     title: String,
     #[serde(deserialize_with = "unique_map")]
@@ -97,7 +99,77 @@ fn is_readable_slot(name: &str) -> bool {
             .is_some_and(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn from_backup(mut file: File, original: &Fingerprints) -> Result<Fingerprints, String> {
+pub(crate) const AUTO_IMAGE: &str = "sdimg_sce_sdmemory";
+
+// Detect accidental cross-account restores without exposing account IDs in
+// the receipt. The digest identifies the source, it is not a signature.
+pub(crate) fn autosave_binding(account: &str, image_hash: &[u8; 32]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"VIce/PPSA01547/autosave/v1/");
+    digest.update(account.to_ascii_lowercase().as_bytes());
+    digest.update(image_hash);
+    format!("{:x}", digest.finalize())
+}
+
+pub(crate) fn read_autosave(
+    mut file: File,
+    account: &str,
+    current: &Fingerprints,
+) -> Result<Vec<u8>, String> {
+    let size = current.get(AUTO_IMAGE).ok_or("Missing current autosave.")?.0;
+    if account.len() != 16 || !account.bytes().all(|x| x.is_ascii_hexdigit()) {
+        return Err("Select the GTA VI download for your PlayStation account.".into());
+    }
+    let bad = "Choose a verified VIce backup with an autosave restore point.";
+    let count = central_entry_count(&mut file).map_err(|_| bad)?;
+    if !(5..=65).contains(&count) || !(4..=64 << 20).contains(&size) {
+        return Err(bad.into());
+    }
+    let mut zip = ZipArchive::new(file).map_err(|_| bad)?;
+    if count != zip.len() {
+        return Err(bad.into());
+    }
+    let index: BackupIndex = serde_json::from_slice(
+        &index_bytes(zip.by_name("backup.json").map_err(|_| bad)?)?,
+    ).map_err(|_| bad)?;
+    if index.version != 1 || index.title != TITLE || index.files.len() + 1 != count {
+        return Err(bad.into());
+    }
+    let path = format!("original-images/{AUTO_IMAGE}");
+    let hash = digest(index.files.get(&path).ok_or(bad)?)?;
+    let tag = index.autosave_binding.ok_or("This backup predates account matching. Use a VIce restore point made for this account.")?;
+    if tag != autosave_binding(account, &hash) {
+        return Err("This restore point does not match the selected account or its receipt changed.".into());
+    }
+    for key in index.files.keys() {
+        let name = key.strip_prefix("original-images/").ok_or(bad)?;
+        if !current.contains_key(name) {
+            return Err("A file from the backup is missing in this download. Download the complete GTA VI set first.".into());
+        }
+    }
+    // Never extract sibling paths from the old archive. All other files
+    // come from the fresh download, even if there are new manual slots.
+    let entry = zip.by_name(&path).map_err(|_| bad)?;
+    if !entry.is_file() || entry.size() != size {
+        return Err("The autosave sizes differ. Check the selected download.".into());
+    }
+    let mut buf = Vec::with_capacity(size as usize);
+    entry.take(size + 1).read_to_end(&mut buf).map_err(|_| bad)?;
+    if buf.len() as u64 != size || <[u8; 32]>::from(Sha256::digest(&buf)) != hash {
+        return Err("The archived autosave failed its integrity check.".into());
+    }
+    Ok(buf)
+}
+
+fn from_backup(file: File, original: &Fingerprints) -> Result<Fingerprints, String> {
+    checked_backup(file, original, None)
+}
+
+fn checked_backup(
+    mut file: File,
+    original: &Fingerprints,
+    staged: Option<(&str, [u8; 4])>,
+) -> Result<Fingerprints, String> {
     let count = central_entry_count(&mut file).map_err(|e| e.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
     if count != archive.len() {
@@ -125,7 +197,8 @@ fn from_backup(mut file: File, original: &Fingerprints) -> Result<Fingerprints, 
             let (actual_size, actual_hash) = original
                 .get(name)
                 .ok_or_else(|| format!("Missing original from the chosen library: {name}."))?;
-            if *actual_size != size || *actual_hash != expected {
+            let changed_slot = staged.is_some_and(|(target, _)| target == name);
+            if *actual_size != size || (*actual_hash != expected) != changed_slot {
                 return Err(format!(
                     "The selected library differs from its original backup for {name}."
                 ));
@@ -139,13 +212,28 @@ fn from_backup(mut file: File, original: &Fingerprints) -> Result<Fingerprints, 
             return Err("Unexpected entry in the original backup ZIP.".into());
         }
         let mut calculated = Sha256::new();
-        let len = std::io::copy(
-            &mut member
-                .by_ref()
-                .take(size.checked_add(1).ok_or("Invalid backup size.")?),
-            &mut calculated,
-        )
-        .map_err(|e| e.to_string())?;
+        let mut prefix = 0;
+        if let Some((target, header)) = staged
+            && path.strip_prefix("original-images/") == Some(target)
+        {
+            let mut old = [0; 4];
+            member
+                .read_exact(&mut old)
+                .map_err(|_| "Truncated archived slot.")?;
+            if old != header {
+                return Err("The previous slot has a different protected format.".into());
+            }
+            calculated.update(old);
+            prefix = 4;
+        }
+        let len = prefix
+            + std::io::copy(
+                &mut member
+                    .by_ref()
+                    .take(size.checked_add(1).ok_or("Invalid backup size.")?),
+                &mut calculated,
+            )
+            .map_err(|e| e.to_string())?;
         let actual: [u8; 32] = calculated.finalize().into();
         if len != size || actual != expected {
             return Err(format!(
@@ -154,6 +242,22 @@ fn from_backup(mut file: File, original: &Fingerprints) -> Result<Fingerprints, 
         }
     }
     Ok(reference)
+}
+
+pub(super) fn verify_staged(
+    file: File,
+    current: &Fingerprints,
+    target: &str,
+    header: [u8; 4],
+) -> Result<(), String> {
+    if current.len() < 2 || !current.contains_key(target) {
+        return Err("Missing slot or companion files.".into());
+    }
+    let before = checked_backup(file, current, Some((target, header)))?;
+    if before.keys().ne(current.keys()) {
+        return Err("The earlier backup has a different set of saves.".into());
+    }
+    Ok(())
 }
 
 pub(super) fn verify_backup(file: File, original: &Fingerprints) -> Result<(), String> {

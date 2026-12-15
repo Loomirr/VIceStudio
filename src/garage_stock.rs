@@ -31,7 +31,12 @@ const CAR_COLS: [&str; 19] = [
     "$0x6a775761",
 ];
 
-#[derive(Deserialize)]
+#[path = "garage_assembly.rs"]
+mod assembly;
+pub(super) use assembly::{fitted_label, native_equipment_identity};
+
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "assembly::Plan")]
 struct Recipe {
     title: String,
     name: String,
@@ -60,6 +65,7 @@ struct Special {
     recipe: Recipe,
 }
 #[derive(Deserialize)]
+#[serde(try_from = "assembly::ExpandedSource")]
 struct Expanded {
     models: HashMap<u32, Recipe>,
     specials: Vec<Special>,
@@ -85,6 +91,7 @@ enum Build {
     Special(usize),
     ExpandedStock(u32),
     ExpandedSpecial(usize),
+    NativeStock(usize),
 }
 impl Build {
     fn model(self) -> u32 {
@@ -92,6 +99,7 @@ impl Build {
             Self::Stock(m) | Self::ExpandedStock(m) => m,
             Self::Special(i) => specials()[i].model,
             Self::ExpandedSpecial(i) => expanded().specials[i].model,
+            Self::NativeStock(i) => native_stock()[i].model,
         }
     }
     fn recipe(self) -> &'static Recipe {
@@ -100,6 +108,7 @@ impl Build {
             Self::Special(i) => &specials()[i].recipe,
             Self::ExpandedStock(m) => &expanded().models[&m],
             Self::ExpandedSpecial(i) => &expanded().specials[i].recipe,
+            Self::NativeStock(i) => &native_stock()[i].recipe,
         }
     }
     fn label(self) -> &'static str {
@@ -108,12 +117,14 @@ impl Build {
             Self::Special(i) => &specials()[i].title,
             Self::ExpandedStock(m) => &expanded().models[&m].title,
             Self::ExpandedSpecial(i) => &expanded().specials[i].title,
+            Self::NativeStock(i) => &native_stock()[i].recipe.title,
         }
     }
     fn group(self) -> &'static str {
         match self {
             Self::Stock(_) => "Stock models",
             Self::Special(_) => "Police and emergency",
+            Self::NativeStock(_) => "Native stock configurations",
             _ => &self.recipe().group,
         }
     }
@@ -122,6 +133,63 @@ impl Build {
             format!("{} {} {}", self.label(), self.recipe().name, self.group()).to_lowercase();
         terms.iter().all(|term| name.contains(term))
     }
+}
+
+#[derive(Deserialize)]
+struct NativeConfiguration {
+    colour: Option<u32>,
+    spec: u32,
+    config: u32,
+    item: u32,
+    parts: Vec<u32>,
+}
+
+struct NativeStock {
+    model: u32,
+    recipe: Recipe,
+}
+
+fn native_stock() -> &'static [NativeStock] {
+    static DATA: OnceLock<Vec<NativeStock>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let data = assembly::configurations();
+        let mut builds = Vec::new();
+        for (&model, rows) in data {
+            let Some(base) = shop().models.get(&model) else {
+                continue;
+            };
+            let spec = game_hash(&format!("{}_base_spec", base.name));
+            let mut counts = HashMap::new();
+            for row in rows {
+                *counts.entry((row.spec, row.config)).or_insert(0) += 1;
+            }
+            for config in rows {
+                if config.spec != spec
+                    || config.item != base.item
+                    || config.parts == base.parts
+                    || counts[&(config.spec, config.config)] != 1
+                {
+                    continue;
+                }
+                let title = format!("{} · Configuration {:08X}", base.title, config.config);
+                let recipe = Recipe {
+                    title,
+                    parts: config.parts.clone(),
+                    ..base.clone()
+                };
+                builds.push(NativeStock { model, recipe });
+            }
+        }
+        builds.sort_unstable_by(|a, b| a.recipe.title.cmp(&b.recipe.title));
+        builds
+    })
+}
+
+fn selectable_builds() -> Vec<Build> {
+    let mut builds = all_builds();
+    builds.extend((0..native_stock().len()).map(Build::NativeStock));
+    builds.sort_unstable_by_key(|build| (build.group(), build.label()));
+    builds
 }
 
 fn all_builds() -> Vec<Build> {
@@ -138,56 +206,82 @@ fn all_builds() -> Vec<Build> {
     builds
 }
 pub(super) fn glass_sources() -> impl Iterator<Item = (u32, &'static str, &'static [u32])> {
-    all_builds().into_iter().map(|b| (b.model(), b.label(), b.recipe().parts.as_slice()))
+    all_builds()
+        .into_iter()
+        .map(|b| (b.model(), b.label(), b.recipe().parts.as_slice()))
 }
-pub(super) fn livery_sources() -> impl Iterator<Item = (u32,&'static str,&'static [u32],Option<u32>)> {
-    all_builds().into_iter().map(|b|{
-        let r=b.recipe();
-        let slot=game_hash(&format!("slotid_vmod_{}_base_livery",r.name));
-        let item=r.children.iter().find(|(_,s)|*s==slot).map(|(i,_)|*i);
-        (b.model(),b.label(),r.parts.as_slice(),item)
+pub(super) fn livery_sources()
+-> impl Iterator<Item = (u32, &'static str, &'static [u32], Option<u32>)> {
+    all_builds().into_iter().map(|b| {
+        let r = b.recipe();
+        let slot = game_hash(&format!("slotid_vmod_{}_base_livery", r.name));
+        let item = r.children.iter().find(|(_, s)| *s == slot).map(|(i, _)| *i);
+        (b.model(), b.label(), r.parts.as_slice(), item)
     })
 }
 
-#[cfg(any(test,feature="ui-capture"))]
-pub(super) fn glass_examples(eligible: impl Fn(u32,&[u32])->bool) -> impl Iterator<Item=(&'static str,Save,u64)> {
-    all_builds().into_iter().filter_map(move |b|{
-        if !eligible(b.model(), &b.recipe().parts){return None;}
-        let mut save=Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
-        let space=choices(&save,&Inventory::parse(&save).unwrap()).unwrap().spaces[0];
-        let guid=create_build(&mut save,space,b,"VIC 164").unwrap();
-        Some((b.label(),save,guid))
-    })
-}
-
-#[cfg(test)]
-pub(super) fn light_examples()->impl Iterator<Item=(u32,Save,u64)>{
-    all_builds().into_iter().filter_map(|b|{
-        let model=b.model();
-        let r=b.recipe();
-        if !body::definitions(model).iter().any(|d|d.lamp()&&r.parts.iter().any(|w|d.accepts_saved(*w))){return None}
-        let mut save=Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
-        let space=choices(&save,&Inventory::parse(&save).unwrap()).unwrap().spaces[0];
-        let guid=create_build(&mut save,space,b,"VIC 150").unwrap();
-        Some((model,save,guid))
+#[cfg(any(test, feature = "ui-capture"))]
+pub(super) fn glass_examples(
+    eligible: impl Fn(u32, &[u32]) -> bool,
+) -> impl Iterator<Item = (&'static str, Save, u64)> {
+    all_builds().into_iter().filter_map(move |b| {
+        if !eligible(b.model(), &b.recipe().parts) {
+            return None;
+        }
+        let mut save = Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
+        let space = choices(&save, &Inventory::parse(&save).unwrap())
+            .unwrap()
+            .spaces[0];
+        let guid = create_build(&mut save, space, b, "VIC 164").unwrap();
+        Some((b.label(), save, guid))
     })
 }
 
 #[cfg(test)]
-pub(super) fn livery_examples()->impl Iterator<Item=(u32,Save,u64)>{
-    let mut seen=HashSet::new();
-    all_builds().into_iter().filter_map(move |b|{
-        let model=b.model();
-        if !seen.insert(model)|| !body::definitions(model).iter().any(|d|d.wraps()){return None;}
-        let mut save=Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
-        let space=choices(&save,&Inventory::parse(&save).unwrap()).unwrap().spaces[0];
-        let guid=create_build(&mut save,space,b,"VIC 149").unwrap();
-        Some((model,save,guid))
+pub(super) fn light_examples() -> impl Iterator<Item = (u32, Save, u64)> {
+    all_builds().into_iter().filter_map(|b| {
+        let model = b.model();
+        let r = b.recipe();
+        if !body::definitions(model)
+            .iter()
+            .any(|d| d.lamp() && r.parts.iter().any(|w| d.accepts_saved(*w)))
+        {
+            return None;
+        }
+        let mut save = Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
+        let space = choices(&save, &Inventory::parse(&save).unwrap())
+            .unwrap()
+            .spaces[0];
+        let guid = create_build(&mut save, space, b, "VIC 150").unwrap();
+        Some((model, save, guid))
     })
 }
 
-pub(super) fn standard_parts(model:u32) -> Option<&'static [u32]> {
-    Some(&shop().models.get(&model).or_else(|| expanded().models.get(&model))?.parts)
+#[cfg(test)]
+pub(super) fn livery_examples() -> impl Iterator<Item = (u32, Save, u64)> {
+    let mut seen = HashSet::new();
+    all_builds().into_iter().filter_map(move |b| {
+        let model = b.model();
+        if !seen.insert(model) || !body::definitions(model).iter().any(|d| d.wraps()) {
+            return None;
+        }
+        let mut save = Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
+        let space = choices(&save, &Inventory::parse(&save).unwrap())
+            .unwrap()
+            .spaces[0];
+        let guid = create_build(&mut save, space, b, "VIC 149").unwrap();
+        Some((model, save, guid))
+    })
+}
+
+pub(super) fn standard_parts(model: u32) -> Option<&'static [u32]> {
+    Some(
+        &shop()
+            .models
+            .get(&model)
+            .or_else(|| expanded().models.get(&model))?
+            .parts,
+    )
 }
 
 #[cfg(test)]
@@ -195,7 +289,10 @@ pub(super) fn paint_samples() -> impl Iterator<Item = (&'static str, Record)> {
     all_builds().into_iter().map(|build| {
         let recipe = build.recipe();
         let value = vehicle_record(build.model(), recipe, 101, *b"VC1  001", 2);
-        (build.label(), Record::parse(0, &value, build.model(), &recipe.name).unwrap())
+        (
+            build.label(),
+            Record::parse(0, &value, build.model(), &recipe.name).unwrap(),
+        )
     })
 }
 
@@ -321,31 +418,22 @@ pub(super) fn special_paint_reference(
     Some((&variant.title, &factory.parts))
 }
 
+#[path = "garage_parking.rs"]
+mod parking;
+
 #[derive(Deserialize)]
 struct Shop {
+    #[serde(deserialize_with = "assembly::stock_models")]
     models: HashMap<u32, Recipe>,
-    // title, container item, container slot, garage item, parking capacity
-    properties: HashMap<u32, (String, u32, u32, u32, usize)>,
+    #[serde(deserialize_with = "parking::properties")]
+    properties: HashMap<u32, parking::Garage>,
     reserved_serials: Vec<u32>,
 }
 fn shop() -> &'static Shop {
     static SHOP: OnceLock<Shop> = OnceLock::new();
     SHOP.get_or_init(|| {
-        let mut data: Shop = serde_json::from_str(include_str!("../assets/garage-stock.json"))
-            .expect("bundled stock recipes");
-        // Save Garage 1.52.0 PROPERTIES[0x82398b06] has separate normal
-        // and ambient containers. Only the normal one is a writable bay.
-        data.properties.insert(
-            0x82398b06,
-            (
-                "Shore Court Garage".into(),
-                636849682,
-                2372380198,
-                3054778715,
-                1,
-            ),
-        );
-        data
+        serde_json::from_str(include_str!("../assets/garage-stock.json"))
+            .expect("bundled stock recipes")
     })
 }
 
@@ -442,11 +530,10 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
     for prop in inv.rows.values().filter(|r| {
         r.list == 0 && r.parent == storage.guid && r.slot == game_hash("slotid_property")
     }) {
-        let Some((_, container_item, container_slot, bay_item, capacity)) =
-            shop().properties.get(&prop.item)
-        else {
+        let Some(garage) = shop().properties.get(&prop.item) else {
             continue;
         };
+        let container_slot = game_hash("slotid_garage_container");
         if inv
             .rows
             .values()
@@ -464,21 +551,22 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
         let mut containers = children
             .iter()
             .copied()
-            .filter(|r| r.slot == *container_slot);
+            .filter(|r| r.slot == container_slot);
         let Some(cont) = containers.next() else {
             continue;
         };
-        if prop.item == 0x82398b06 {
-            let Some(ambient) = children
-                .iter()
-                .find(|r| r.list == 0 && r.item == *container_item && r.slot == 3148509855)
-            else {
+        if garage.ambient_twin {
+            let Some(ambient) = children.iter().find(|r| {
+                r.list == 0
+                    && r.item == garage.container
+                    && r.slot == game_hash("slotid_garage_container_ambient")
+            }) else {
                 continue;
             };
             let mut rooms = inv.rows.values().filter(|r| r.parent == ambient.guid);
             if children.len() != 2
                 || !rooms.next().is_some_and(|r| {
-                    r.list == 0 && r.item == *bay_item && r.slot == game_hash("slotid_garage")
+                    r.list == 0 && r.item == garage.bay && r.slot == game_hash("slotid_garage")
                 })
                 || rooms.next().is_some()
             {
@@ -489,8 +577,8 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
         }
         if containers.next().is_some()
             || cont.list != 0
-            || cont.item != *container_item
-            || cont.slot != *container_slot
+            || cont.item != garage.container
+            || cont.slot != container_slot
         {
             continue;
         }
@@ -501,11 +589,11 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
         let Some(bay) = bays.next() else {
             continue;
         };
-        if bays.next().is_some() || bay.item != *bay_item || bay.slot != game_hash("slotid_garage")
+        if bays.next().is_some() || bay.item != garage.bay || bay.slot != game_hash("slotid_garage")
         {
             continue;
         }
-        for (index, spot) in spot_ids().into_iter().take(*capacity).enumerate() {
+        for (index, spot) in spot_ids().into_iter().take(garage.capacity).enumerate() {
             if !reserved.contains(&(prop.item, spot))
                 && !inv
                     .rows
@@ -520,7 +608,7 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
             }
         }
     }
-    spaces.sort_unstable_by_key(|s| (&shop().properties[&s.property].0, s.index));
+    spaces.sort_unstable_by_key(|s| (&shop().properties[&s.property].title, s.index));
     Ok(Choices {
         #[cfg(test)]
         models,
@@ -610,20 +698,6 @@ fn vehicle_record(model: u32, rec: &Recipe, key: u32, plate: [u8; 8], footer: u3
         bytes.extend(w.to_le_bytes());
     }
     json!({(REC_ID):key,"$0x68c27e33":1,(CRC):crc32(&bytes),(RAW):{"$content":"char_array","$data":bytes}})
-}
-
-#[cfg(test)]
-fn restore_plate_words_for_legacy_reference(save: &Save, guid: u64, recipe: &Recipe) -> Save {
-    let mut baseline = save.clone();
-    if recipe.parts.iter().copied().any(is_fixed_plate_id) {
-        let (_, cars) = garage(save).unwrap();
-        let car = cars.iter().find(|car| car.guid == guid).unwrap();
-        let mut record = car.record.clone();
-        record.set_words(&recipe.parts).unwrap();
-        record.write(&mut baseline).unwrap();
-        verify_record_edit(&baseline, save, car, &record, &Change::Plate("VC1 001")).unwrap();
-    }
-    baseline
 }
 
 fn add_row(
@@ -880,7 +954,7 @@ impl Panel {
                 self.build = None;
                 self.search.clear();
                 self.category = None;
-                self.builds = all_builds();
+                self.builds = selectable_builds();
                 self.space = 0;
                 self.message.clear();
             }
@@ -899,7 +973,7 @@ impl Panel {
             let space_label = |s: Space| {
                 format!(
                     "{} · spot {}",
-                    shop().properties[&s.property].0,
+                    shop().properties[&s.property].title,
                     s.index + 1
                 )
             };
@@ -950,12 +1024,85 @@ impl Panel {
 }
 
 #[cfg(test)]
+#[derive(Deserialize)]
+struct BuildDigest {
+    inventory: String,
+    vehicles: String,
+    save: String,
+}
+#[cfg(test)]
+impl BuildDigest {
+    fn assert_save(&self, save: &Save, label: &str) {
+        use sha2::{Digest, Sha256};
+        for (id, expected) in [(INV, &self.inventory), (VEH, &self.vehicles)] {
+            let actual = Sha256::digest(save.section_bytes(id).unwrap());
+            assert_eq!(&format!("{actual:x}"), expected, "{label} section {id:08x}");
+        }
+        let actual = Sha256::digest(save.bytes());
+        assert_eq!(format!("{actual:x}"), self.save, "{label} full slot");
+    }
+}
+#[cfg(test)]
+#[derive(Deserialize)]
+struct BuildDigests {
+    stock: HashMap<u32, BuildDigest>,
+    replacement: Vec<BuildDigest>,
+}
+#[cfg(test)]
+fn build_digests() -> &'static BuildDigests {
+    static DIGESTS: OnceLock<BuildDigests> = OnceLock::new();
+    DIGESTS.get_or_init(|| {
+        serde_json::from_str(include_str!("../fixtures/garage-build-digests.json")).unwrap()
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
     fn sample() -> Save {
         Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap()
     }
+    #[test]
+    fn native_stock_choices_form_checksummed_records_and_park_in_the_practice_garage() {
+        let native = native_stock();
+        assert_eq!(native.len(), 931);
+        assert_eq!(
+            native
+                .iter()
+                .map(|build| build.model)
+                .collect::<HashSet<_>>()
+                .len(),
+            74
+        );
+        let mut seen = HashSet::new();
+        for (index, choice) in native.iter().enumerate() {
+            assert!(seen.insert(&choice.recipe.title));
+            let build = Build::NativeStock(index);
+            let value = vehicle_record(build.model(), build.recipe(), 101, *b"VC1  001", 2);
+            let record = Record::parse(0, &value, build.model(), &build.recipe().name).unwrap();
+            assert_eq!(record.plate(), "VC1  001");
+        }
+        let mut save = sample();
+        let (before, cars) = garage(&save).unwrap();
+        let space = choices(&save, &before).unwrap().spaces[0];
+        let index = native
+            .iter()
+            .position(|build| build.model == game_hash("baller2"))
+            .unwrap();
+        let guid = create_build(&mut save, space, Build::NativeStock(index), "VC1 001").unwrap();
+        let (_, after) = garage(&Save::load(&save.bytes()).unwrap()).unwrap();
+        assert!(
+            after
+                .iter()
+                .any(|c| c.guid == guid && c.model == game_hash("baller2"))
+        );
+        assert!(cars.iter().all(|c| {
+            after
+                .iter()
+                .any(|a| a.guid == c.guid && a.record.raw == c.record.raw)
+        }));
+    }
+
     #[test]
     fn all_offered_builds_form_checksummed_records() {
         for build in all_builds() {
@@ -982,12 +1129,9 @@ mod tests {
     }
 
     #[test]
-    fn all_stock_recipes_match_the_independent_writer_for_a_discovered_model() {
-        // Each reference digest comes from Save Garage 1.52.0 applying this same
-        // edit to the garage-story fixture with only its discovery key adjusted.
-        let golden: HashMap<u32, String> =
-            serde_json::from_str(include_str!("../fixtures/garage-stock-golden.json")).unwrap();
-        assert_eq!(golden.len(), shop().models.len());
+    fn all_stock_recipes_add_a_complete_vehicle_to_the_practice_garage() {
+        let expected = &build_digests().stock;
+        assert_eq!(expected.len(), shop().models.len());
         for (&model, rec) in &shop().models {
             let mut save = sample();
             save.patch_section(
@@ -998,17 +1142,34 @@ mod tests {
                 )],
             )
             .unwrap();
-            let space = choices(&save, &Inventory::parse(&save).unwrap())
-                .unwrap()
-                .spaces[0];
+            let (before, baseline) = garage(&save).unwrap();
+            let space = choices(&save, &before).unwrap().spaces[0];
             let guid = create(&mut save, space, model, "VC1 001").unwrap();
-            let legacy = restore_plate_words_for_legacy_reference(&save, guid, rec);
+            expected[&model].assert_save(&save, &rec.name);
+            let (after, cars) = garage(&Save::load(&save.bytes()).unwrap()).unwrap();
+            let new = cars.iter().find(|car| car.guid == guid).unwrap();
+            assert_eq!(new.model, model);
+            assert_eq!(new.record.plate(), "VC1  001");
             assert_eq!(
-                format!("{:x}", Sha256::digest(legacy.bytes())),
-                golden[&model],
-                "{}",
-                rec.name
+                (after.rows[&guid].parent, new.spot),
+                (space.bay, space.index)
             );
+            assert!(
+                rec.parts
+                    .iter()
+                    .copied()
+                    .filter(|&word| !is_fixed_plate_id(word))
+                    .eq(new.record.words())
+            );
+            assert_eq!(cars.len(), baseline.len() + 1);
+            assert!(baseline.iter().all(|old| {
+                cars.iter()
+                    .any(|car| car.guid == old.guid && car.record.raw == old.record.raw)
+            }));
+            assert!(rec.children.iter().enumerate().all(|(i, &(item, slot))| {
+                let child = &after.rows[&(guid + rec.child_offset(i))];
+                (child.parent, child.item, child.slot) == (guid, item, slot)
+            }));
         }
     }
 
@@ -1059,7 +1220,7 @@ mod tests {
         );
     }
     #[test]
-    fn discovered_baller_in_free_space_matches_reference_byte_for_byte() {
+    fn discovered_baller_fills_the_only_open_space() {
         let mut save = sample();
         let inv = Inventory::parse(&save).unwrap();
         let opts = choices(&save, &inv).unwrap();
@@ -1067,17 +1228,84 @@ mod tests {
         assert_eq!(opts.spaces.len(), 1);
         let space = opts.spaces[0];
         assert_eq!(space.property, 0x3ce76600);
+        let original = save.clone();
         let guid = create(&mut save, space, 0x08852855, "VC1 001").unwrap();
-        let legacy =
-            restore_plate_words_for_legacy_reference(&save, guid, &shop().models[&0x08852855]);
+        build_digests().stock[&0x08852855].assert_save(&save, "Baller");
+        let (after, cars) = garage(&save).unwrap();
+        assert!(choices(&save, &after).unwrap().spaces.is_empty());
+        let added = cars.iter().find(|car| car.guid == guid).unwrap();
+        assert_eq!(added.record.plate(), "VC1  001");
+        let stats = save.section_json(0x0635cbd9).unwrap();
         assert_eq!(
-            format!("{:x}", Sha256::digest(legacy.bytes())),
-            "0104243a4b1473ffeb6551dd5629cdadece3034f843f40adbc169dcde1617b13"
+            stats["$0x7a47cb05"]["$0x0635cbd9"]["$0x77096582"]["$0x450ce2f0"][0],
+            true
         );
+        assert!(original.section_bodies().all(|(id, content)| matches!(
+            id,
+            INV | VEH | 0x0635cbd9
+        ) || save.section_bytes(id)
+            == Some(content)));
         let same = save.bytes();
         assert!(create(&mut save, space, 0x08852855, "VC1 002").is_err());
         assert_eq!(same, save.bytes());
     }
+    #[test]
+    fn stock_child_policy_keeps_condition_rows_and_the_model_specific_trunk() {
+        for (name, trunk_size) in [("impaler6", 4), ("vivanite", 6)] {
+            let model = game_hash(name);
+            let recipe = &shop().models[&model];
+            let mut save = sample();
+            save.patch_section(
+                DISCOVERY,
+                &[(
+                    "/$0x7a47cb05/$0xdbf71c51/$0x1b02caf4/0/$0x872289a1/$data/0",
+                    json!(recipe.listed),
+                )],
+            )
+            .unwrap();
+            let before = Inventory::parse(&save).unwrap();
+            let space = choices(&save, &before).unwrap().spaces[0];
+            let guid = create(&mut save, space, model, "VC1 001").unwrap();
+            let restored = Save::load(&save.bytes()).unwrap();
+            let (after, cars) = garage(&restored).unwrap();
+            assert!(
+                cars.iter()
+                    .any(|car| car.guid == guid && car.model == model)
+            );
+            let linked: HashSet<_> = after
+                .rows
+                .values()
+                .filter(|row| row.parent == guid)
+                .map(|row| (row.item, row.slot))
+                .collect();
+            for area in ["bodywork", "engine", "interior", "wheels", "tires"] {
+                let item = game_hash(&format!("vehiclemod_cmn_wearstate_{area}_clean"));
+                let slot = game_hash(&format!("slotid_vmod_{name}_base_wear_{area}"));
+                assert!(linked.contains(&(item, slot)), "{name} {area}");
+            }
+            let trunk_item = game_hash(&format!("vehicle_trunk_storage_{trunk_size}"));
+            assert!(linked.contains(&(trunk_item, game_hash("slotid_trunk"))));
+            assert_eq!(linked.len(), 6);
+        }
+    }
+
+    #[test]
+    fn serial_selection_skips_occupied_and_reserved_candidates() {
+        let model = game_hash("baller2");
+        let guid = 0x41230000_00004321u64;
+        let mut unavailable = HashSet::new();
+        let first = fresh_id("serial", model, guid, &unavailable).unwrap();
+        unavailable.insert(first);
+        let second = fresh_id("serial", model, guid, &unavailable).unwrap();
+        unavailable.insert(second);
+        let third = fresh_id("serial", model, guid, &unavailable).unwrap();
+        assert!(!unavailable.contains(&third));
+        assert_eq!(
+            fresh_id("serial", model, guid, &unavailable).unwrap(),
+            third
+        );
+    }
+
     #[test]
     fn unlisted_model_occupied_spot_and_bad_plate_leave_slot_intact() {
         let mut save = sample();

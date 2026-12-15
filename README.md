@@ -1,33 +1,81 @@
-<img width="1600" height="320" alt="Logo1" src="https://github.com/user-attachments/assets/04d951cc-35fe-4d5f-9bf5-831b9aa06610" />
+<p align="center">
+  <img src="assets/art/motel-neon.png" width="580" alt="VIce Studio">
+</p>
 
-[Download for Windows](https://github.com/Loomirr/VIceStudio/releases/latest) · [GarlicTransfer](https://github.com/earthonion/GarlicTransfer/releases) · [Report a bug](https://github.com/Loomirr/VIceStudio/issues)
+<h1 align="center">A GTA 6 Story Save Editor for Xbox, PlayStation 5, and PC</h1>
 
-I made VIce Studio so I could mess around with my GTA VI story saves without starting over. Pick one save, make your edits and export a copy. You can work on your garage, put together outfits, try NPC looks, change money and stats, and more.
+<p align="center">
+  <a href="https://github.com/Loomirr/VIceStudio/releases/latest">Windows download</a> ·
+  <a href="#getting-started">Setup</a> ·
+  <a href="https://github.com/Loomirr/VIceStudio/issues">Report a bug</a>
+</p>
 
-**GarlicTransfer is required for PS5.** It handles downloads, decryption, encryption and sending your save back. VIce handles the edits on your PC. If you use remote workers, they receive the save you send.
+I made VIce Studio so I could mess around with my story saves without starting over. Pick a slot, make your changes and export a copy. The editor runs locally on Windows.
 
-## Quick setup
+My favorite thing so far is getting Dook’s cross-patch jeans and Kodak’s 1800 chain working together on a saved outfit for regular Jason. I tested that combo on PS5. You can keep the fit without swapping characters.
 
-1. Download the Windows ZIP from **Releases**, extract it and open **VIce Studio.exe**. If you just wanna look around, try a sample first.
-2. In **Settings**, choose a saves folder separate from your GarlicTransfer library. In **PS5 transfer**, use **Locate client** to pick GarlicTransfer if needed. VIce recognizes the Windows builds of 0.4.26 and 0.4.23 it was tested against. You can also open GarlicTransfer yourself.
-3. Download your GTA VI saves in GarlicTransfer. **Back up the full download before editing.** In GarlicTransfer, go to **Library → Browse Saves → GTA VI → More → Decrypt and export**.
-4. Drop the decrypted ZIP into VIce and pick your slot by mission and time. Make your changes, then hit **Export slot for PS5**.
-5. Follow **PS5 transfer** to encrypt that slot in GarlicTransfer and prepare the upload. Check the slot and the rest of the set before confirming on your console. A PS5 transfer can replace the whole GTA VI save set.
+**This page covers the 0.16.119 source build.** The Windows download is the last published release. Some of the features below are only on `main` for now.
 
-This is the first public build. Try a spare manual save first, especially for NPC swaps. If a look only half loads, try loading the same slot again. That worked for me with Mandy and Kodak.
+## What you can edit
 
-**Privacy mode** starts on every time. It hides paths and filenames in VIce. Windows file pickers, your clipboard and GarlicTransfer can still show them. Please keep personal info and save files out of bug reports.
+- **Garage** — Replace a parked car, change its plate, browse model-specific parts and wheels, and customize paint, finishes, liveries and tint. Copy a fitted look between cars or share a look code.
+- **Wardrobe** — Build outfits, mix NPC pieces with player clothes, and add jewelry to a specific saved outfit. NPC pieces can clip through the clothes underneath. Saving a piece on an outfit doesn't unlock it in shops.
+- **Characters** — Try NPC looks, hairstyles, tattoos and cosmetics. If a swap only partly loads, load the same slot again. That worked for me with Mandy and Kodak.
+- **Inventory and stats** — Edit loadouts, finishes, cash, savings, fitness, relationship and criminal profile.
+- **Progress** — Browse story flags and collectibles, then export a checklist of what you still need.
+- **Save tools** — Choose a slot by mission and time, undo edits, back up a set and export a separate copy.
 
-The VIce branding is placeholder art from **VIce Capture** for now. [Image credits](assets/IMAGE-CREDITS.md) · [Project credits](CREDITS.md)
+Some options are experimental. Hover over a platform checkmark for the exact in-game result. Reference photos don't update to show every edit.
 
-### Building from source
+## Getting started
 
-On Windows x64 with Rust stable, Visual Studio C++ Build Tools and the Windows SDK, run `cargo test --locked --release` and `cargo build --locked --release`. The app is in `target/release/vice-studio.exe`. The included samples are synthetic.
+Download the Windows ZIP, extract it and open **VIce Studio.exe**. Try a practice save if you just want to look around. Already have a readable story save? Drag the file or ZIP into VIce and pick a slot.
 
-### Credits
+**Make a spare manual save first.** Loading a test save can change what the game writes to your autosave. Keep a fresh backup of the entire set, especially if you’re sending it back to a console.
+
+### PlayStation 5
+
+**[GarlicTransfer](https://github.com/earthonion/GarlicTransfer/releases) is required for PS5 transfers.**
+
+1. In VIce, choose a saves folder in **Settings**. Keep it separate from the GarlicTransfer library.
+2. Download your GTA VI saves in GarlicTransfer and back up the complete download. Go to **Library → Browse Saves → GTA VI → More → Decrypt and export**.
+3. Drop the decrypted ZIP into VIce. Check the mission, date and time before choosing your slot.
+4. Make your changes and choose **Export for PS5**. This saves a ZIP containing the selected slot. Nothing uploads when you click it.
+5. Open **PS5 transfer** to encrypt the edit and prepare a return ZIP. Review the full set in GarlicTransfer before confirming on your PS5. A transfer can replace the whole GTA VI set. If you’ve played since downloading it, start from a fresh download.
+
+You can encrypt in GarlicTransfer or use **Connect GarlicSaves** in VIce on Windows. The optional beta requires [save job access](https://garlicsaves.com/api/docs). Approving a remote job shares the selected save and its PS5 metadata, including your account ID, with the service and a worker. Remembered approval uses Windows Credential Manager. Use **Forget approval** and revoke the installation on GarlicSaves to disconnect.
+
+For a lost autosave, open **PS5 transfer → Downloads & manual tools → Autosave recovery**. Choose an earlier VIce restore point for the same account and a fresh download. Review the new ZIP before transferring it. Recovery keeps the current manual slots and can only recover progress you backed up.
+
+### Xbox Series X|S · Experimental
+
+VIce edits downloaded files and prepares local backups. [Save Garage](https://savegarage.dev/guide#xbox-series-x-and-s) handles Xbox sign-in, cloud downloads and uploads.
+
+Fully quit GTA VI and let it sync. Download a fresh set, then use **PC & Xbox saves → Open Xbox download** in VIce. Pick the dated folder, choose **Edit in VIce** and follow the prompt for the [ASAV reference](https://github.com/alfizari/GTA-6-Save-decrypt/blob/ea3b8f4b83cd50c49c253016258994c5e912d7a9/gta6_save_tool.py). VIce reads the reference as text.
+
+Choose **Prepare for Xbox** to keep original and edited copies outside your download. Review the selected slots before staging them. Confirm the account and pending changes in the cloud tool before sending. If the cloud changed or verification fails, keep your backups and download again before retrying.
+
+### PC ports
+
+For a compatible VIctory-style ZIP, open **PC & Xbox saves → Local story conversion**. Select the slot and supply the [ASAV parameters](https://github.com/Noamb15/gta6-ps5-to-victory/blob/main/src/params.rs) when prompted. Export a JSAV, edit a copy, then rebuild the ZIP using the same slot. Back up the original profile before importing.
+
+## Building from source
+
+Use Windows x64, stable Rust, Visual Studio C++ Build Tools and the Windows SDK. No game installation is needed to build the editor.
+
+```powershell
+cargo test --locked --release
+cargo build --locked --release
+```
+
+Open `target/release/vice-studio.exe`. The [practice files](fixtures/README.md) are synthetic. Keep real saves, account details, logs and private paths out of bug reports. Privacy mode hides paths in VIce, but file pickers and other apps can still show them.
+
+## Credits and license
 
 Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
 
-VIce Studio is an unofficial modified version by Loomirr with a Rust editor and its own UI. NotHGM doesn't maintain or support this version. [Support the original project](https://savegarage.dev/support).
+VIce Studio is an unofficial modified version of Save Garage by Loomirr. The editor and interface are written in Rust. Some data and editing rules still come from the original project. NotHGM does not maintain, review or support VIce Studio.
 
-[GPL v3](LICENSE) · [Additional terms](NOTICE) · [Dependency licenses](THIRD-PARTY.txt). GTA VI belongs to Rockstar Games and Take-Two Interactive. This is an independent fan project.
+The neon logo and intro capture are by Loomirr. Some artwork is temporary and comes from VIce Capture. GTA VI belongs to Rockstar Games and Take-Two Interactive.
+
+[Credits](CREDITS.md) · [Image credits](assets/IMAGE-CREDITS.md) · [GPL v3](LICENSE) · [Notice](NOTICE) · [Additional terms](notices/Save-Garage/NOTICE) · [Third-party licenses](THIRD-PARTY.txt)

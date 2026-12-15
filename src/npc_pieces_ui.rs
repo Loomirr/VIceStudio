@@ -19,6 +19,8 @@ struct Row {
     category: &'static str,
     terms: String,
     sources: Vec<usize>,
+    ready: bool,
+    printed: bool,
 }
 struct Index {
     by_owner: BTreeMap<Owner, Vec<Row>>,
@@ -59,8 +61,12 @@ fn index() -> &'static Index {
             } else {
                 ""
             };
+            let archive = npc_clothing::archived(piece);
+            let printed = archive.is_some_and(|a| !a.prints.is_empty());
+            let ready = super::super::npc_wear::named_visual(owner,piece);
+            let extra = archive.map(|a| format!("{} {}",a.model,a.prints)).unwrap_or_default();
             let terms = format!(
-                "{name} {category} {alias} {:08X} {:08X} {}",
+                "{name} {category} {alias} {extra} {:08X} {:08X} {}",
                 piece.garment,
                 piece.state,
                 state_name(piece.state)
@@ -70,6 +76,8 @@ fn index() -> &'static Index {
                 piece,
                 category,
                 terms,
+                ready,
+                printed,
                 sources,
             });
         }
@@ -143,9 +151,12 @@ impl NpcBrowser {
                         ui.selectable_value(&mut self.piece_category, Some(category), category);
                     }
                 });
-            ui.weak("Each wearing style appears once. Hover over a source to see other looks.");
+            ui.toggle_value(&mut self.ready_only, "Matched visuals");
+            ui.toggle_value(&mut self.printed_only, "Prints & patches")
+                .on_hover_text("Items with a decoration tag. Some decorations may be hidden in-game.");
         });
-        let rows = index.search(view.owner, self.kind, self.piece_category, query, self.cast_id);
+        let mut rows = index.search(view.owner, self.kind, self.piece_category, query, self.cast_id);
+        rows.retain(|(row,_)| (!self.ready_only || row.ready) && (!self.printed_only || row.printed));
         if rows.is_empty() {
             ui.weak("No matching pieces. Try a different category or remove a search term.");
             return;
@@ -160,6 +171,7 @@ impl NpcBrowser {
                 view.owner.name(),
                 self.kind.map(|k| k as u8),
                 self.piece_category,
+                self.ready_only, self.printed_only,
                 query,
             ),
         );

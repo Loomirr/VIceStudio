@@ -1,15 +1,20 @@
-# Local synthetic story-slot fixtures
+# VIce Studio practice saves
 
-The world example combines the synthetic clocks, active health, armour and spawn fields from the local world tests with the wallet example’s synthetic inventory. None of the examples use private save data.
+These files contain synthetic records. Never use them for a console transfer. VIce recognizes earlier practice saves by their preserved fingerprints, even after a cash edit or filename change.
 
-The statistics fixture uses the wallet example's container with artificial values in all nine statistics groups. It includes matched story and character totals, linked earnings, two protected mirrors and a 64-bit integer above the exact range of a floating-point number. The Rust tests compare an edited earnings example and a decimal example against full-file SHA-256 hashes produced by the Save Garage 1.52.0 reference.
+Run `python -B tools/check_examples.py` from the project root. It builds the examples in a temporary folder and checks the bytes against this directory. No game installation, personal saves, account, or network connection is needed.
 
-These files were built from test data and contain no console, account, or player data. The garage fixture combines the synthetic garage builder from the upstream plate and upgrade tests with a Jason wallet, a carried pistol-ammo row and an already-discovered Baller. The wardrobe fixture uses the upstream outfits test builder with Lucia's two-piece test outfit. Both use the JSAV story container and a synthetic ledger.
+| Example | Generator in tools | Checks |
+| --- | --- | --- |
+| Wallet | fixtures_native | Both characters and linked totals |
+| Wardrobe | wardrobe_examples | Equipped and spare clothes, named outfits, tattoos and a two-slot ZIP |
+| Garage | garage_examples | Parked vehicles, a full garage, component edits and seven edit digests |
+| Character | character_examples | Capacity, skills, relationship and physique |
+| Inventory | armory_examples | Game inventory, discovery and an expected inventory document |
+| Appearance, statistics, world and completion | more_examples | Synthetic slot state, linked counters, timers, contacts and progress |
 
-Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
+The ZIP contains two distinct Caught Slipping slots with separate metadata, stamped 21:06 and 21:07 Eastern on December 6, 2026. Export tests compare the untouched sibling.
 
-The armory fixture uses the synthetic inventories and weapon compendium from the same pinned upstream revision's tests/test_guns_copy_recipes.py and a synthetic ledger. The character fixture combines this synthetic inventory with progress and capacity records for both characters. Neither contains player data.
+[Garage fixture details](../tools/garage_examples/README.md) explain the independent edit digests. The separate `garage-build-digests.json` freezes three VIce output hashes for each of 75 stock builds and seven replacements. These snapshots catch changes to VIce’s own output.
 
-The two-slot ZIP uses synthetic copies of the wardrobe fixture with separate metadata and companion files. Both slots display Caught Slipping (57%). Their test save times in US Eastern are 21:06 and 21:07 on December 6, 2026.
-
-The fixture builders came from revision 4277df7f25944b2b17ee228bdadd9c92bbcce275. See [Licence](../LICENSE) and [Notice](../NOTICE).
+Earlier releases used test material from [Save Garage by NotHGM](https://github.com/NotHGM/save-garage). See [Credits](../CREDITS.md) and [Notice](../NOTICE) for the project’s remaining sources.

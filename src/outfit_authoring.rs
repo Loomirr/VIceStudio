@@ -6,8 +6,10 @@ impl Wardrobe {
         self.owned
             .get(&garment)
             .copied()
+            .or_else(|| self.recovered.get(&garment).map(|e|e.slot))
             .or_else(|| clothing::catalogue().get(&garment).map(|entry| entry.slot))
             .or_else(|| npc_clothing::details(self.owner, garment).and_then(|entry| entry.slot))
+            .or_else(|| npc_clothing::inventory_slot(self.owner, garment))
     }
 
     pub(super) fn current_template(&self, label: u32) -> Result<Outfit, String> {
@@ -35,6 +37,7 @@ impl Wardrobe {
         let entry = clothing::catalogue().get(&id);
         let owned = self.owned.get(&id).copied();
         let slot = owned
+            .or_else(|| self.recovered.get(&id).map(|e|e.slot))
             .or_else(|| {
                 entry
                     .filter(|e| e.ordinary && e.fits(self.owner))
@@ -64,7 +67,7 @@ impl Wardrobe {
             let prior = piece.garment;
             let state = states
                 .get(&piece.state)
-                .or_else(|| states.first())
+                .or_else(|| super::preferred_style(states))
                 .ok_or("No known wearing state.")?;
             outfit.pieces[index] = Piece {
                 garment: id,
@@ -77,7 +80,7 @@ impl Wardrobe {
             }
             outfit.pieces.push(Piece {
                 garment: id,
-                state: *states.first().ok_or("No known wearing state.")?,
+                state: *super::preferred_style(states).ok_or("No known wearing state.")?,
             });
             Ok(None)
         }
@@ -201,6 +204,7 @@ mod tests {
     fn npc_jeans_replace_bottoms_without_reordering_other_layers() {
         let existing_pants = 0x01234567;
         let mut view = Wardrobe {
+            recovered: BTreeMap::new(),
             owner: Owner::Jason,
             player_index: 0,
             active: 0,
@@ -244,10 +248,20 @@ mod tests {
             garment: 0x2413b688,
             state: 0x1e2f0834,
         };
-        assert_eq!(view.stage_npc_piece(&mut edit, sneakers, None), Ok(Some(shoes.garment)));
+        assert_eq!(
+            view.stage_npc_piece(&mut edit, sneakers, None),
+            Ok(Some(shoes.garment))
+        );
         assert_eq!(edit.pieces, [shirt, jeans, sneakers]);
-        let experimental = Piece { garment: 0x58d1428e, state: 0x6fa34840 };
-        assert_eq!(view.garment_slot(experimental.garment), None);
+        let experimental = Piece {
+            garment: 0x58d1428e,
+            state: 0x6fa34840,
+        };
+        // The bundled piercing category resolves the slot even without private render rows.
+        assert_eq!(view.garment_slot(experimental.garment), Some(0x5f8d7725));
+        if npc_clothing::archive().is_empty() {
+            assert!(npc_clothing::archived(experimental).is_none());
+        }
         assert_eq!(
             view.stage_npc_piece(&mut edit, experimental, Some(sneakers.garment)),
             Ok(Some(sneakers.garment))
@@ -265,27 +279,110 @@ mod tests {
     const NEW: u32 = 0x03ca8ee1;
 
     #[test]
+    fn jewelry_persists_in_one_named_outfit_only() {
+        let save = Save::load(STORY).unwrap();
+        let jewels = npc_clothing::jewelry();
+        assert_eq!(
+            jewels
+                .iter()
+                .map(|r| r.piece.garment)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            1906
+        );
+        for owner in [Owner::Lucia, Owner::Jason] {
+            let view = Wardrobe::read(&save, owner).unwrap();
+            let target = view
+                .slots
+                .iter()
+                .find(|s| s.key != view.active && s.record.empty())
+                .unwrap();
+            for row in jewels {
+                let mut edit = Outfit::blank();
+                view.stage_npc_piece(&mut edit, row.piece, None).unwrap();
+                let mut copy = save.clone();
+                Wardrobe::apply_composition(
+                    &mut copy,
+                    owner,
+                    target.key,
+                    &target.record,
+                    &edit,
+                    &BTreeSet::new(),
+                )
+                .unwrap();
+                let reopened = Wardrobe::read(&Save::load(&copy.bytes()).unwrap(), owner).unwrap();
+                assert_eq!(view.owned, reopened.owned);
+                assert_eq!(view.active_record, reopened.active_record);
+                for (a, b) in view.slots.iter().zip(&reopened.slots) {
+                    assert_eq!(a.key, b.key);
+                    assert_eq!(
+                        &b.record,
+                        if a.key == target.key {
+                            &edit
+                        } else {
+                            &a.record
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn streetwear_individual_layers_round_trip() {
         let save = Save::load(STORY).unwrap();
         let view = Wardrobe::read(&save, Owner::Jason).unwrap();
-        let target = view.slots.iter().find(|s| s.key != view.active && s.record.empty()).unwrap();
+        let target = view
+            .slots
+            .iter()
+            .find(|s| s.key != view.active && s.record.empty())
+            .unwrap();
         let mut checked = BTreeSet::new();
-        for o in npc_clothing::outfits().iter().filter(|o| o.id == "dook" || o.id == "boobie_ike") {
+        for o in npc_clothing::outfits()
+            .iter()
+            .filter(|o| o.id == "dook" || o.id == "boobie_ike")
+        {
             for piece in o.pieces() {
                 if npc_clothing::details(Owner::Jason, piece.garment).is_none()
-                    || !checked.insert(piece) { continue; }
+                    || !checked.insert(piece)
+                {
+                    continue;
+                }
                 let mut copy = save.clone();
                 let mut edit = Outfit::blank();
                 assert_eq!(view.stage_npc_piece(&mut edit, piece, None), Ok(None));
-                Wardrobe::apply_composition(&mut copy, Owner::Jason, target.key, &target.record,
-                    &edit, &BTreeSet::new()).unwrap();
-                let reopened = Wardrobe::read(&Save::load(&copy.bytes()).unwrap(), Owner::Jason).unwrap();
-                assert_eq!(reopened.slots.iter().find(|s| s.key == target.key).unwrap().record, edit);
+                Wardrobe::apply_composition(
+                    &mut copy,
+                    Owner::Jason,
+                    target.key,
+                    &target.record,
+                    &edit,
+                    &BTreeSet::new(),
+                )
+                .unwrap();
+                let reopened =
+                    Wardrobe::read(&Save::load(&copy.bytes()).unwrap(), Owner::Jason).unwrap();
+                assert_eq!(
+                    reopened
+                        .slots
+                        .iter()
+                        .find(|s| s.key == target.key)
+                        .unwrap()
+                        .record,
+                    edit
+                );
                 assert_eq!(reopened.owned, view.owned);
                 assert_eq!(reopened.active_record, view.active_record);
             }
         }
-        assert_eq!(checked.iter().map(|p| p.garment).collect::<BTreeSet<_>>().len(), 60);
+        assert_eq!(
+            checked
+                .iter()
+                .map(|p| p.garment)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            60 // The remaining archive ID is body hair, not clothing.
+        );
         eprintln!("Streetwear individual states {}", checked.len());
     }
 
@@ -294,20 +391,41 @@ mod tests {
         let save = Save::load(STORY).unwrap();
         for owner in [Owner::Lucia, Owner::Jason] {
             let view = Wardrobe::read(&save, owner).unwrap();
-            let target = view.slots.iter().filter(|s| s.key != view.active)
-                .min_by_key(|s| !s.record.empty()).unwrap();
-            let pieces: BTreeSet<_> = npc_clothing::outfits().iter()
+            let target = view
+                .slots
+                .iter()
+                .filter(|s| s.key != view.active)
+                .min_by_key(|s| !s.record.empty())
+                .unwrap();
+            let pieces: BTreeSet<_> = npc_clothing::outfits()
+                .iter()
                 .filter(|o| o.body == owner && o.outfit >= 1000)
-                .flat_map(|o| o.pieces()).collect();
+                .flat_map(|o| o.pieces())
+                .collect();
             assert!(!pieces.is_empty());
             for &piece in &pieces {
                 let mut edit = Outfit::blank();
                 assert_eq!(view.stage_npc_piece(&mut edit, piece, None), Ok(None));
                 let mut copy = save.clone();
-                Wardrobe::apply_composition(&mut copy, owner, target.key, &target.record,
-                    &edit, &BTreeSet::new()).unwrap();
+                Wardrobe::apply_composition(
+                    &mut copy,
+                    owner,
+                    target.key,
+                    &target.record,
+                    &edit,
+                    &BTreeSet::new(),
+                )
+                .unwrap();
                 let reopened = Wardrobe::read(&Save::load(&copy.bytes()).unwrap(), owner).unwrap();
-                assert_eq!(reopened.slots.iter().find(|s| s.key == target.key).unwrap().record, edit);
+                assert_eq!(
+                    reopened
+                        .slots
+                        .iter()
+                        .find(|s| s.key == target.key)
+                        .unwrap()
+                        .record,
+                    edit
+                );
                 assert_eq!(reopened.owned, view.owned);
                 assert_eq!(reopened.active_record, view.active_record);
             }
@@ -316,16 +434,16 @@ mod tests {
     }
 
     #[test]
-    fn compose_named_outfit_in_empty_and_occupied_slots_matches_reference() {
-        // Independent Save Garage 1.52.0 outfiteditor.apply + money.repad on the same fixture.
+    fn compose_named_outfit_in_empty_and_occupied_slots_matches_expected_bytes() {
+        // Expected byte sequences are serialized by the Python fixture oracle.
         for (key, digest) in [
             (
                 EMPTY,
-                "8693a083c793330ef83659f8ef1f3bdbbba8cbcdd1009e68c6790e634b6b4e02",
+                "1c2f9fed19eb3832c173565f89ce0ca48bcb1e4f173a7f37cfcd23a5c103baf6",
             ),
             (
                 ORIGINAL,
-                "04211d28debbc5bfe17669990b6d6d0b418f7bb98634d5d5b9310821091b8a61",
+                "16879ecd295a8878f406f5057537f19ab3a915207cce7d947a8123e43a79f6c6",
             ),
         ] {
             let mut save = Save::load(STORY).unwrap();
@@ -422,6 +540,4 @@ mod tests {
         );
         assert_eq!(save.bytes(), prior);
     }
-
-
 }

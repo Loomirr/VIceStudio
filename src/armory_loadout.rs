@@ -289,6 +289,8 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    #[cfg(feature = "ui-capture")]
+    pub(super) fn preview_finishes(&mut self) { self.filter = Filter::Appearance; }
     pub(super) fn has_pending(&self) -> bool {
         self.staged_switch.is_some()
     }
@@ -343,7 +345,7 @@ pub(super) fn show(
         );
         ui.selectable_value(filter, Filter::All, "All components");
         ui.selectable_value(filter, Filter::Customize, "Attachments");
-        ui.selectable_value(filter, Filter::Appearance, "Metal & camo");
+        ui.selectable_value(filter, Filter::Appearance, "Finishes");
     });
     if *filter == Filter::Appearance {
         return appearance.show(ui, weapon, view, pending);

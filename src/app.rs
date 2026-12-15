@@ -31,6 +31,8 @@ const JASON: &[u8] = include_bytes!("../assets/art/jason-screenshot.jpg");
 const BUILD_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 #[path = "studio_home.rs"]
 mod home;
+#[path = "motel_intro.rs"]
+mod intro;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -69,7 +71,7 @@ impl Page {
         Self::Settings,
     ];
     const PINNED: [Self; 5] = [
-        Self::Overview, Self::Garage, Self::Wardrobe, Self::Appearance, Self::Armory,
+        Self::Overview, Self::Garage, Self::Appearance, Self::Wardrobe, Self::Armory,
     ];
     const GROUPS: [(&'static str, Icon, &'static [Self]); 2] = [
         ("More editors", Icon::Grid, &[
@@ -109,16 +111,16 @@ impl Page {
             Self::Overview => ("Choose a portrait to edit cash. Shared funds cover the bank and family savings.", "money wallet buckme stash deposit"),
             Self::Appearance => ("For a face swap, open Character looks and choose Lucia or Jason. Use Presets for Mandy or Kodak. Test on a spare manual slot.", "npc swap looks hairstyle hair color beard barber makeup grooming mandy kodak salon"),
             Self::Wardrobe => ("Pick a character and an outfit slot. Replace a piece or start from a preset, then apply the outfit to your draft.", "npc garments pants jacket shoes costumes clothes armor vest armour duke dook boobie mascot"),
-            Self::Garage => ("Pick a car. Customize handles paint and tint. Parts covers wheels and bodywork. Open Plate & upgrades for performance.", "respray color colour finish paint tint windows wheels rims livery engine transmission upgrades replace tracker glass"),
+            Self::Garage => ("Choose your car, then Paint & tint, Parts & wheels or Plate & upgrades.", "respray color colour finish paint tint windows wheels rims livery engine transmission upgrades replace tracker glass"),
             Self::Character => ("Choose a character. Training changes ability limits. Profile & relationship controls their relationship and criminal profile.", "honor strength stamina focus cardio skills"),
             Self::Pockets => ("Select Lucia or Jason, adjust the quantities of their supplies, then apply the changes.", "snacks consumables inventory"),
-            Self::Armory => ("Choose a character, then a category. Select an owned item to see its saved options.", "loadout ammo materials colors attachments"),
+            Self::Armory => ("Pick an owned item. Open Finishes to change one material or color at a time.", "armory loadout ammo materials colors attachments coating metal finish camo"),
             Self::Stats => ("Search by name, filter by owner and select a result. Check its limit before applying a new value.", "search statistics counters totals"),
             Self::World => ("Change the time or health here. Open the map controls to reveal explored regions.", "time clock fog health map armor"),
             Self::Completion => ("Choose a category to see related goals. For the 1010 car post, open Activities and then Missed events.", "stunts 1010 grotti cheats radio phone contacts cards bank robbery robberies hoops gym meditation kenton treasures compendium collectibles fencing collab"),
             Self::Catalogue => ("Browse reference items here. Open the matching editor to make changes to a save.", "photos images hair clothes cars items"),
             Self::Transfer => ("Export the edited ZIP first. The return guide walks you through GarlicTransfer and checks the other slots before upload.", "garlictransfer garlic saves encrypt decrypt upload download ps5 console return"),
-            Self::XboxBackups => ("Use a local Xbox download to create a backup. Verify or restore into a separate folder before converting a slot.", "convert conversion asav series restore backup"),
+            Self::XboxBackups => ("Open Local story conversion to choose a PC port ZIP. Export one slot, edit it and rebuild a separate copy.", "convert conversion asav series restore backup PC port VIctory zip manual recovery"),
             Self::SaveData => ("Pick a section, then expand a field to inspect the original and current values. Only edit values you understand.", "inspector raw advanced fields"),
             Self::Settings => ("Choose a private saves folder. Originals, backups and edited copies stay separate.", "paths folders library directory"),
         }
@@ -146,7 +148,7 @@ impl Page {
             Self::Catalogue => "Browse vehicles, outfits, weapons and other items",
             Self::Transfer => "Prepare an edited slot for your console",
             Self::Settings => "Manage saves, originals, backups and console returns",
-            Self::XboxBackups => "Back up, verify and restore local Xbox saves",
+            Self::XboxBackups => "Edit PC saves and prepare Xbox transfers",
         }
     }
     fn name(self) -> &'static str {
@@ -157,14 +159,14 @@ impl Page {
             Self::Appearance => "Appearance",
             Self::Pockets => "Pockets",
             Self::Garage => "Garage",
-            Self::Armory => "Armory",
+            Self::Armory => "Weaponsmith",
             Self::Stats => "Stats",
             Self::World => "World",
             Self::Completion => "Completion",
             Self::SaveData => "Save data",
             Self::Catalogue => "Item catalogue",
             Self::Transfer => "PS5 transfer",
-            Self::XboxBackups => "Xbox backups",
+            Self::XboxBackups => "PC & Xbox saves",
             Self::Settings => "Settings",
         }
     }
@@ -191,12 +193,16 @@ impl Example {
             return Source::sample("Firebug sample",&crate::garage::restore_sample());
         }
         #[cfg(feature = "ui-capture")]
-        if matches!(self, Self::Garage) && std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("Tuned film") {
+        if matches!(self, Self::Garage) && matches!(std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref(),Ok("Tuned film"|"Fitted look")) {
             return Source::sample("Tuned Dominator", &crate::garage::tuned_film_sample());
         }
         #[cfg(feature = "ui-capture")]
         if matches!(self, Self::Garage) && matches!(std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref(),Ok("Pane experiment"|"Compact trial"|"Compact look")) {
             return Source::sample("Dominator sample", &crate::garage::compact_trial_sample());
+        }
+        #[cfg(feature = "ui-capture")]
+        if matches!(self, Self::Garage) && std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("RSX shades") {
+            return Source::sample("RSX sample", &crate::garage::rsx_mix_sample());
         }
         #[cfg(feature = "ui-capture")]
         if matches!(self, Self::Garage) && std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("Profile setup") {
@@ -205,7 +211,7 @@ impl Example {
         let (name, bytes): (&str, &[u8]) = match self {
             Self::Wallet => (
                 "Wallet sample",
-                include_bytes!("../fixtures/wallet-story.jsav"),
+                include_bytes!("../fixtures/studio-wallet.jsav"),
             ),
             Self::Character => (
                 "Character sample",
@@ -305,10 +311,9 @@ pub struct Studio {
     command_query: String,
     command_index: usize,
     icons_only: bool,
-    rail_group: Option<usize>,
-    rail_last_page: Option<Page>,
     guide_open: bool,
     home: home::Home,
+    intro: intro::Intro,
 }
 impl Studio {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -358,11 +363,15 @@ impl Studio {
             command_query: String::new(),
             command_index: 0,
             icons_only: false,
-            rail_group: None,
-            rail_last_page: None,
             guide_open: false,
             home: home::Home::default(),
+            intro: intro::Intro::new(initial.is_none(), home::saved_steady()),
         };
+        #[cfg(feature = "ui-capture")]
+        if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() == Ok("Sample library") {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/smoke/048/decryptedPS5saves/two-slot-outfits.zip");
+            app.transfer.use_test_archive(&sample);
+        }
         if let Some(arg) = initial {
             match arg.to_str() {
                 Some("--catalogue") => app.page = Page::Catalogue,
@@ -385,7 +394,7 @@ impl Studio {
         if app.draft.is_some() {
             match std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() {
                 Ok("Wheel palette" | "Cabin preset" | "Cabin preview" | "Wheel finish" | "Rim studio" | "Rim preview") => app.page = Page::Garage,
-                Ok("Film shop" | "Film review" | "Film setup" | "Glass mix" | "Mix repair" | "Glass profile" | "Profile setup" | "Pane sources" | "Layer studio") => app.page = Page::Garage,
+                Ok("Film shop" | "Film review" | "Film setup" | "Glass mix" | "RSX shades" | "Mix repair" | "Glass profile" | "Profile setup" | "Pane sources" | "Layer studio") => app.page = Page::Garage,
                 Ok("Pane experiment"|"Compact trial"|"Compact look"|"Tuned film") => app.page = Page::Garage,
                 Ok("Save history") => {
                     app.page = Page::Garage;
@@ -401,14 +410,14 @@ impl Studio {
                     }
                 }
                 Ok("Body shop" | "Body review" | "Basic shop" | "Restore paint" | "Paint links" | "Restore layers" | "Replacement finish") => app.page = Page::Garage,
-                Ok("Paint studio" | "Studio finish" | "Studio glass" | "Studio review" | "Studio repair" | "Paint repair") => app.page = Page::Garage,
+                Ok("Fitted look" | "Paint studio" | "Studio finish" | "Studio glass" | "Studio review" | "Studio repair" | "Paint repair") => app.page = Page::Garage,
                 Ok("Factory sets") => app.page = Page::Garage,
                 Ok("Garage" | "Stored vehicles") => app.page = Page::Garage,
                 Ok(page @ ("Garage parts" | "Garage wheels" | "Garage brakes" | "Garage tires" | "Stitching" | "Caliper finishes" | "Spoiler finishes" | "Bumper finishes" | "Liveries" | "Emerus wraps" | "Headlights" | "Rear tint" | "Door finishes" | "Cabin finishes" | "Roof colors")) => {
                     app.page = Page::Garage;
                     app.garage.preview_parts(page != "Garage parts");
                 }
-                Ok("Armory") => {
+                Ok("Armory" | "Weaponsmith finishes") => {
                     app.page = Page::Armory;
                     if let Some(draft) = &mut app.draft
                         && app.source.as_ref().is_some_and(|source| source.sample)
@@ -428,10 +437,14 @@ impl Studio {
                 Ok("Save data") => app.page = Page::SaveData,
                 Ok("Stats") => app.page = Page::Stats,
                 Ok("Overview") => app.page = Page::Overview,
-                Ok("Wardrobe") => app.page = Page::Wardrobe,
-                Ok("Streetwear") => {
+                Ok("Wardrobe" | "Wardrobe catalogue") => app.page = Page::Wardrobe,
+                Ok("Wardrobe NPC") => {
                     app.page = Page::Wardrobe;
-                    app.wardrobe.preview_streetwear();
+                    app.wardrobe.preview_npc_closet();
+                }
+                Ok(name @ ("Streetwear" | "Mall Rats")) => {
+                    app.page = Page::Wardrobe;
+                    app.wardrobe.preview_streetwear(name == "Mall Rats");
                 }
                 Ok("PS5 transfer") => app.page = Page::Transfer,
                 Ok("Xbox backups") => app.page = Page::XboxBackups,
@@ -712,7 +725,7 @@ impl Studio {
             if selected || response.hovered() || response.has_focus() {
                 ui.painter().rect_filled(r, 9, C::from_rgb(50, 46, 73));
             }
-            studio_ui::icon(ui.painter(), r.center(), page.icon(), if selected { PINK } else { MUTED });
+            studio_ui::icon(ui.painter(), r.center(), page.icon(), if selected { studio_ui::SKY } else { MUTED });
             response.on_hover_text(title)
         } else {
             studio_ui::nav_row(ui, title, page.icon(), selected)
@@ -723,25 +736,19 @@ impl Studio {
     fn rail(&mut self, ctx: &egui::Context) {
         if ctx.screen_rect().width() < 790. { return; }
         let loaded = self.draft.is_some();
-        if self.rail_last_page != Some(self.page) {
-            self.rail_last_page = Some(self.page);
-            self.rail_group = Page::GROUPS.iter().position(|(_, _, pages)| pages.contains(&self.page));
-        }
         egui::SidePanel::left("studio-rail")
-            .exact_width(if self.icons_only { 84. } else { 179. })
+            .exact_width(if self.icons_only { 76. } else if ctx.screen_rect().width() < 985. { 171. } else { 194. })
             .resizable(false)
             .frame(Frame::NONE.fill(RAIL).inner_margin(Margin::symmetric(13, 15)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if self.icons_only { ui.add_space(10.); }
-                    if let Some(texture) = self.home.mark(ctx) {
-                        let size=texture.size_vec2();
-                        ui.add_sized([31.,31.],egui::Image::new((texture.id(),size*(31./size.max_elem()))));
+                if self.icons_only {
+                    if let Some(texture)=self.home.mark(ctx){
+                        ui.vertical_centered(|ui|{ui.image((texture.id(),vec2(36.,36.)));});
                     }
-                    if !self.icons_only {
-                        ui.label(RichText::new("VIce Studio").font(display(19.)).color(WHITE));
-                    }
-                });
+                }else{
+                    let (logo,_)=ui.allocate_exact_size(vec2(ui.available_width(),42.),Sense::hover());
+                    self.wordmark(ui,logo);
+                }
                 ui.add_space(14.);
                 let height = (ui.available_height() - if self.icons_only { 108. } else { 85. }).max(45.);
                 studio_ui::vice_scroll(ui, egui::ScrollArea::vertical()
@@ -751,31 +758,20 @@ impl Studio {
                     if !loaded {
                         for page in Page::HOME { self.rail_row(ui, page); }
                     } else {
+                        let compact = ctx.screen_rect().height() < 750.;
+                        ui.spacing_mut().item_spacing.y = if compact { 1. } else { 3. };
                         for page in Page::PINNED { self.rail_row(ui, page); }
-                        ui.add_space(8.);
-                        ui.separator();
-                        ui.add_space(8.);
-                        for (index, (title, icon, pages)) in Page::GROUPS.into_iter().enumerate() {
-                            if !self.icons_only {
-                                let expanded = self.rail_group == Some(index);
-                                let active = pages.contains(&self.page);
-                                let row = studio_ui::nav_row(ui, title, icon, active && !expanded);
-                                let center = row.rect.right_center() - vec2(12., 0.);
-                                let dy = if expanded { -2. } else { 2. };
-                                let pen = Stroke::new(1.5, if active { PINK } else { MUTED });
-                                for dx in [-4., 4.] {
-                                    ui.painter().line_segment([center + vec2(dx,-dy), center + vec2(0.,dy)], pen);
-                                }
-                                if row.on_hover_text(pages.iter().map(|p| p.name()).collect::<Vec<_>>().join("  ·  ")).clicked() {
-                                    self.rail_group = (!expanded).then_some(index);
-                                }
-                            }
-                            if self.icons_only || self.rail_group == Some(index) {
-                                ui.push_id(title, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.;
-                                    for &page in pages { self.rail_row(ui, page); }
+                        for (title, _, pages) in Page::GROUPS {
+                            ui.add_space(if compact { 4. } else { 9. });
+                            if self.icons_only {
+                                ui.separator();
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(5.);
+                                    ui.label(RichText::new(title.to_uppercase()).size(11.).color(ICE).strong());
                                 });
                             }
+                            for &page in pages { self.rail_row(ui, page); }
                         }
                     }
                 });
@@ -921,6 +917,175 @@ impl Studio {
         if open_file {
             self.open_dialog();
         }
+    }
+
+    fn ocean_header_available(&self, ctx: &egui::Context) -> bool {
+        self.draft.is_some()
+            && ctx.screen_rect().width() >= 900.
+            && ctx.screen_rect().height() >= 540.
+    }
+    fn ocean_page(&self, ctx: &egui::Context) -> bool {
+        self.ocean_header_available(ctx) && matches!(self.page, Page::Garage | Page::Wardrobe)
+    }
+
+    fn ocean_header(&mut self, ctx: &egui::Context) {
+        use crate::ocean::NIGHT;
+        let wide = ctx.screen_rect().width() >= 1160.;
+        let gap = (ctx.screen_rect().width() * 0.029).clamp(15., 48.) as i8;
+        egui::TopBottomPanel::top("ocean-brand")
+            .frame(
+                Frame::NONE
+                    .fill(NIGHT)
+                    .inner_margin(Margin::symmetric(gap, 6)),
+            )
+            .show(ctx, |ui| {
+                ui.set_height(46.);
+                ui.horizontal_centered(|ui| {
+                    let (logo, home) = ui.allocate_exact_size(
+                        vec2(if wide { 156. } else { 122. }, 44.),
+                        Sense::click(),
+                    );
+                    self.wordmark(ui, logo);
+                    if home.on_hover_text("Back to overview").clicked() {
+                        self.go_to(Page::Overview);
+                    }
+                    let pages: &[Page] = if wide {
+                        &Page::PINNED
+                    } else {
+                        &[Page::Overview, Page::Garage, Page::Wardrobe]
+                    };
+                    ui.add_space(
+                        (ui.available_width() * 0.5 - if wide { 323. } else { 230. }).max(0.),
+                    );
+                    ui.spacing_mut().item_spacing.x = if wide { 18. } else { 10. };
+                    for &page in pages {
+                        let active = self.page == page;
+                        let response = ui.add(
+                            egui::Button::new(
+                                RichText::new(page.name())
+                                    .font(display(15.))
+                                    .color(if active { studio_ui::SKY } else { MUTED }),
+                            )
+                            .frame(false),
+                        );
+                        if active || response.hovered() {
+                            ui.painter().add(studio_ui::gradient_box(
+                                Rect::from_center_size(
+                                    pos2(response.rect.center().x, logo.bottom() + 5.),
+                                    vec2(response.rect.width() - 15., if active { 3. } else { 1. }),
+                                ),
+                                0.,
+                            ));
+                        }
+                        if response.clicked() {
+                            self.go_to(page);
+                        }
+                    }
+                    ui.menu_button("More", |ui| {
+                        egui::ScrollArea::vertical()
+                            .max_height(ctx.screen_rect().height() - 100.)
+                            .show(ui, |ui| {
+                                for page in Page::ALL {
+                                    if !pages.contains(&page)
+                                        && ui
+                                            .selectable_label(self.page == page, page.name())
+                                            .clicked()
+                                    {
+                                        self.go_to(page);
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(icon) = self.home.mark(ctx) {
+                            let badge = ui.add(
+                                egui::Image::new((icon.id(), vec2(38., 38.))).sense(Sense::click()),
+                            );
+                            if badge
+                                .on_hover_text(format!("Credits · {BUILD_LABEL}"))
+                                .clicked()
+                            {
+                                self.credits = true;
+                            }
+                        }
+                        if ui
+                            .button("Search")
+                            .on_hover_text("Find tools   Ctrl K")
+                            .clicked()
+                        {
+                            self.open_commands();
+                        }
+                        ui.menu_button("View", |ui| {
+                            let mut focus = studio_ui::focus_mode(ctx);
+                            if ui.checkbox(&mut focus, "Focus mode").changed() {
+                                studio_ui::set_focus_mode(ctx, focus);
+                            }
+                            if ui.button("Quick guide").clicked() {
+                                self.guide_open = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Credits").clicked() {
+                                self.credits = true;
+                                ui.close_menu();
+                            }
+                            egui::gui_zoom::zoom_menu_buttons(ui);
+                            ui.weak(BUILD_LABEL);
+                        });
+                    });
+                });
+            });
+        egui::TopBottomPanel::top("ocean-save")
+            .frame(
+                Frame::NONE
+                    .fill(NIGHT)
+                    .inner_margin(Margin::symmetric(gap, 5)),
+            )
+            .show(ctx, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Open save…").clicked() {
+                        self.open_dialog();
+                    }
+                    if self
+                        .source
+                        .as_ref()
+                        .is_some_and(|s| s.package.slots.len() > 1)
+                        && ui.button("Choose slot…").clicked()
+                    {
+                        self.request(Action::SelectSlot);
+                    }
+                    self.export_buttons(ui);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if let Some((src, draft)) = self.source.as_ref().zip(self.draft.as_ref()) {
+                            let s = &src.package.slots[draft.slot];
+                            let text = s.mission.as_deref().unwrap_or(if src.sample {
+                                "Practice save"
+                            } else {
+                                "Story save"
+                            });
+                            let w = (ui.available_width() * 0.42).min(195.);
+                            let (folder, _) =
+                                ui.allocate_exact_size(vec2(21., 23.), Sense::hover());
+                            studio_ui::icon(
+                                ui.painter(),
+                                folder.center(),
+                                Icon::Folder,
+                                studio_ui::SKY,
+                            );
+                            ui.allocate_ui(vec2(w, 28.), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(text).font(display(15.)).color(WHITE),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(text);
+                            });
+                            self.status_label(ui);
+                        }
+                    });
+                });
+            });
     }
 
     fn header(&mut self, ctx: &egui::Context) {
@@ -1104,22 +1269,39 @@ impl Studio {
             .source
             .as_ref()
             .is_some_and(|s| s.package.slots.len() > 1);
+        let (label, hint) = if zipped && self.source.as_ref().is_some_and(|s| !s.sample) {
+            ("Export for PS5", "Save just this slot as a new ZIP for PS5 transfer. Nothing is uploaded.")
+        } else if zipped {
+            ("Export slot", "Save only the selected slot as a new ZIP.")
+        } else {
+            ("Export copy", "Save an edited copy in a new file.")
+        };
         if ui
-            .add_enabled(
-                self.draft.is_some(),
-                studio_ui::primary(
-                    if zipped && self.source.as_ref().is_some_and(|s| !s.sample) {
-                        "Export slot for PS5…"
-                    } else if zipped {
-                        "Export slot…"
-                    } else {
-                        "Export copy…"
-                    },
-                ),
-            )
+            .add_enabled(self.draft.is_some(), studio_ui::export_button(label))
+            .on_hover_text(hint)
             .clicked()
         {
             self.export(zipped);
+        }
+        #[cfg(windows)]
+        if self.source.as_ref().is_some_and(|s| s.xbox.is_some() && !s.sample)
+            && ui.button("Prepare for Xbox…").clicked()
+        {
+            if let Some(panel) = self.pending() {
+                self.error = Some(format!("Finish the pending edit in {panel} first."));
+            } else if let (Some(source), Some(draft)) = (&self.source, &mut self.draft)
+                && let Some(slot) = source.xbox.as_ref()
+                && let Some(parent) = self.transfer.edit_dialog().set_title("Choose where to keep original and edited Xbox backups").pick_folder()
+            {
+                match self.xbox_backups.desk.prepare(slot, &draft.original, &draft.save.bytes(), &parent) {
+                    Ok(()) => {
+                        draft.needs_export = false;
+                        self.status = "Xbox copies verified · awaiting send".into();
+                        self.page = Page::XboxBackups;
+                    }
+                    Err(err) => self.error = Some(err),
+                }
+            }
         }
         if zipped
             && ui
@@ -1285,50 +1467,19 @@ impl Studio {
         if self.draft.is_none() {
             let short = ui.ctx().screen_rect().height() < 760.;
             self.home_banner(ui);
-            ui.add_space(if short { 3. } else { 12. });
+            ui.add_space(4.);
             self.home_library(ui);
-            ui.add_space(if short { 4. } else { 12. });
+            ui.add_space(if short { 3. } else { 8. });
             if !self.home.hide_guide {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Your first edit").font(display(22.)).color(WHITE));
-                    if ui.available_width() > 330. && ui.link("Full guide").clicked() {
-                        self.guide_open = true;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Your first edit").font(display(16.)).color(ICE));
+                    if ui.available_width() > 455. {
+                        ui.label("Choose a slot  /  Edit a draft  /  Export a copy");
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Try a practice save").clicked() {
-                            self.request(Action::Sample(Example::Set));
-                        }
-                    });
-                });
-                ui.add_space(3.);
-                let slim = ui.ctx().screen_rect().height() < 650.;
-                egui::Frame::new().fill(RAIL).stroke(Stroke::new(1.,EDGE)).corner_radius(11).inner_margin(if short {9}else{14}).show(ui,|ui|{
-                    ui.set_min_width(ui.available_width());
-                    let steps = [
-                        ("Choose a slot", "Match the mission, date and time.", ICE),
-                        ("Try a look", "Pick Mascot in Jason’s Wardrobe.", C::from_rgb(211,190,255)),
-                        ("Export a copy", "Save a new ZIP and keep the original.", PINK),
-                    ];
-                    let step = |ui:&mut egui::Ui,i:usize| {
-                        let (title,copy,color)=steps[i];
-                        ui.horizontal(|ui|{
-                            let (r,_)=ui.allocate_exact_size(vec2(26.,26.),Sense::hover());
-                            ui.painter().rect_filled(r,7,color.gamma_multiply(0.13));
-                            studio_ui::icon(ui.painter(),r.center(),[Icon::Library,Icon::Shirt,Icon::File][i],color);
-                            ui.label(RichText::new(title).font(display(16.)).color(color));
-                        });
-                        if !slim {
-                            ui.add(egui::Label::new(RichText::new(copy).size(14.).color(MUTED)).wrap());
-                        }
-                    };
-                    if ui.available_width()>=498.{
-                        ui.spacing_mut().item_spacing.x=16.;
-                        ui.columns(3,|cols|for (i,col) in cols.iter_mut().enumerate(){
-                            step(col,i);
-                        });
-                    }else{
-                        for i in 0..3{step(ui,i);}
+                    if ui.button("Try a practice save").clicked() {
+                        self.request(Action::Sample(Example::Set));
                     }
+                    if ui.link("Full guide").clicked() { self.guide_open = true; }
                 });
             }
             ui.add_space(4.);
@@ -1339,7 +1490,7 @@ impl Studio {
                         ("Saved outfits", Example::Wardrobe),
                         ("Parked vehicles", Example::Garage),
                         ("Character", Example::Character),
-                        ("Armory", Example::Armory),
+                        ("Weaponsmith", Example::Armory),
                         ("World & health", Example::World),
                         ("Completion", Example::Completion),
                         ("Story statistics", Example::Stats),
@@ -2045,6 +2196,9 @@ impl eframe::App for Studio {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Action::Close);
         }
+        if self.confirm.is_none() && self.intro.show(ctx) {
+            return;
+        }
         if !self.picking
             && self.confirm.is_none()
             && self.detail.is_none()
@@ -2100,12 +2254,30 @@ impl eframe::App for Studio {
                 if crate::privacy::enabled() { ui.colored_label(ICE, RichText::new("Privacy on").size(11.)); }
             });
         });
-        self.rail(ctx);
-        self.header(ctx);
-        self.bottom(ctx);
+        if self.ocean_header_available(ctx){self.ocean_header(ctx);}else{
+            self.rail(ctx);
+            self.header(ctx);
+            self.bottom(ctx);
+        }
         if self.pending().is_some() {
             self.transfer.clear_export();
         }
+        if self.ocean_page(ctx){
+            egui::CentralPanel::default().frame(Frame::NONE.fill(crate::ocean::NIGHT)).show(ctx,|ui|{
+                let Some(draft)=self.draft.as_mut() else{return};
+                let changed=match self.page{
+                    Page::Garage=>self.garage.ocean(ui,&mut draft.save,&draft.original,self.source.as_ref().map(|s|(&s.package,draft.slot))),
+                    Page::Wardrobe=>self.wardrobe.ocean(ui,&mut draft.save),
+                    _=>false
+                };
+                if changed{
+                    draft.changed();
+                    self.transfer.clear_export();
+                    self.sync_wallet();
+                    self.status="Edited draft · ready to export".into();
+                }
+            });
+        }else{
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(BG).inner_margin(Margin::symmetric(26, 20)))
             .show(ctx, |ui| {
@@ -2152,12 +2324,17 @@ impl eframe::App for Studio {
                                         }
                                         Page::Settings => {
                                             Self::page_intro(ui, Page::Settings);
+                                            self.intro.settings(ui, self.home.steady());
                                             crate::privacy::settings(ui);
                                             self.transfer.settings(ui);
                                         }
                                         Page::XboxBackups => {
                                             Self::page_intro(ui, Page::XboxBackups);
                                             self.xbox_backups.show(ui);
+                                            #[cfg(windows)]
+                                            if let Some(source) = self.xbox_backups.desk.open.take() {
+                                                self.request(Action::Picked(source, 0));
+                                            }
                                         }
                                     }
                                 },
@@ -2166,6 +2343,7 @@ impl eframe::App for Studio {
                     },
                 );
             });
+        }
         self.command_palette(ctx);
         self.dialogs(ctx);
         #[cfg(feature = "ui-capture")]
@@ -2187,8 +2365,13 @@ fn capture_test_view(ctx: &egui::Context, allow_close: &mut bool) {
         })
     });
     if let Some(frame) = frame {
-        let rgba: Vec<u8> = frame
-            .pixels
+        // Capture a top-aligned viewport at native resolution without reflowing the UI.
+        let height = std::env::var("VICE_STUDIO_CAPTURE_HEIGHT")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|&h| h > 0 && h <= frame.height())
+            .unwrap_or(frame.height());
+        let rgba: Vec<u8> = frame.pixels[..frame.width() * height]
             .iter()
             .flat_map(|pixel| pixel.to_srgba_unmultiplied())
             .collect();
@@ -2196,7 +2379,7 @@ fn capture_test_view(ctx: &egui::Context, allow_close: &mut bool) {
             path,
             &rgba,
             frame.width() as u32,
-            frame.height() as u32,
+            height as u32,
             image::ColorType::Rgba8,
         )
         .expect("write UI test screenshot");

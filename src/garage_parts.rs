@@ -33,13 +33,23 @@ pub(super) struct Definition {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Catalogue {
+    #[serde(skip)]
     slots: Vec<(String, String)>,
     models: HashMap<u32, Vec<Definition>>,
+    #[serde(skip)]
     items: HashMap<u32, u32>,
+    recognition: Vec<u32>,
+    #[serde(skip)]
+    component_slots: HashMap<u32, usize>,
+    #[serde(skip)]
     loose: HashMap<u32, usize>,
+    #[serde(skip)]
     names: HashMap<u32, String>,
+    #[serde(skip)]
     rim_groups: HashMap<u32, String>,
+    #[serde(skip)]
     technical_names: HashMap<u32, String>,
     #[serde(skip)]
     fitting_labels: HashMap<u32, String>,
@@ -59,17 +69,287 @@ struct Catalogue {
     donor_names: HashMap<u32,Vec<&'static str>>,
 }
 
+// The native record supplies a slot, never a vehicle fit or permission to edit.
+fn slot_index(
+    slots: &[(String, String)],
+    mut groups: HashMap<u32, Vec<u32>>,
+) -> Option<HashMap<u32, usize>> {
+    let mut index = HashMap::with_capacity(groups.values().map(Vec::len).sum());
+    for (kind, (suffix, _)) in slots.iter().enumerate() {
+        let words = groups.remove(&crate::save::game_hash(suffix))?;
+        if words.is_empty() || !words.windows(2).all(|w| w[0] < w[1]) {
+            return None;
+        }
+        for word in words {
+            if word == 0 || index.insert(word, kind).is_some() {
+                return None;
+            }
+        }
+    }
+    groups.is_empty().then_some(index)
+}
+
+pub(super) fn saved_slot_label(word: u32) -> Option<&'static str> {
+    let shop = catalogue();
+    let kind = *shop.component_slots.get(&word)?;
+    Some(&shop.slots[kind].1)
+}
+
+fn base_catalogue() -> Catalogue {
+    let mut data: Catalogue = serde_json::from_str(include_str!("../assets/garage-fitments.json"))
+        .expect("bundled garage part policy");
+    data.technical_names =
+        serde_json::from_str(include_str!("../assets/garage-component-labels.json"))
+            .expect("native vehicle component labels");
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct FactoryMenus {
+        loose: HashMap<u32, usize>,
+        slots: Vec<(String, String)>,
+        rim_groups: HashMap<u32, String>,
+        wheel_order: HashMap<u32, Vec<u32>>,
+        models: HashMap<u32, Vec<Definition>>,
+        shared_models: HashMap<String, Vec<u32>>,
+    }
+    let native: FactoryMenus =
+        serde_json::from_str(include_str!("../assets/garage-factory-menus.json"))
+            .expect("native vehicle menus");
+    data.slots = native.slots;
+    let groups = serde_json::from_str(include_str!("../assets/garage-component-slots.json"))
+        .expect("native vehicle component groups");
+    data.component_slots = slot_index(&data.slots, groups).expect("distinct component slots");
+    for word in std::mem::take(&mut data.recognition) {
+        let kind = data.component_slots[&word];
+        assert!(data.loose.insert(word, kind).is_none());
+    }
+    for (word, kind) in native.loose {
+        assert_eq!(data.component_slots.get(&word), Some(&kind));
+        assert!(data.loose.insert(word, kind).is_none());
+    }
+    data.rim_groups = native.rim_groups;
+    let mut wheel_order = native.wheel_order;
+    let pending = std::mem::replace(&mut data.models, native.models);
+    for (model, definitions) in pending {
+        let rows = data.models.get_mut(&model).expect("unknown compatibility model");
+        rows.extend(definitions);
+        rows.sort_unstable_by_key(|row| row.kind);
+    }
+    assert!(data.models.values().all(|rows| rows.windows(2).all(|p| p[0].kind < p[1].kind)));
+    let mut groups: HashMap<String, Vec<u32>> =
+        serde_json::from_str(include_str!("../assets/garage-shared-parts.json"))
+            .expect("bundled shared parts");
+    // Each model must already allow the family for this slot. In particular,
+    // a factory wheel slot alone does not qualify a car for aftermarket rims.
+    for (group, models) in native.shared_models {
+        assert!(models.windows(2).all(|p| p[0] < p[1]));
+        let suffix = if group == "rims_bike" { "rims" } else { &group };
+        let kind = data.slots.iter().position(|s| s.0 == suffix).expect("known part slot");
+        let parts = groups.remove(&group).expect("missing shared part family");
+        for model in models {
+            let def = data.models.get_mut(&model)
+                .and_then(|rows| rows.iter_mut().find(|row| row.kind == kind))
+                .expect("missing model fitment");
+            def.options.extend_from_slice(&parts);
+            def.options.sort_unstable();
+            if suffix == "rims" && let Some(mut first) = wheel_order.remove(&model) {
+                assert!(first.iter().all(|id| def.options.binary_search(id).is_ok()));
+                def.options.retain(|id| !first.contains(id));
+                first.append(&mut def.options);
+                def.options = first;
+            }
+        }
+    }
+    assert!(groups.is_empty() && wheel_order.is_empty());
+    data
+}
+
+#[test]
+fn native_shared_memberships_preserve_the_entire_fleet() {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    let source: serde_json::Value =
+        serde_json::from_str(include_str!("../assets/garage-factory-menus.json")).unwrap();
+    let groups: BTreeMap<String, Vec<u32>> =
+        serde_json::from_value(source["shared_models"].clone()).unwrap();
+    assert_eq!(groups.len(), 20);
+    assert_eq!(groups.values().map(Vec::len).sum::<usize>(), 3_127);
+    let mut hash = Sha256::new();
+    for (key, models) in groups {
+        let ids = models.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        hash.update(format!("{key}\t{ids}\n"));
+    }
+    assert_eq!(
+        format!("{:x}", hash.finalize()),
+        "9e5c56bbb203d4a6660c0dc85267b442b455a7d248f99cb91b9405da7ea19436"
+    );
+    for key in ["shared_models", "wheel_order"] {
+        let mut test = serde_json::json!({"models": {}, "recognition": []});
+        assert!(serde_json::from_value::<Catalogue>(test.clone()).is_ok());
+        test[key] = serde_json::json!({});
+        assert!(serde_json::from_value::<Catalogue>(test).is_err());
+    }
+}
+
+#[test]
+fn native_slot_labels_do_not_grant_fitment() {
+    let data = base_catalogue();
+    assert_eq!(data.component_slots.len(), 11_247);
+    let sample = 100_015_406;
+    assert_eq!(saved_slot_label(sample), Some("Livery"));
+    assert!(saved_slot_label(0).is_none());
+    assert!(!data.loose.contains_key(&sample));
+    assert!(data.models.values().flatten().all(|row| !row.accepts_saved(sample)));
+    let mut old = serde_json::json!({"models": {}, "recognition": []});
+    old["loose"] = serde_json::json!({"100015406": 27});
+    assert!(serde_json::from_value::<Catalogue>(old).is_err());
+}
+
+#[test]
+fn reject_untyped_or_conflicting_native_components() {
+    let slots = [("roof".to_string(), "Roof".to_string()), ("rims".to_string(), "Rims".to_string())];
+    let roof = crate::save::game_hash("roof");
+    let rims = crate::save::game_hash("rims");
+    let groups = |a, b| HashMap::from([(roof, a), (rims, b)]);
+    assert!(slot_index(&slots, groups(vec![2, 9], vec![4])).is_some());
+    assert!(slot_index(&slots, groups(vec![4], vec![4])).is_none());
+    assert!(slot_index(&slots, groups(vec![0], vec![4])).is_none());
+    assert!(slot_index(&slots, groups(vec![2, 2], vec![4])).is_none());
+    assert!(slot_index(&slots, HashMap::from([(roof, vec![3])])).is_none());
+}
+
+#[test]
+fn every_recognized_part_retains_its_original_slot() {
+    use sha2::{Digest, Sha256};
+    let data = base_catalogue();
+    let mut pairs: Vec<_> = data.loose.into_iter().collect();
+    pairs.sort_unstable();
+    assert_eq!(pairs.len(), 2_304);
+    let mut hash = Sha256::new();
+    for (word, slot) in pairs {
+        assert!(slot < data.slots.len());
+        hash.update(word.to_le_bytes());
+        hash.update((slot as u32).to_le_bytes());
+    }
+    assert_eq!(format!("{:x}", hash.finalize()), "40e3cc8de9e6247ca088159e2189b85a44da26b8fbdfe3eb0dc9d3cc7f65a67c");
+}
+
+#[test]
+fn factory_rim_groups_match_every_supported_wheel_label() {
+    use sha2::{Digest, Sha256};
+    let data = base_catalogue();
+    let mut ids: Vec<_> = data.rim_groups.keys().copied().collect();
+    ids.sort_unstable();
+    assert_eq!(ids.len(), 498);
+    let mut hash = Sha256::new();
+    for word in ids {
+        let group = &data.rim_groups[&word];
+        let label = &data.technical_names[&word];
+        assert_eq!(crate::save::game_hash(label), word);
+        let suffix = label.strip_prefix(&format!("rim_{group}_")).unwrap();
+        assert!((2..=3).contains(&suffix.len()) && suffix.bytes().all(|v| v.is_ascii_digit()));
+        hash.update(word.to_le_bytes());
+        hash.update(group.as_bytes());
+        hash.update([0u8]);
+    }
+    assert_eq!(format!("{:x}", hash.finalize()), "72d4dc598fe14afe8fa509047872c12041ba0f815378011f9f43b03449a81e84");
+}
+
+#[test]
+fn native_component_labels_match_their_game_keys() {
+    use sha2::{Digest, Sha256};
+    let records = base_catalogue().technical_names;
+    let mut ids: Vec<_> = records.keys().copied().collect();
+    ids.sort_unstable();
+    let mut hash = Sha256::new();
+    assert_eq!(ids.len(), 4881);
+    for id in ids {
+        let name = &records[&id];
+        assert_eq!(crate::save::game_hash(name), id);
+        hash.update(id.to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update([0u8]);
+    }
+    assert_eq!(format!("{:x}", hash.finalize()), "2f2aac821baf1044e5766e297dd7cd96556cff413bd63d6f601c74a1d6c8f662");
+}
+
+#[test]
+fn map_hash_collisions_use_the_verified_vehicle_identities() {
+    use crate::save::game_hash;
+    let data = catalogue();
+    let paint = &data.technical_names[&0x7edeed60];
+    assert_eq!(game_hash(&format!("vehiclemod_{paint}")), 0xb1548ab5);
+    assert!(word_name(0x7edeed60).unwrap().to_lowercase().contains("pure black"));
+    let design = 0x666d1064;
+    let d = definitions(game_hash("shifter")).iter().find(|d| d.wraps()).unwrap();
+    assert!(d.options.contains(&design));
+    assert_eq!(d.edit_item(design), Some(0x6d59785e));
+    assert!(!data.technical_names.contains_key(&design));
+    assert_eq!(d.wrap_title(design), "Shifter livery · 666D1064");
+}
+
+#[test]
+fn all_model_options_keep_their_previous_order() {
+    use sha2::{Digest, Sha256};
+    let data = base_catalogue();
+    let mut models: Vec<_> = data.models.keys().copied().collect();
+    models.sort_unstable();
+    let mut hash = Sha256::new();
+    let mut settings = Sha256::new();
+    let mut total = 0;
+    for model in models {
+        for row in &data.models[&model] {
+            settings.update(model.to_le_bytes());
+            settings.update((row.kind as u32).to_le_bytes());
+            settings.update([u8::from(row.nullable)]);
+            settings.update((row.stock.len() as u32).to_le_bytes());
+            for word in &row.stock {
+                settings.update(word.to_le_bytes());
+            }
+            hash.update(model.to_le_bytes());
+            hash.update((row.kind as u32).to_le_bytes());
+            hash.update((row.options.len() as u32).to_le_bytes());
+            total += row.options.len();
+            for word in &row.options {
+                hash.update(word.to_le_bytes());
+            }
+        }
+    }
+    assert_eq!(total, 172_042);
+    assert_eq!(format!("{:x}", settings.finalize()), "3a81fb2441a4e2d19c9d7036bdd1c3fc89b42d03dedfef2bf2f37f476f941455");
+    assert_eq!(format!("{:x}", hash.finalize()), "98dd26050c4589266aa6e43d78014e5f2d4ab7745d5212ca0619a0b7c5b4a8e1");
+}
+
 fn catalogue() -> &'static Catalogue {
     static DATA: OnceLock<Catalogue> = OnceLock::new();
     DATA.get_or_init(|| {
-        let mut data: Catalogue = serde_json::from_str(include_str!("../assets/garage-parts.json"))
-            .expect("bundled garage part catalogue");
+        let mut data = base_catalogue();
+        #[derive(Deserialize)]
+        struct Shop {
+            items: HashMap<u32, u32>,
+            names: HashMap<u32, String>,
+        }
+        let shop: Shop = serde_json::from_str(include_str!("../assets/vehicle-shop.json"))
+            .expect("vehicle shop references");
+        // The shop also sells lighting, seat and surface products. Those
+        // receive their own model-specific checks in the extension passes.
+        let fitted: HashSet<u32> = data.models.values().flatten()
+            .flat_map(|def| def.options.iter().chain(&def.stock)).copied().collect();
+        data.items = shop.items.into_iter().filter(|(id, _)|
+            fitted.contains(id) || data.loose.contains_key(id)).collect();
+        data.names = shop.names.into_iter().filter(|(id, _)| fitted.contains(id)).collect();
         fittings::extend(&mut data);
         stitching::resolve(&mut data);
         materials::resolve(&mut data);
         livery::resolve(&mut data);
         lights::resolve(&mut data);
         roof::resolve(&mut data);
+        // Two map strings collide with vehicle hashes. The livery's model,
+        // slot and shop item are known, but its original design name isn't.
+        data.names.entry(0x7edeed60).or_insert_with(|| "Pure Black".into());
+        if data.items.get(&0x666d1064) == Some(&0x6d59785e) {
+            data.names.entry(0x666d1064).or_insert_with(|| "Shifter livery".into());
+        }
         data
     })
 }

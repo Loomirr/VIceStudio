@@ -24,7 +24,7 @@ struct Index {
 }
 static DATA: LazyLock<Index> = LazyLock::new(|| {
     let mut lib: Index =
-        serde_json::from_slice(include_bytes!("../assets/story-npcs.json")).expect("NPC data");
+        serde_json::from_slice(include_bytes!("../assets/native-story-npcs.json")).expect("NPC data");
     lib.choices
         .sort_by_cached_key(|p| (p.crowd, p.name.to_lowercase(), p.model.clone()));
     for (i, p) in lib.choices.iter().enumerate() {
@@ -48,8 +48,10 @@ pub(in crate::appearance::character_looks) fn hitman(cache: &[Value]) -> bool {
     let Some(p) = DATA.choices.iter().find(|p| p.model == "cs_hitman") else {
         return false;
     };
-    p.render.iter().filter(|&&i| DATA.ids[i] == KB).any(|&i| {
-        serde_json::from_str::<Value>(DATA.render[i].get()).is_ok_and(|expected| {
+    p.render.iter().filter(|&&i| DATA.ids[i] == p.head).any(|&i| {
+        serde_json::from_str::<Value>(DATA.render[i].get()).is_ok_and(|mut expected| {
+            // Older exports used the Kodak ID for the alternate face.
+            expected[KIT]["$data"] = Value::String(format!("0x{KB:08x}"));
             cache
                 .iter()
                 .filter(|r| hash(&r[KIT]["$data"]) == Some(KB))
@@ -210,7 +212,7 @@ mod tests {
     }
     #[test]
     fn npc_all_render_lists() {
-        assert_eq!(DATA.choices.len(), 1300);
+        assert_eq!(DATA.choices.len(), 1582);
         for p in &DATA.choices {
             let s = p.style();
             assert!(s.worn.iter().any(|[k, _]| *k == p.head), "{}", p.model);
@@ -311,7 +313,7 @@ impl Browser {
             return false;
         }
         // Page by selected index so resizing keeps the current choice in view.
-        let columns = ((width + 8.) / 198.).floor().clamp(2., 5.) as usize;
+        let columns = ((width + 8.) / 198.).floor().clamp(1., 4.) as usize;
         let height = ui.ctx().screen_rect().height();
         let rows = if height < 630. {
             3
@@ -447,7 +449,7 @@ impl Browser {
             ));
             ui.weak("Keeps current clothes");
         });
-        ui.colored_label(PINK, "Experimental · Test on a spare manual save.");
+        ui.colored_label(PINK, "Use a spare manual save. If the look only partly changes, load the same slot again.");
         if !self.error.is_empty() {
             ui.colored_label(PINK, &self.error);
         }

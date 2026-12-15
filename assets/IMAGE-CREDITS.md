@@ -1,7 +1,9 @@
 # VIce Studio image credits
 
-VIce Studio uses temporary VIce Capture branding by Loomirr, original interface icons drawn in Rust, published GTA VI screenshots and credited item renders. Screenshots and renders belong to their respective owners and are separate from the code license.
+VIce Studio uses the original Motel neon and Sunset block wordmarks and icons by Loomirr, original interface icons drawn in Rust, published GTA VI screenshots and credited item renders. Screenshots and renders belong to their respective owners and are separate from the code license.
 
+- **Intro lettering** — Loomirr’s original VIce block lettering and a supersampled raster of the Studio script in Rage Italic. No font file is bundled.
+- **Intro background** — Cortez Hotel at night, captured in GTA VI by Loomirr. Game imagery © Rockstar Games / Take-Two Interactive.
 - **Overview background** — GTA VI Trailer 1 street footage by Rockstar Games, as published by [Sportskeeda](https://www.sportskeeda.com/gta/is-gta-6-based-florida-uncanny-references).
 - **Lucia portrait** — Rockstar Games screenshot, as published by [indy100](https://www.indy100.com/gaming/gta-6-reaction-how-much-cost-to-make-development-release-date-trailer-screenshots-gameplay).
 - **Jason portrait** — Rockstar Games screenshot, as published by [PC Gamer](https://www.pcgamer.com/gta-6-trailers-release-date-gameplay-details/).

@@ -119,6 +119,7 @@ struct Attached {
 }
 
 struct Vehicle {
+    engine_name: Option<&'static str>,
     guid: u64,
     model: Option<u32>,
     serial: u32,
@@ -249,6 +250,14 @@ impl Overview {
                 .filter(|r| id(&r[REC_ID]) == Some(key))
                 .collect();
             let linked = key != 0 && inv.keys.get(&key) == Some(&1) && hashes.len() == 1;
+            // A second inventory identity can describe the same vehicle. Only
+            // use it for display after validating its uniquely linked record.
+            let alternate = if model.is_none() && linked {
+                stock::native_equipment_identity(row.item, hashes[0])
+            } else {
+                None
+            };
+            let model = model.or(alternate);
             let stored_paint = (edit.is_none() && linked)
                 .then(|| paint::StoredCar::read(inv, row, cols, records))
                 .flatten();
@@ -276,6 +285,8 @@ impl Overview {
                         "No linked vehicle record."
                     } else if hashes.len() != 1 || inv.keys.get(&key) != Some(&1) {
                         "Save key is shared or ambiguous."
+                    } else if alternate.is_some() {
+                        "Recognized by the game’s base inventory item. Equipment is read-only for this variant."
                     } else if model.is_none() {
                         "Unknown vehicle model."
                     } else if data.is_none() {
@@ -416,6 +427,7 @@ impl Overview {
                 .map(|k| Ok((k.clone(), array(cols, k)?[row.pos].clone())))
                 .collect::<Result<_, String>>()?;
             result.push(Vehicle {
+                engine_name: model.map(|m| m.1),
                 guid: row.guid,
                 model: model.map(|m| m.0),
                 serial: id(&array(cols, VEHICLE_SERIAL)?[row.pos]).ok_or(LAYOUT)?,
@@ -534,6 +546,25 @@ impl Overview {
             .and_then(|car| car.appearance.get(ROOF_COLOR_SLOT))
             .is_some_and(Vec::is_empty)
     }
+    pub(super) fn inventory_cards(
+        &self,
+        selected: Option<u64>,
+    ) -> impl Iterator<Item = crate::ocean::Card<'_>> {
+        self.vehicles
+            .iter()
+            .filter(|v| v.reason.is_some())
+            .map(move |v| crate::ocean::Card {
+                id: v.guid,
+                title: &v.title,
+                image: v.model,
+                selected: selected == Some(v.guid),
+                detail: v.stored_paint.as_ref().map_or_else(
+                    || "Inspect only".into(),
+                    |car| format!("{} · {}", car.record().plate(), car.location()),
+                ),
+            })
+    }
+
     pub(super) fn stored_choices(
         &self,
         ui: &mut egui::Ui,
@@ -562,8 +593,11 @@ impl Overview {
             count += 1;
             if search.is_some() {
                 let photo=v.model.and_then(|m|catalog::vehicle_texture(ui.ctx(),&format!("{m:08x}")));
-                if crate::studio_ui::record_row_with_photo(ui,&v.title,&detail,crate::studio_ui::Icon::Car,
-                    *selected==Some(v.guid),photo.as_ref()).clicked() {
+                if ui.allocate_ui_with_layout(egui::vec2(220.,52.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(220.);
+                    crate::studio_ui::record_row_with_photo(ui,&v.title,&detail,crate::studio_ui::Icon::Car,
+                        *selected==Some(v.guid),photo.as_ref())
+                }).inner.clicked() {
                     *selected=Some(v.guid);
                 }
             } else {
@@ -618,11 +652,18 @@ impl Overview {
                 let needle=query.trim().to_lowercase();
                 let rows:Vec<(String,String)> = match tab {
                     1 => v.items.values().map(|a| {
+                        // Keep the comparison labels and replacement rules independent of
+                        // this model-specific annotation in the inventory viewer.
                         let name=super::mounts::attached_item_name(a.item);
-                        (name.map_or_else(||a.label.clone(),|n|format!("{} · {n}",a.label)),
-                         format!("Item {:08X} · slot {:08X}",a.item,a.slot))
+                        let mut label=name.map_or_else(||a.label.clone(),|n|format!("{} · {n}",a.label));
+                        if let Some(detail) = v.engine_name.and_then(|m| stock::fitted_label(m, a.item, a.slot))
+                            && !label.to_lowercase().contains(&detail.to_lowercase())
+                        {
+                            label = format!("{detail} · {label}");
+                        }
+                        (label, format!("Item {:08X} · slot {:08X}",a.item,a.slot))
                     }).collect(),
-                    2 => v.words.iter().map(|&word|(record_word_name(word).to_owned(),format!("{word:08X}"))).collect(),
+                    2 => v.words.iter().copied().map(part_id_row).collect(),
                     _ => v.gear.iter().map(|line|{
                         let (title,details)=line.split_once(" · ").unwrap_or((line.as_str(),""));
                         (title.to_owned(),details.to_owned())
@@ -699,6 +740,10 @@ impl Overview {
         });
     }
 
+    pub(super) fn has_paint_studio(&self, guid:u64) -> bool {
+        self.car(guid).is_some_and(|v| v.appearance_editable() && v.model.is_some())
+    }
+
     pub(super) fn show_tint_picker(
         &self,
         ui: &mut egui::Ui,
@@ -706,15 +751,16 @@ impl Overview {
         guid: u64,
         enabled: bool,
         panel: &mut TintPanel,
+        task: Option<crate::garage::PaintTask>,
     ) -> Option<Result<(), String>> {
         let view = self
             .car(guid)
             .filter(|vehicle| vehicle.appearance_editable())?;
         let current = view.appearance.get(appearance_capture::TINT)?;
-        if let Some(result) = ui.push_id(("packed-glass",guid), |ui| panel.show(ui, save, view, self, enabled)).inner {
+        if task != Some(crate::garage::PaintTask::Records) && let Some(result) = ui.push_id(("packed-glass",guid), |ui| panel.show(ui, save, view, self, enabled, task.is_some())).inner {
             return Some(result);
         }
-        if panel.has_pending() {
+        if panel.has_pending() || task == Some(crate::garage::PaintTask::Glass) {
             return None;
         }
         let mut options = appearance_capture::tint_options(view, self);
@@ -821,6 +867,15 @@ impl Overview {
     }
 }
 
+fn part_id_row(word: u32) -> (String, String) {
+    let name = record_word_name(word);
+    let details = match body::saved_slot_label(word) {
+        Some(slot) if slot != name => format!("{slot} · {word:08X}"),
+        _ => format!("{word:08X}"),
+    };
+    (name.to_owned(), details)
+}
+
 fn record_word_name(word: u32) -> &'static str {
     if let Some(p)=colorways::label(word){return p;}
     if let Some(product)=shop::mounted_product(word) { return product.name; }
@@ -832,6 +887,7 @@ fn record_word_name(word: u32) -> &'static str {
         .or_else(|| body::word_name(word))
         .or_else(|| tracker::word_label(word))
         .or_else(|| super::mounts::record_word_name(word))
+        .or_else(|| body::saved_slot_label(word))
         .unwrap_or("Unresolved ID")
 }
 

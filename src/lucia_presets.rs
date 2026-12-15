@@ -22,7 +22,7 @@ struct Library {
     render: Vec<Box<RawValue>>,
 }
 static LIB: LazyLock<Library> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../assets/lucia-looks.json")).expect("built-in Lucia data")
+    serde_json::from_str(include_str!("../assets/native-lucia-looks.json")).expect("built-in Lucia data")
 });
 
 fn id(raw: &str) -> Result<u32, String> {
@@ -265,7 +265,7 @@ pub(super) fn repair_salon(
     if !LIB.choices.iter().any(|s| s.head == current.head) {
         return false;
     }
-    ui.label("On PS5, load as Jason, switch to Lucia, then reload the same manual slot if needed.");
+    ui.label("Load as Jason, switch to Lucia, then reload the same manual slot if needed.");
     match salon {
         Ok(Some(_)) => {
             ui.colored_label(PINK,"A salon hairstyle is still active. It may override the NPC hair when the game loads.");
@@ -334,10 +334,12 @@ impl Studio {
         } else {
             format!("{} preset garments", style.clothing.len())
         };
-        ui.colored_label(
-            ICE,
-            format!("{label}  ·  Face, hair and body  ·  {clothes}"),
-        );
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(ICE, format!("{label}  ·  Face, hair and body  ·  {clothes}"));
+            if style.head == 0xda41b1ae {
+                crate::studio_ui::Console::PlayStation.confirmed(ui, "Mandy’s appearance worked after loading the same manual save twice. Clothing combinations can vary.");
+            }
+        });
         ui.label("Replaces Lucia’s salon hairstyle. Named outfits stay saved. Test on a spare manual slot.");
         let snapshot = self
             .restore

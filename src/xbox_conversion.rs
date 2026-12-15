@@ -168,7 +168,133 @@ pub(crate) fn xbox_to_ps5(
     Ok(decoded.slot)
 }
 
+pub(crate) struct ReturnSlot {
+    pub download: std::sync::Arc<crate::xbox_backup::Download>,
+    pub index: usize,
+    pub parameters: codec::Parameters,
+}
+
+impl ReturnSlot {
+    pub fn decode(&self) -> Result<codec::Decoded> {
+        let (data, _) = self.download.read_slot(self.index)?;
+        Ok(codec::decode(&self.parameters, &data, 2)?)
+    }
+
+    pub fn prepare(
+        &self,
+        baseline: &crate::xbox_backup::Download,
+        original: &[u8],
+        edited: &[u8],
+        parent: &Path,
+    ) -> Result<(PathBuf, StorySlot)> {
+        self.download.check_output(parent)?;
+        let (native, header) = self.download.read_slot(self.index)?;
+        if codec::decode(&self.parameters, &native, 2)?.story != original {
+            return Err("The draft does not belong to this Xbox slot.".into());
+        }
+        let (data, sidecar, slot) =
+            codec::replace_xbox_story(&self.parameters, &native, &header, edited)?;
+        let set = self
+            .download
+            .snapshot(baseline, self.index, &data, &sidecar, parent)?;
+        Ok((set.join(&slot.name).join(DATA), slot))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-
+    use super::*;
+    use crate::xbox_asav::{
+        codec::tests::{sample_container, sample_parameters},
+        xbox_sidecar_for_test,
+    };
+    #[test]
+    fn return_one_slot_keep_siblings_and_reject_stale_input() {
+        let params = sample_parameters();
+        let original = include_bytes!("../fixtures/world-story.jsav");
+        let edited = include_bytes!("../fixtures/garage-story.jsav");
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("original");
+        for i in [3, 15] {
+            let folder = root.join(format!("SARC{i:04}"));
+            fs::create_dir_all(&folder).unwrap();
+            let data = sample_container(&params, 2, i, original);
+            fs::write(folder.join(HEADER), xbox_sidecar_for_test(&data)).unwrap();
+            fs::write(folder.join(DATA), data).unwrap();
+        }
+        let download =
+            std::sync::Arc::new(crate::xbox_backup::Download::open(root.clone()).unwrap());
+        let index = download
+            .summary
+            .slots
+            .iter()
+            .position(|s| s.name == "SARC0003")
+            .unwrap();
+        let session = ReturnSlot {
+            download,
+            index,
+            parameters: params,
+        };
+        let source = crate::session::Source::xbox(session).unwrap();
+        let draft = crate::session::Draft::load(&source, 0).unwrap();
+        assert_eq!(draft.original, original.as_slice());
+        let session = source.xbox.unwrap();
+        assert!(
+            session
+                .prepare(&session.download, edited, original, tmp.path())
+                .is_err()
+        );
+        assert!(
+            session
+                .prepare(&session.download, original, original, tmp.path())
+                .is_err()
+        );
+        assert!(
+            session
+                .prepare(&session.download, original, edited, &root)
+                .is_err()
+        );
+        let (file, info) = session
+            .prepare(&session.download, original, edited, tmp.path())
+            .unwrap();
+        let set = file.parent().unwrap().parent().unwrap();
+        let batch = set.parent().unwrap();
+        assert_eq!(
+            crate::xbox_backup::verify(&batch.join("Original.zip"))
+                .unwrap()
+                .0
+                .slots
+                .len(),
+            2
+        );
+        assert_eq!(
+            crate::xbox_backup::verify(&batch.join("Edited stories.zip"))
+                .unwrap()
+                .0
+                .slots
+                .len(),
+            2
+        );
+        assert_eq!(
+            fs::read(set.join("SARC0015").join(DATA)).unwrap(),
+            fs::read(root.join("SARC0015").join(DATA)).unwrap()
+        );
+        assert_eq!(info.name, "SARC0003");
+        assert_eq!(file.file_name().unwrap(), DATA);
+        let (bytes, _) = xbox_files(file.parent().unwrap()).unwrap();
+        assert_eq!(
+            codec::decode(&session.parameters, &bytes, 2).unwrap().story,
+            edited.as_slice()
+        );
+        assert_eq!(session.decode().unwrap().story, original.as_slice());
+        let sibling = root.join("SARC0015");
+        let changed = sample_container(&session.parameters, 2, 15, edited);
+        fs::write(sibling.join(HEADER), xbox_sidecar_for_test(&changed)).unwrap();
+        fs::write(sibling.join(DATA), changed).unwrap();
+        assert!(
+            session
+                .prepare(&session.download, original, edited, tmp.path())
+                .is_err()
+        );
+    }
 }

@@ -1,104 +1,111 @@
-# Scalp dye IDs, game suffixes, salon customers and game labels. See hair_options.rs tests.
-# Save Garage 1.52.0 hairdata, gamenames and gamewardrobeitems; customer fit corroborated from GTA6Help salon menu, https://gta6help.com/clothing/ and /api/clothing/appearance/ (2026-12-07).
-# A dash marks a scalp kit with no character-specific salon swatch in this reference.
-00186f21	platinum_rose_000	-	Muted Platinum Rose
+# Kit ID, verified suffix, documented customers, label
+00186f21	platinum_rose_000	-	Platinum Rose 000
 0106d882	orange_001	-	Intense Orange
 01982780	blue_000	-	Blue 000
-02851771	brown_copper_000	JL	Copper Brown
-02f45b60	brown_dark_004	-	Chestnut Brown
-088f6611	blonde_dark_004	-	Blonde-Brown Ombré
+02851771	brown_copper_000	LJ	Copper Brown
+02f45b60	brown_dark_004	LJ	Chestnut Brown
+088f6611	blonde_dark_004	-	Blonde Dark 004
 0892669c	brown_dark_005	-	Dark Chestnut Brown
-09002d44	black_jet_000	JL	Jet Black
-0e566bda	lilac_000	-	Lilac
-1121b4aa	brown_copper_001	JL	Vivid Copper Brown
+09002d44	black_jet_000	LJ	Jet Black
+0e566bda	lilac_000	L	Lilac
+1121b4aa	brown_copper_001	LJ	Vivid Copper Brown
 1184d696	brown_ash_000	-	Brown Ash
-12647b3d	orange_000	-	Strawberry Blonde
+12647b3d	orange_000	-	Orange 000
 17b6d0d0	blonde_balayage_004	-	Blonde Balayage 004
-18661102	blonde_light_000	JL	Light Blonde
-1dacd69d	black_jet_002	-	Warm Jet Black
-1f0805bf	blonde_ash_002	-	Ash Blonde
-22d3d80e	brown_copper_002	-	Bright Copper Brown
-263707e6	blonde_peach_000	-	Pastel Peach Blonde
+18661102	blonde_light_000	LJ	Light Blonde
+1dacd69d	black_jet_002	-	Black Jet 002
+1f0805bf	blonde_ash_002	J	Blonde Ash
+20d64a62	black_light_000	-	Black Light 000
+22d3d80e	brown_copper_002	-	Brown Copper 002
+263707e6	blonde_peach_000	-	Blonde Peach 000
 265597cc	platinum_004	-	Platinum 004
-2944b2bf	blonde_light_001	-	Pale Light Blonde
+2944b2bf	blonde_light_001	-	Blonde Light 001
 2d8cfc7c	blonde_balayage_003	-	Blonde Balayage 003
 2e1280d4	pink_003	-	Pastel Pink
 302259c5	blonde_bleach_003	-	Intense Bleach Blonde
-30940296	blonde_balayage_000	JL	Blonde Balayage
-321a31ce	blonde_ombre_000	-	Pink-Blonde Ombré
-338d8b6a	blue_003	-	Denim Blue
-36b094f3	brown_balayage_001	-	Dark Brown Balayage
+30940296	blonde_balayage_000	L	Blonde Balayage
+321a31ce	blonde_ombre_000	L	Pink-Blonde Ombré
+3322c1db	platinum_ombre_001	-	Platinum Ombre 001
+338d8b6a	blue_003	-	Blue 003
+36b094f3	brown_balayage_001	-	Brown Balayage 001
 3c3c99db	blonde_balayage_002	-	Blonde Balayage 002
-3cbfd9b5	blonde_light_002	-	Extra Light Blonde
-416aca84	blonde_ash_000	-	Ash Blonde
-41dbfd38	blonde_bleach_004	-	Bleach Blonde Highlights
-42a9a6b5	blonde_balayage_001	-	Intense Blonde Balayage
-46d958d3	platinum_002	-	Intense Platinum
+3c8c4484	lime_000	-	Lime 000
+3cbfd9b5	blonde_light_002	LJ	Extra Light Blonde
+416aca84	blonde_ash_000	L	Ash Blonde
+41dbfd38	blonde_bleach_004	-	Blonde Bleach 004
+42a9a6b5	blonde_balayage_001	-	Blonde Balayage 001
+46d958d3	platinum_002	-	Platinum Blonde
 474b29d9	black_jet_003	-	Off Black
-480737a0	brown_balayage_000	-	Brown Balayage
-48a1c06f	rose_000	-	Rose Gold Blonde
+480737a0	brown_balayage_000	-	Brown Balayage 000
+485dec51	platinum_ombre_000	-	Platinum Ombre 000
+48a1c06f	rose_000	L	Rose Gold Blonde
 48b3b5b6	blue_004	-	Blue 004
-4df17c18	blonde_light_003	-	Brown-Blonde Ombré
+4df17c18	blonde_light_003	-	Blonde Light 003
 4ef34235	blue_001	-	Light Blue
+56fae7a0	brown_medium_000	-	Brown Medium 000
 580efb3e	platinum_003	-	Intense Platinum
-58af07f4	black_ombre_001	-	Black-Blonde Ombré
+58af07f4	black_ombre_001	-	Black Ombre 001
 5a3e1ae1	green_000	-	Light Green
-5a9576b6	magenta_001	-	Magenta & Black
+5a9576b6	magenta_001	-	Magenta 001
+5b45bebb	purple_000	-	Purple 000
 5ba02633	platinum_rose_003	-	Platinum Rose 003
-5e3fe0ce	blue_002	-	Lilac Blue
+5e3fe0ce	blue_002	L	Lilac Blue
 63f9897e	magenta_000	-	Magenta 000
-6478eda0	pink_004	-	Dusty Pink & Brown
+6478eda0	pink_004	-	Pink 004
 6862fff1	rose_001	-	Rose 001
-69e79daa	yellow_001	-	Golden Blonde
+69e79daa	yellow_001	-	Yellow 001
 6b322b61	blonde_dark_003	-	Golden Dark Blonde
-6b5d21de	platinum_000	-	Platinum Blonde
+6b5d21de	platinum_000	-	Intense Platinum
 6e624bb7	platinum_rose_002	-	Platinum Rose
-6eb6a199	brown_highlights_001	-	Light Brown Highlights
-6fce18c7	red_001	-	Intense Red
+6eb6a199	brown_highlights_001	-	Pale Brown
+6fce18c7	red_001	-	Red 001
 7089b043	lilac_002	-	Lilac 002
-74bfad8b	pastel_blue_000	-	Silver & Faint Blue
+74bfad8b	pastel_blue_000	-	Pastel Blue 000
 7b3a3aa4	brown_highlights_003	-	Brown Highlights 003
-800aef08	platinum_rose_001	-	Faint Platinum Rose
+7cd918d8	brown_ombre_000	-	Brown Ombre 000
+800aef08	platinum_rose_001	-	Platinum Rose 001
 88f3b695	pink_002	-	Bright Pink
-8f2d6608	blonde_ash_001	-	Muted Ash Blonde
-8f63638e	platinum_warm_000	-	Warm Platinum
+8b003526	brown_ombre_001	-	Brown Ombre 001
+8f2d6608	blonde_ash_001	-	Blonde Ash 001
+8f63638e	platinum_warm_000	-	Platinum Warm 000
 9379f0ce	yellow_000	-	Yellow 000
 964ad0e3	blue_005	-	Blue 005
-9ceefe09	brown_highlights_000	-	Copper Brown Highlights
+9ceefe09	brown_highlights_000	L	Copper Brown Highlights
 9d9791a5	orange_003	-	Orange 003
-9eb901a1	brown_highlights_005	-	Intense Brown Highlights
-a215192a	blonde_dark_000	-	Dark Blonde
+9eb901a1	brown_highlights_005	-	Dark Brown Variegated
+a215192a	blonde_dark_000	-	Dark Blonde Ombré
 ac1013aa	blonde_peach_001	-	Blonde Peach 001
 ad807fae	pink_000	-	Pink 000
 afa8b4c2	brown_dark_001	L	Intense Dark Brown
-afc035f6	orange_002	-	Dark Strawberry Blonde
+afc035f6	orange_002	-	Orange 002
 b0bb1a7c	red_004	-	Red 004
-b8e9c6d3	blonde_dark_002	-	Warm Dark Blonde
-c070c50c	brown_highlights_002	-	Brown Highlights
+b8e9c6d3	blonde_dark_002	-	Blonde Dark 002
+c070c50c	brown_highlights_002	J	Brown Highlights
 c18dbc21	red_003	-	Red 003
 c41fc145	red_002	-	Red 002
-c8a2dc68	platinum_001	-	Platinum-Brown Ombré
-ca00e972	brown_dark_000	J	Dark Brown
+c8a2dc68	platinum_001	J	Platinum-Brown Ombré
+ca00e972	brown_dark_000	-	Brown Dark 000
 cab3fbd3	green_001	-	Green
-cbb610ee	blonde_bleach_005	-	Golden Bleach Blonde
-ccf95e21	brown_highlights_004	-	Warm Brown Highlights
-d04280bc	blonde_light_004	-	Intense Light Blonde
-d085bcc8	black_jet_001	-	Intense Jet Black
+cbb610ee	blonde_bleach_005	-	Blonde Bleach 005
+ccf95e21	brown_highlights_004	L	Warm Brown Highlights
+d04280bc	blonde_light_004	L	Intense Light Blonde
+d085bcc8	black_jet_001	J	Intense Jet Black
 d0f3f87c	black_ombre_002	-	Black Ombre 002
 d456fdad	blonde_dark_001	-	Dark Blonde-Brown Ombré
 d682827d	brown_dark_002	-	Dark Brown Variegated
 dbf91e5d	green_003	-	Green 003
-de12559e	blonde_copper_000	-	Copper Blonde
+de12559e	blonde_copper_000	-	Blonde Copper 000
 de15f555	red_000	-	Medium Red
-de67b66d	blonde_bleach_000	-	Bleach Blonde Balayage
+de67b66d	blonde_bleach_000	J	Bleach Blonde Balayage
 e3cd27d1	blonde_light_005	-	Blonde Light 005
 e49d6de7	pink_001	-	Pink
-e6b433d3	green_002	-	Green
-e82dc9f9	blonde_bleach_001	-	Medium Bleach Blonde
-ec17ada7	brown_dark_003	-	Mousy Dark Brown
-ec21f1bd	blonde_copper_001	-	Light Copper Blonde
-f1739e53	brown_light_001	-	Pale Brown
-f9eb6d74	blonde_bleach_002	-	Bleach Blonde
+e6b433d3	green_002	-	Green 002
+e82dc9f9	blonde_bleach_001	L	Medium Bleach Blonde
+ec17ada7	brown_dark_003	-	Brown Dark 003
+ec21f1bd	blonde_copper_001	-	Blonde Copper 001
+f1739e53	brown_light_001	-	Intense Brown Highlights
+f9eb6d74	blonde_bleach_002	-	Blonde Balayage
 fb564b9f	blonde_dark_005	-	Brown with Blonde Highlights
-fc48b3fd	brown_light_000	-	Light Brown
+fbac827f	blonde_rose_000	-	Blonde Rose 000
+fc48b3fd	brown_light_000	LJ	Light Brown
 fc93c855	lilac_001	-	Pastel Lilac

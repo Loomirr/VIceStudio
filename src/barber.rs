@@ -20,6 +20,13 @@ struct ScalpChoice {
     style: bool,
     item: u32,
     name: &'static str,
+    evidence: &'static str,
+}
+
+pub(super) fn offers_dye(body: Body, id: u32) -> bool {
+    scalp_catalogue()
+        .iter()
+        .any(|item| !item.style && item.evidence == "menu" && item.body == body && item.item == id)
 }
 
 fn scalp_catalogue() -> &'static [ScalpChoice] {
@@ -30,7 +37,7 @@ fn scalp_catalogue() -> &'static [ScalpChoice] {
             .filter(|line| !line.starts_with('#'))
             .map(|line| {
                 let parts: Vec<_> = line.split('\t').collect();
-                let [body, kind, id, name] = parts.as_slice() else {
+                let [body, kind, id, name, evidence] = parts.as_slice() else {
                     panic!("salon catalogue columns");
                 };
                 ScalpChoice {
@@ -45,7 +52,11 @@ fn scalp_catalogue() -> &'static [ScalpChoice] {
                         _ => unreachable!("salon category"),
                     },
                     item: u32::from_str_radix(id, 16).expect("salon item ID"),
-                    name,
+                    name: if *evidence == "fit" {
+                        super::kits().get(&u32::from_str_radix(id, 16).unwrap())
+                            .map_or(*name, |kit| kit.name)
+                    } else { *name },
+                    evidence,
                 }
             })
             .collect()
@@ -591,7 +602,7 @@ impl Panel {
     pub(super) fn show_scalp(&mut self, ui: &mut egui::Ui, save: &mut Save, body: Body) -> bool {
         let open = std::mem::take(&mut self.open_salon).then_some(true);
         egui::CollapsingHeader::new("Salon purchases").open(open).show(ui, |ui| {
-            ui.weak("Choose a purchased hairstyle or dye to update this character’s wardrobe and story looks.");
+            ui.weak("Changes the wardrobe and story looks. Model fits and extra dyes have no confirmed shop listing for this character.");
             ui.add(egui::TextEdit::singleline(&mut self.scalp_filter).hint_text("Find a salon style or colour…"));
             let needle = self.scalp_filter.trim().to_lowercase();
             let mut chosen = self.style_grid(ui, body, &needle);
@@ -605,7 +616,12 @@ impl Panel {
                         }
                         let duplicate = choices.iter().filter(|row| row.name == choice.name).take(2).count() > 1;
                         let label = if duplicate { format!("{} · {:08X}", choice.name, choice.item) } else { choice.name.to_owned() };
-                        if ui.button(label).clicked() {
+                        let suffix = match choice.evidence {
+                            "palette" => " · Extra dye",
+                            "fit" => " · Model fit",
+                            _ => "",
+                        };
+                        if ui.button(format!("{label}{suffix}")).clicked() {
                             chosen = Some(choice);
                             ui.close_menu();
                         }
@@ -661,10 +677,10 @@ mod tests {
     fn scalp_catalogue_covers_both_characters_with_known_worn_kits() {
         let catalog = scalp_catalogue();
         for (body, style, count) in [
-            (Body::Lucia, true, 96),
-            (Body::Lucia, false, 52),
+            (Body::Lucia, true, 102),
+            (Body::Lucia, false, 79),
             (Body::Jason, true, 130),
-            (Body::Jason, false, 62),
+            (Body::Jason, false, 79),
         ] {
             let entries: Vec<_> = catalog
                 .iter()
@@ -674,6 +690,8 @@ mod tests {
             assert_eq!(entries.len(), count);
             for entry in entries {
                 assert!(ids.insert(entry.item));
+                assert!(matches!(entry.evidence, "menu" | "fit" | "palette"));
+                assert!(entry.evidence == "menu" || (entry.evidence == "fit") == style);
                 assert!(if style {
                     face_kits::is_scalp_style(entry.item)
                 } else {
@@ -684,11 +702,25 @@ mod tests {
     }
 
     #[test]
+    fn salon_stock_writes_only_the_chosen_inventory_slot_and_reopens() {
+        let original = Save::load(include_bytes!("../fixtures/appearance-story.jsav")).unwrap();
+        for item in scalp_catalogue() {
+            let body = item.body;
+            let other = if body == Body::Jason { Body::Lucia } else { Body::Jason };
+            let (slot, keep) = if item.style { (SCALP_STYLE, SCALP_COLOUR) } else { (SCALP_COLOUR, SCALP_STYLE) };
+            let mut staged = original.clone();
+            apply_scalp(&mut staged, item).unwrap();
+            let reopened = Save::load(&staged.bytes()).unwrap();
+            assert_eq!(current_item(&reopened, body, slot).unwrap(), Some(item.item));
+            for (who, key) in [(body, keep), (other, slot), (other, keep)] {
+                assert_eq!(current_item(&reopened, who, key).unwrap(), current_item(&original, who, key).unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn recolours_all_four_existing_shades_without_adding_a_missing_item_kit() {
-        let style = serde_json::from_str::<Value>(include_str!("../assets/face-kits.json")).unwrap()
-            ["styles"][0]
-            .as_u64()
-            .unwrap() as u32;
+        let style = scalp_catalogue().iter().find(|item| item.style && item.body == Body::Lucia).unwrap().item;
         let before = &COLOURS[0];
         let after = &COLOURS[2];
         let mut kits: Vec<_> = std::iter::once(style)

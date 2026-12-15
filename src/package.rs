@@ -577,7 +577,10 @@ fn story_name(name: &str) -> bool {
 }
 
 const EXAMPLES: &[&[u8]] = &[
-    include_bytes!("../fixtures/wallet-story.jsav"),
+    include_bytes!("../fixtures/appearance-story.jsav"),
+    include_bytes!("../fixtures/garage-full.jsav"),
+    include_bytes!("../fixtures/wardrobe-equipped-story.jsav"),
+    include_bytes!("../fixtures/studio-wallet.jsav"),
     include_bytes!("../fixtures/completion-story.jsav"),
     include_bytes!("../fixtures/armory-story.jsav"),
     include_bytes!("../fixtures/character-story.jsav"),
@@ -589,9 +592,19 @@ const EXAMPLES: &[&[u8]] = &[
 
 // Real slots with different section counts can skip the full fixture check.
 fn possible_sample(bytes: &[u8]) -> bool {
-    EXAMPLES
-        .iter()
-        .any(|sample| bytes.get(8..16) == Some(&sample[8..16]))
+    let Some(header) = bytes.get(8..16) else {
+        return false;
+    };
+    EXAMPLES.iter().any(|sample| header == &sample[8..16])
+        || matches!(
+            header,
+            [3, 0, 0, 0, 1, 0, 0, 0]
+                | [3, 0, 0, 0, 2, 0, 0, 0]
+                | [4, 0, 0, 0, 0, 0, 0, 0]
+                | [4, 0, 0, 0, 1, 0, 0, 0]
+                | [7, 0, 0, 0, 2, 0, 0, 0]
+                | [8, 0, 0, 0, 1, 0, 0, 0]
+        )
 }
 
 #[derive(PartialEq, Eq)]
@@ -626,21 +639,45 @@ fn sample_key(save: &crate::save::Save) -> Option<SampleKey> {
     })
 }
 
+// Keep previously exported practice slots out of console transfers even after
+// replacing the bundled demos. Only irreversible synthetic identity hashes remain.
+fn is_earlier_demo(key: &SampleKey) -> bool {
+    const IDENTITIES: &[&str] = &[
+        "2b4517387a2c58ebea72bc23b803e63fb39570e47b1255d457a58430624342c1",
+        "4c403b43d56fb2aadb9a7dab7d53fe67797dc1c590889a43d5deae3cb0fae8f1",
+        "6591464cab0133b2915fe92df3c2ab7155b28196b12320ca36faa56e222243c6",
+        "bac6eb301f308a60633b2fd6d39d5ddc482566754331e9efe9483a8f69e9579e",
+        "c9c2f9f736200d27c43601b44d23f1349c98159ca631cb121c8810a9703006e7",
+        "d9c34436c2956a3792d2ce54bfdfa2205567a1172e6200960019d11ac65e6a38",
+        "db7396bbebfc51a345fc7f88fab10f5ca66af8837bed21473a6f8990c8f55dba",
+        "ff5b85a2b41ec7ea614b174e46382e960d2510e21a6f33d6d416a8499ebabea3",
+    ];
+    let mut hash = Sha256::new();
+    hash.update(key.section.to_le_bytes());
+    hash.update(key.digest);
+    for id in key.root_items.iter().flatten() {
+        hash.update(id.to_le_bytes());
+    }
+    IDENTITIES.contains(&format!("{:x}", hash.finalize()).as_str())
+}
+
 fn bundled_sample(save: &crate::save::Save) -> bool {
     static KEYS: OnceLock<Vec<SampleKey>> = OnceLock::new();
     let Some(key) = sample_key(save) else {
         return false;
     };
-    KEYS.get_or_init(|| {
-        EXAMPLES
-            .iter()
-            .map(|bytes| {
-                sample_key(&crate::save::Save::load(bytes).expect("bundled JSAV"))
-                    .expect("bundled sample identity")
+    is_earlier_demo(&key)
+        || KEYS
+            .get_or_init(|| {
+                EXAMPLES
+                    .iter()
+                    .map(|bytes| {
+                        sample_key(&crate::save::Save::load(bytes).expect("bundled JSAV"))
+                            .expect("bundled sample identity")
+                    })
+                    .collect()
             })
-            .collect()
-    })
-    .contains(&key)
+            .contains(&key)
 }
 
 fn safe_path(name: &str) -> bool {
@@ -785,7 +822,7 @@ fn visit_sfo(raw: &[u8], mut visit: impl FnMut(&[u8], usize, &[u8]) -> Option<()
 mod tests {
     use super::*;
 
-    const ORIGINAL: &[u8] = include_bytes!("../fixtures/wallet-story.jsav");
+    const ORIGINAL: &[u8] = include_bytes!("../fixtures/studio-wallet.jsav");
     const EARLIER: i64 = 1796609160;
     const LATER_MEMBER: &str = "second/SARC0000";
     const TARGET_MEMBER: &str = "first/SARC0004";
@@ -835,6 +872,36 @@ mod tests {
         zip.start_file("extra/unchanged.dat", options).unwrap();
         zip.write_all(b"exact\0companion").unwrap();
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn all_synthetic_slots_are_detected_after_a_cash_edit() {
+        for bytes in EXAMPLES {
+            let mut save = crate::save::Save::load(bytes).unwrap();
+            assert!(possible_sample(bytes) && bundled_sample(&save));
+            save.set_cash("jason", 1793).unwrap();
+            let reopened = crate::save::Save::load(&save.bytes()).unwrap();
+            assert!(possible_sample(&save.bytes()) && bundled_sample(&reopened));
+        }
+    }
+
+    #[test]
+    fn pre_migration_wardrobe_identity_is_still_protected() {
+        let mut old = SampleKey {
+            section: 0xdbf71c51,
+            digest: [
+                176, 134, 170, 67, 6, 59, 215, 213, 59, 165, 32, 163, 200, 41, 154, 75, 226, 95,
+                182, 191, 135, 34, 44, 148, 113, 150, 90, 143, 136, 113, 213, 147,
+            ],
+            root_items: [
+                [6840123417635586049, 6840123417635586148],
+                [6840123417635586049, 6840123417635586198],
+            ],
+        };
+        assert!(possible_sample(b"JSAV\x03\0\0\0\x04\0\0\0\0\0\0\0"));
+        assert!(is_earlier_demo(&old));
+        old.root_items[1][1] += 1;
+        assert!(!is_earlier_demo(&old));
     }
 
     #[test]

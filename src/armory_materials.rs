@@ -2,11 +2,13 @@
 //! quantity-one main-list rows below the particular weapon's base kit. They use
 //! distinct slots. The reference grants these rows unselected. VIce's selection
 //! follows the active flags observed in story saves. Additional game-labelled
-//! finishes and construction variants come from itemcatalog and gamenames in
-//! the same release. Their compatibility is per weapon, base kit and slot.
+//! construction variants and channel display numbers
+//! retain their prior attribution. Native groups define finish and color eligibility.
 //! Coating and color channel numbers are local display labels. Construction
 //! names come from matching the game's weaponmod part names on that model and
 //! slot. Both the stock kit and any changed rows are rechecked on apply.
+//! Palette choices follow native profile groups, observed save channels and
+//! localized game labels. RGB samples are unlit values, not rendered previews.
 use super::*;
 use std::collections::HashMap;
 
@@ -52,13 +54,147 @@ fn surfaces() -> &'static Surfaces {
             .expect("packaged weapon surface catalogue")
     })
 }
-fn catalog() -> &'static [Preset] {
-    static DATA: OnceLock<Vec<Preset>> = OnceLock::new();
+type Profiles = BTreeMap<(u32, u32, u32), Vec<Preset>>;
+fn catalog() -> &'static Profiles {
+    #[derive(Deserialize)]
+    struct Group {
+        slot: u32,
+        profiles: Vec<[u32; 2]>,
+        items: Vec<u32>,
+    }
+    static DATA: OnceLock<Profiles> = OnceLock::new();
     DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/armory-materials.json"))
-            .expect("packaged metal and camo presets")
+        let names: HashMap<u32, String> =
+            serde_json::from_str(include_str!("../assets/palette-titles.json"))
+                .expect("packaged palette titles");
+        let groups: Vec<Group> =
+            serde_json::from_str(include_str!("../assets/palette-groups.json"))
+                .expect("native palette groups");
+        let mut result = Profiles::new();
+        for Group { slot, profiles, items } in groups {
+            for [model, kit] in profiles {
+                let entries = items.iter().map(|&id| Preset {
+                    model, kit, slot, id,
+                    label: names[&id].clone(),
+                }).collect();
+                assert!(result.insert((model, kit, slot), entries).is_none());
+            }
+        }
+        result
     })
 }
+
+fn colors(id: u32) -> Option<[u32; 2]> {
+    static VALUES: OnceLock<HashMap<u32, [u32; 2]>> = OnceLock::new();
+    VALUES.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/palette-rgb.json"))
+            .expect("packaged palette colors")
+    }).get(&id).copied()
+}
+
+#[derive(Deserialize)]
+struct ChannelGroup {
+    slot: u32,
+    kind: SurfaceKind,
+    channel: u8,
+    profiles: Vec<[u32; 2]>,
+    items: Vec<(u32, String, String)>,
+}
+
+fn channel_groups() -> &'static [ChannelGroup] {
+    static DATA: OnceLock<Vec<ChannelGroup>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/palette-channels.json"))
+            .expect("game palette channels")
+    })
+}
+
+// Reuse the same labels across all eligible profiles.
+struct ChannelMenu {
+    profiles: BTreeSet<[u32; 2]>,
+    labels: BTreeMap<u32, String>,
+}
+fn channel_menus() -> &'static BTreeMap<u32, ChannelMenu> {
+    static DATA: OnceLock<BTreeMap<u32, ChannelMenu>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let mut out = BTreeMap::new();
+        for group in channel_groups() {
+            assert!(group.channel < 6 && surfaces().slots[&group.slot].kind == group.kind);
+            let mut labels = BTreeMap::new();
+            for (id, name, note) in &group.items {
+                let mut title = if !name.is_empty() {
+                    name.clone()
+                } else {
+                    let [a, _] = colors(*id).expect("missing native shade");
+                    format!("{} #{a:06X}", color_family(a))
+                };
+                if !note.is_empty() {
+                    title.push_str(" \u{b7} ");
+                    title.push_str(note);
+                }
+                assert!(labels.insert(*id, title).is_none());
+            }
+            let profiles = group.profiles.iter().copied().collect();
+            assert!(out.insert(group.slot, ChannelMenu { profiles, labels }).is_none());
+        }
+        out
+    })
+}
+
+// Simple navigation aid for unlabeled colors. The actual hex value stays visible.
+fn color_family(rgb: u32) -> &'static str {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let (r,g,b) = (f32::from(r),f32::from(g),f32::from(b));
+    let peak = r.max(g).max(b);
+    let span = peak - r.min(g).min(b);
+    if peak < 32. { return "Black"; }
+    if span < peak * 0.10 {
+        return if peak > 224. { "White" } else { "Gray" };
+    }
+    let hue = if r == peak { (g-b)/span }
+        else if g == peak { 2. + (b-r)/span } else { 4. + (r-g)/span };
+    match (hue.rem_euclid(6.) * 60.) as u16 {
+        0..=16 | 345.. => "Red",
+        17..=45 if peak < 165. => "Brown",
+        17..=45 => "Orange",
+        46..=69 => "Yellow",
+        70..=159 => "Green",
+        160..=194 => "Teal",
+        195..=256 => "Blue",
+        257..=304 => "Purple",
+        _ => "Pink",
+    }
+}
+
+fn color_bar(ui: &egui::Ui, rect: egui::Rect, [a, b]: [u32; 2]) {
+    if rect.width() < 16. { return; }
+    let x = rect.center().x;
+    for (start, end, rgb) in [(rect.left()+5., x, a), (x, rect.right()-5., b)] {
+        let strip = egui::Rect::from_min_max(
+            egui::pos2(start, rect.bottom()-5.), egui::pos2(end, rect.bottom()-2.));
+        ui.painter().rect_filled(strip, 0., egui::Color32::from_rgb(
+            (rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
+    }
+}
+
+const PAGE_SIZE: usize = 16;
+fn page_range(ui: &mut egui::Ui, page: &mut usize, count: usize) -> std::ops::Range<usize> {
+    let last = count.saturating_sub(1) / PAGE_SIZE;
+    *page = (*page).min(last);
+    if last != 0 {
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(*page > 0, egui::Button::new("Previous")).clicked() {
+                *page -= 1;
+            }
+            if ui.add_enabled(*page < last, egui::Button::new("Next")).clicked() {
+                *page += 1;
+            }
+            ui.weak(format!("{} of {}  /  {count} choices", *page + 1, last + 1));
+        });
+    }
+    *page * PAGE_SIZE..count.min((*page + 1) * PAGE_SIZE)
+}
+
 fn channel(slot: u32) -> &'static str {
     match slot {
         METAL => "Metal finish",
@@ -110,18 +246,22 @@ fn presets(
     w: &WeaponInstance,
     kit: &Component,
     slot: u32,
-) -> impl Iterator<Item = &'static Preset> {
+) -> impl Iterator<Item = (u32, &'static str)> {
     let model = w.id;
     let base = kit.id;
-    catalog()
-        .iter()
-        .chain(surfaces().presets.iter())
-        .filter(move |p| p.model == model && p.kit == base && p.slot == slot)
+    let shared = channel_menus().get(&slot)
+        .filter(|menu| menu.profiles.contains(&[model,base]));
+    catalog().get(&(model, base, slot)).into_iter().flatten()
+        .chain(surfaces().presets.iter()
+            .filter(move |p| p.model == model && p.kit == base && p.slot == slot))
+        .map(|p| (p.id, p.label.as_str()))
+        .chain(shared.into_iter().flat_map(|menu| menu.labels.iter())
+            .map(|(&key, value)| (key, value.as_str())))
 }
 fn item_label(w: &WeaponInstance, kit: &Component, slot: u32, id: u32) -> String {
     presets(w, kit, slot)
-        .find(|p| p.id == id)
-        .map(|p| p.label.clone())
+        .find_map(|(key, label)| (key == id).then(|| label.to_owned()))
+        .or_else(|| channel_menus().get(&slot)?.labels.get(&id).cloned())
         .or_else(|| {
             surfaces()
                 .presets
@@ -204,7 +344,7 @@ fn plan_with_saved(
     let owned = rows.iter().find(|c| Some(c.id) == to).map(|c| c.guid);
     let donor = if let Some(id) = to
         && owned.is_none()
-        && !presets(w, kit, slot).any(|p| p.id == id)
+        && !presets(w, kit, slot).any(|(key, _)| key == id)
     {
         Some(
             *saved
@@ -346,14 +486,50 @@ pub(in crate::armory) fn apply_material(
     Ok(())
 }
 
+// Include owned variants even when the catalogue has no preset for this kit.
+// A shared finish stays on the kit. Never synthesize a per-part metal ID.
+fn editable_channels(w: &WeaponInstance, kit: &Component, saved: &SavedChoices) -> Vec<u32> {
+    let mut slots = vec![METAL, CAMO];
+    slots.extend(surfaces().slots.keys().copied());
+    slots.retain(|&slot| {
+        let has_choice = presets(w, kit, slot).next().is_some()
+            || saved.keys().any(|(s, _)| *s == slot);
+        let mut owned = w.components.iter().filter(|c| c.parent == kit.guid && c.slot == slot);
+        if surfaces().slots.get(&slot).is_some_and(|d| d.kind == SurfaceKind::Construction) {
+            let fitted = owned.clone().any(|c| c.equipped);
+            fitted && (has_choice || owned.count() > 1)
+        } else {
+            has_choice || owned.next().is_some()
+        }
+    });
+    slots.sort_by_key(|&id| {
+        let rank = match id {
+            METAL => 0, CAMO => 1,
+            _ => match surfaces().slots[&id].kind {
+                SurfaceKind::Construction => 2, SurfaceKind::Coating => 3, SurfaceKind::Pigment => 4,
+            }
+        };
+        (rank, channel(id), id)
+    });
+    slots
+}
+
 #[derive(Default)]
 pub(in crate::armory) struct Materials {
     pending: Option<(MaterialChange, String)>,
+    source: Option<u64>,
     selected_channel: Option<u32>,
     query: String,
+    page: usize,
     scroll_to_review: bool,
 }
 impl Materials {
+    pub(in crate::armory) fn clear_pending(&mut self) {
+        self.pending = None;
+        self.scroll_to_review = false;
+        self.query.clear();
+        self.page = 0;
+    }
     pub(in crate::armory) fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -415,71 +591,66 @@ impl Materials {
             &view.other_character_guns,
             &mut saved,
         );
-        ui.weak(if kit.installed() {
-            "Applies to the active base kit."
-        } else {
-            "Edits the stored base kit. Its appearance is visible when that kit is active."
-        });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .desired_width(ui.available_width().min(340.))
-                .hint_text("Filter finishes by name…"),
-        );
-        for slot in [METAL, CAMO] {
-            crate::studio_ui::surface(11).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.strong(channel(slot));
-                self.show_options(ui, w, kit, slot, &saved, pending);
+        if self.source != Some(w.guid) {
+            self.source = Some(w.guid);
+            self.selected_channel = None;
+            self.query.clear();
+            self.page = 0;
+        }
+        if !kit.installed() {
+            ui.colored_label(crate::studio_ui::PINK, "This kit is stored. Its finishes appear only when active.");
+        }
+        let channels = editable_channels(w, kit, &saved);
+        if channels.is_empty() {
+            ui.weak("No separate finish options found for this copy.");
+            return None;
+        }
+        let mut slot = self.selected_channel.filter(|s| channels.contains(s)).unwrap_or(channels[0]);
+        let columns = ((ui.available_width() / 178.).floor() as usize).clamp(1, 4);
+        for group in channels.chunks(columns) {
+            ui.columns(columns, |cols| {
+                for (&id, col) in group.iter().zip(cols) {
+                    let current = match rows_for(w, kit, id) {
+                        Ok(rows) => rows.iter().find(|r| r.equipped).map_or_else(
+                            || "Base appearance".to_owned(), |r| item_label(w, kit, id, r.id)),
+                        Err(_) => "Check saved values".to_owned(),
+                    };
+                    let active = id == slot;
+                    let label = channel(id);
+                    let button = egui::Button::new(egui::RichText::new(label)
+                        .color(if active {crate::studio_ui::SKY} else {crate::studio_ui::WHITE}))
+                        .selected(active).truncate();
+                    if col.add_sized([col.available_width(),30.],button).on_hover_text(label).clicked() {
+                        slot = id;
+                        self.query.clear();
+                        self.page = 0;
+                    }
+                    col.add(egui::Label::new(egui::RichText::new(&current).size(13.)
+                        .color(crate::studio_ui::MUTED)).truncate()).on_hover_text(&current);
+                }
             });
         }
-        let mut channels: Vec<_> = surfaces()
-            .slots
-            .iter()
-            .filter(|(slot, definition)| {
-                let has_preset = presets(w, kit, **slot).next().is_some();
-                let owned = w
-                    .components
-                    .iter()
-                    .filter(|c| c.parent == kit.guid && c.slot == **slot);
-                if definition.kind == SurfaceKind::Construction {
-                    has_preset && owned.into_iter().any(|c| c.equipped)
-                } else {
-                    has_preset || owned.count() > 0 || saved.keys().any(|(s, _)| s == *slot)
-                }
-            })
-            .map(|(&slot, _)| slot)
-            .collect();
-        if !channels.is_empty() {
-            channels.sort_by_key(|slot| (channel(*slot), *slot));
-            let mut slot = self
-                .selected_channel
-                .filter(|s| channels.contains(s))
-                .unwrap_or(channels[0]);
-            ui.separator();
-            ui.strong("Coatings, colors & part materials");
+        self.selected_channel = Some(slot);
+        crate::studio_ui::surface(10).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.label("Change");
-                egui::ComboBox::from_id_salt(("weapon_surface", w.guid))
-                    .width((ui.available_width() - 24.).clamp(90., 250.))
-                    .truncate()
-                    .selected_text(channel(slot))
-                    .show_ui(ui, |ui| {
-                        for id in channels {
-                            ui.selectable_value(&mut slot, id, channel(id));
-                        }
-                    });
+                ui.strong(channel(slot));
+                if ui.add(egui::TextEdit::singleline(&mut self.query)
+                    .desired_width(155.).hint_text("Name, ID or #RGB")).changed() {
+                    self.page = 0;
+                }
+                if !self.query.is_empty() && ui.button("Clear").clicked() {
+                    self.query.clear();
+                    self.page = 0;
+                }
             });
-            self.selected_channel = Some(slot);
-            match surfaces().slots[&slot].kind {
-                SurfaceKind::Construction => {
-                    ui.weak("Replaces the fitted part. Its shape may also change.");
-                }
-                _ => {
-                    ui.weak("The save stores these channels separately. Their exact areas on the model are unverified.");
-                }
-            }
+            ui.weak(match surfaces().slots.get(&slot).map(|d|d.kind) {
+                Some(SurfaceKind::Construction) => "A material variant can also change the shape of this part.",
+                Some(_) => "Separate saved color or coating. Its exact location is unverified.",
+                None => "Shared across this kit. Other copies stay unchanged.",
+            });
             self.show_options(ui, w, kit, slot, &saved, pending);
-        }
+        });
         None
     }
     fn show_options(
@@ -503,15 +674,15 @@ impl Materials {
             || "Base appearance".into(),
             |id| item_label(w, kit, slot, id),
         );
-        ui.label(format!("Current · {current}"));
+        ui.label(format!("Current Â· {current}"));
         let mut choices: BTreeMap<u32, String> = presets(w, kit, slot)
-            .map(|p| (p.id, p.label.clone()))
+            .map(|(key, label)| (key, label.to_owned()))
             .collect();
         for (&(s, id), donor) in saved {
             if s == slot && !rows.iter().any(|r| r.id == id) {
                 choices.entry(id).or_insert_with(|| {
                     format!(
-                        "{} · from {}",
+                        "{} Â· from {}",
                         item_label(w, kit, slot, id),
                         OWNER[donor.owner]
                     )
@@ -540,31 +711,53 @@ impl Materials {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
-        let mut found = false;
-        ui.horizontal_wrapped(|ui| {
-            let can_clear = !surfaces()
-                .slots
-                .get(&slot)
-                .is_some_and(|s| s.kind == SurfaceKind::Construction);
-            for (id, label) in can_clear
-                .then(|| (None, "Base appearance".to_owned()))
-                .into_iter()
-                .chain(sorted.into_iter().map(|(id, l)| (Some(id), l)))
-            {
+        let can_clear = !surfaces().slots.get(&slot)
+            .is_some_and(|s| s.kind == SurfaceKind::Construction);
+        let matches: Vec<_> = can_clear.then(|| (None, "Base appearance".to_owned()))
+            .into_iter()
+            .chain(sorted.into_iter().map(|(id, label)| (Some(id), label)))
+            .filter_map(|(id, label)| {
                 let label = match id {
-                    Some(id) if collisions.contains(&label) => format!("{label} · {id:08X}"),
+                    Some(id) if collisions.contains(&label) => format!("{label} \u{b7} {id:08X}"),
                     _ => label,
                 };
-                if !terms.is_empty()
-                    && !terms.iter().all(|word| label.to_lowercase().contains(word))
-                {
-                    continue;
+                if !terms.is_empty() {
+                    let mut text = label.to_lowercase();
+                    if let Some([a,b]) = id.and_then(colors) {
+                        text.push_str(&format!(" #{a:06x} #{b:06x} {}", color_family(a).to_lowercase()));
+                    }
+                    let code = id.map(|n| format!("{n:08x}")).unwrap_or_default();
+                    if !terms.iter().all(|term| text.contains(term) || code.contains(term)) {
+                        return None;
+                    }
                 }
-                found = true;
-                let button = egui::Button::new(&label).wrap().selected(existing == id);
+                Some((id, label))
+            }).collect();
+        if matches.is_empty() {
+            ui.weak("No finishes match the filter.");
+            return;
+        }
+        let range = page_range(ui, &mut self.page, matches.len());
+        let visible = &matches[range];
+        if visible.iter().any(|(id, _)| id.and_then(colors).is_some()) {
+            ui.weak("Samples use game colors. Color families are estimates. Lighting can change the result.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            for &(id, ref label) in visible {
+                let pair = id.and_then(colors);
+                let mut button = egui::Button::new(label.as_str()).wrap().selected(existing == id);
+                if pair.is_some() {
+                    button = button.min_size(egui::vec2(0., 34.));
+                }
                 let response = ui.add_enabled(!pending && existing != id, button);
                 let response = if let Some(id) = id {
-                    response.on_hover_text(format!("Item {id:08X} · slot {slot:08X}"))
+                    let mut detail = format!("Item {id:08X} \u{b7} slot {slot:08X}");
+                    if let Some([a,b]) = pair {
+                        color_bar(ui, response.rect, [a,b]);
+                        detail.push_str(&format!("\n#{a:06X}"));
+                        if a != b { detail.push_str(&format!(" / #{b:06X}")); }
+                    }
+                    response.on_hover_text(detail)
                 } else {
                     response
                 };
@@ -579,7 +772,7 @@ impl Materials {
                     self.pending = Some((
                         change,
                         format!(
-                            "{} · {}\n{current} → {label}.{note}",
+                            "{} Â· {}\n{current} â†’ {label}.{note}",
                             name(w.id),
                             channel(slot)
                         ),
@@ -588,9 +781,6 @@ impl Materials {
                 }
             }
         });
-        if !found {
-            ui.weak("No finishes match the filter.");
-        }
     }
 }
 
@@ -649,6 +839,145 @@ mod tests {
             .map(|r| r.id)
             .collect::<Vec<_>>();
         assert_eq!(active, change.to.into_iter().collect::<Vec<_>>());
+    }
+    #[test]
+    fn colors_are_bound_to_ids_and_missing_data_stays_blank() {
+        assert_eq!(colors(5356917), Some([3357477; 2]));
+        assert_eq!(colors(0), None);
+        assert!(!catalog().contains_key(&(0, 0, CAMO)));
+        let tones = catalog().values().find(|items| items[0].slot == METAL).unwrap();
+        assert_eq!(tones.iter().filter(|p| colors(p.id).is_some()).count(), 24);
+        assert!(tones.iter().filter(|p| p.label == "Natural").all(|p| colors(p.id).is_none()));
+        assert!(tones.iter().any(|p| tones.iter().any(|q|
+            p.id != q.id && p.label == q.label && colors(p.id) != colors(q.id))));
+    }
+
+    #[test]
+    fn palette_pages_reach_every_item_and_clamp_after_filtering() {
+        for width in [240., 1024.] {
+            let ctx = egui::Context::default();
+            let _ = ctx.run(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(width, 1000.))),
+                ..Default::default()
+            }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut all = Vec::new();
+                    for mut page in 0..9 {
+                        all.extend(page_range(ui, &mut page, 130));
+                    }
+                    assert_eq!(all, (0..130).collect::<Vec<_>>());
+                    let mut page = 8;
+                    assert_eq!(page_range(ui, &mut page, 4), 0..4);
+                    assert_eq!(page, 0);
+                    assert_eq!(page_range(ui, &mut page, 0), 0..0);
+                    assert!(ui.min_rect().width() <= width);
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn palette_choices_rebuild_all_contexts_with_unique_labels_by_id() {
+        use sha2::{Digest, Sha256};
+        let mut rows = BTreeMap::new();
+        let mut groups = BTreeSet::new();
+        for p in catalog().values().flatten() {
+            assert!(matches!(p.slot, METAL | CAMO));
+            assert!(rows.insert((p.model, p.kit, p.slot, p.id), p.label.as_str()).is_none());
+            groups.insert((p.model, p.kit, p.slot));
+        }
+        assert_eq!((rows.len(), groups.len()), (8475, 101));
+        let mut digest = Sha256::new();
+        for ((model, kit, slot, id), name) in rows {
+            digest.update(format!("{model:08x}{kit:08x}{slot:08x}{id:08x} {name}\n"));
+        }
+        assert_eq!(format!("{:x}", digest.finalize()),
+            "acf8c2d7d17a8072411da784bfd2eb1e1624dd4da312be54a4e09fcd06cab2ab");
+    }
+    #[test]
+    fn channel_profiles_are_scoped_and_match_native_digest() {
+        use sha2::{Digest,Sha256};
+        let mut digest = Sha256::new();
+        let mut checked = BTreeSet::new();
+        assert_eq!(channel_menus().len(), 12);
+        let named = channel_groups()
+            .iter()
+            .filter(|group| group.kind == SurfaceKind::Pigment)
+            .flat_map(|group| &group.items)
+            .filter(|(_, name, _)| !name.is_empty())
+            .count();
+        assert_eq!(named, 208);
+        for g in channel_groups() {
+            let menu = &channel_menus()[&g.slot];
+            assert!(!menu.profiles.contains(&[0,0]));
+            for (id,name,note) in &g.items {
+                digest.update(format!("{:08x}{id:08x} {name}|{note}\n",g.slot));
+                if !name.is_empty() { assert!(menu.labels[id].starts_with(name)); }
+                else { assert!(colors(*id).is_some()); }
+            }
+            for &[m,k] in &g.profiles {
+                assert!(menu.profiles.contains(&[m,k]));
+                digest.update(format!("{m:08x}{k:08x}{:08x}\n",g.slot));
+                for id in menu.labels.keys() {
+                    assert!(checked.insert((m,k,g.slot,*id)));
+                }
+            }
+        }
+        assert_eq!(format!("{:x}",digest.finalize()),
+            "120f4d0940925dd38494bbced46535b827007c07a767661e5ec8f6c293b53d55");
+        assert_eq!(checked.len(),72035);
+        assert_eq!(color_family(0x00ffff),"Teal");
+        assert_eq!(color_family(0x000000),"Black");
+        assert_eq!(color_family(0xffffff),"White");
+        assert_eq!(color_family(0xff0080),"Pink");
+    }
+    #[test]
+    fn finish_selector_covers_every_catalogued_appearance_on_its_own_kit() {
+        let mut checked = BTreeSet::new();
+        let mut models_seen = BTreeSet::new();
+        let native = channel_groups().iter().flat_map(|group| {
+            group.profiles.iter().flat_map(move |&[model,kit]| {
+                group.items.iter().map(move |(id,label,_)| Preset {
+                    model,kit,slot:group.slot,id:*id,label:label.clone(),
+                })
+            })
+        }).collect::<Vec<_>>();
+        for entry in catalog().values().flatten().chain(&surfaces().presets).chain(&native) {
+            let mut w = WeaponInstance { id:entry.model, guid:1000, equipped:true, components:Vec::new() };
+            let recipe = models().recipes.iter().find(|r| r.id == w.id);
+            if let Some(recipe) = recipe.filter(|r| !r.tree.is_empty()) {
+                for (i, &(parent, id, slot, qty, equipped)) in recipe.tree.iter().enumerate() {
+                    w.components.push(Component {
+                        id, slot, guid: i as u64 + 1, parent: if parent < 0 { w.guid } else { parent as u64 + 1 },
+                        depth: if parent < 0 {1} else {2}, quantity:u64::from(qty), equipped, inherited:true, index:i
+                    });
+                }
+            } else {
+                // A profile can exist on an imported save even when the creation tree is empty.
+                if recipe.is_some() {
+                    assert_eq!((entry.model, entry.kit), (2625071102, 2523146967));
+                    assert!(base_kit(&w).is_none());
+                    assert!(plan(&w, entry.slot, Some(entry.id)).is_err());
+                }
+                assert!(matches!(entry.slot, METAL | CAMO) || channel_menus().contains_key(&entry.slot));
+                w.components.push(Component { id:entry.kit, slot:0, guid:1, parent:w.guid,
+                    depth:1, quantity:1, equipped:true, inherited:true, index:0 });
+            }
+            let kit = base_kit(&w).unwrap();
+            assert_eq!(kit.id,entry.kit);
+            let ids = editable_channels(&w,kit,&SavedChoices::new());
+            assert!(ids.contains(&entry.slot));
+            let rows = rows_for(&w,kit,entry.slot).unwrap();
+            if !rows.iter().any(|c|c.equipped && c.id==entry.id) {
+                let change=plan(&w,entry.slot,Some(entry.id)).unwrap();
+                assert_eq!((change.kit,change.slot,change.to), (kit.guid,entry.slot,Some(entry.id)));
+            }
+            models_seen.insert(entry.model);
+            checked.insert((entry.model,entry.kit,entry.slot,entry.id));
+        }
+        assert!(models_seen.len()>=55);
+        assert_eq!(checked.len(),catalog().values().map(Vec::len).sum::<usize>()+surfaces().presets.len()+native.len());
     }
     #[test]
     fn actual_component_construction_and_coating_roundtrip_on_only_one_copy() {
@@ -747,6 +1076,37 @@ mod tests {
         };
         assert!(apply(&mut wrong, 1, Action::Material(forged)).is_err());
         assert_eq!(wrong.bytes(), before.bytes());
+    }
+
+    #[test]
+    fn native_only_color_and_finish_reopen_and_undo_together() {
+        let (save, first, _, _, _) = super::super::tests::two_copies();
+        let source = Source::sample("New palette", &save.bytes()).unwrap();
+        let mut draft = Draft::load(&source, 0).unwrap();
+        let original = draft.save.bytes();
+        for (slot, family) in [(0x45302dec, "#"), (0x79f7931e, "Coatrez Gloss")] {
+            let instances = view(&draft.save, 1);
+            let w = instances.iter().find(|w| w.guid == first).unwrap();
+            let base = base_kit(w).unwrap();
+            let (id, title) = presets(w, base, slot).find(|(id,label)|
+                label.contains(family) && !w.components.iter().any(|r| r.id == *id)
+            ).unwrap();
+            let before = draft.save.clone();
+            let change = plan(w, slot, Some(id)).unwrap();
+            assert!(change.owned.is_none() && change.donor.is_none());
+            apply(&mut draft.save, 1, Action::Material(change)).unwrap();
+            draft.changed();
+            let reopened = Save::load(&draft.save.bytes()).unwrap();
+            assert_scoped(&before, &reopened, 1, change);
+            let rows = view(&reopened, 1);
+            let after = rows.iter().find(|w| w.guid == first).unwrap();
+            assert_eq!(item_label(after, base_kit(after).unwrap(), slot, id), title);
+            let wrong = WeaponInstance { id:0, guid:after.guid, equipped:true, components:Vec::new() };
+            assert!(!presets(&wrong, base, slot).any(|(key, _)| key == id));
+        }
+        draft.undo().unwrap();
+        draft.undo().unwrap();
+        assert_eq!(draft.save.bytes(), original);
     }
 
     #[test]
@@ -862,13 +1222,13 @@ mod tests {
                 );
             }
         }
-        click(&ctx, &mut panel, &mut s, "Extra Dark");
+        click(&ctx, &mut panel, &mut s, &format!("Extra Dark \u{b7} {METAL_ID:08X}"));
         assert!(panel.has_pending());
         assert_eq!(s.bytes(), before);
         click(&ctx, &mut panel, &mut s, "Discard selection");
         assert!(!panel.has_pending());
         assert_eq!(s.bytes(), before);
-        click(&ctx, &mut panel, &mut s, "Extra Dark");
+        click(&ctx, &mut panel, &mut s, &format!("Extra Dark \u{b7} {METAL_ID:08X}"));
         click(&ctx, &mut panel, &mut s, "Apply appearance to draft");
         assert!(!panel.has_pending());
         assert_ne!(s.bytes(), before);
@@ -878,6 +1238,7 @@ mod tests {
         assert_eq!(metal.iter().find(|c| c.equipped).unwrap().id, METAL_ID);
         let before_grip = s.clone();
         click(&ctx, &mut panel, &mut s, "Coating channel 1");
+        assert_eq!(s.bytes(), before_grip.bytes());
         click(&ctx, &mut panel, &mut s, "Pistol grip");
         click(&ctx, &mut panel, &mut s, "Standard Wood");
         assert!(panel.has_pending());

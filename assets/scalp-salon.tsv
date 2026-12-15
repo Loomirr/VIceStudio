@@ -1,341 +1,391 @@
-# Character, category, item and worn kit ID, and shop display name. Source and Git blob in CREDITS.md.
-L	style	fbe074e4	90s Beachy Waves
-L	style	41dd638c	Adorn Print
-L	style	88eb8e49	Adorn Print
-L	style	935c3e48	Beachy Waves
-L	style	a67523e5	Black
-L	style	69d7cbbd	Black Ear Web Buzz Cut
-L	style	1e259c1d	Black Paisley
-L	style	33c163f6	Black Paisley
-L	style	d3ec9fe9	Bleached Flames Buzz Cut
-L	style	2f59d6c2	Blonde Leopard Buzz Cut
-L	style	96d13416	Blue Dotty
-L	style	e8cb50f5	Braided Cornrows
-L	style	07f3877b	Bun & Asymmetrical Side Fringe
-L	style	fa00b62e	Bun & Forehead Curl
-L	style	1d013211	Buzz Cut
-L	style	ae3555cf	Cecilia Chop
-L	style	3bfaceda	Cedar
-L	style	78a96960	Cheetah Hearts Buzz Cut
-L	style	cd6ea270	Cherry Hearts
-L	style	5063c02a	Choppy Mullet
-L	style	4c3b26b0	Clasped Bun & Wavy Bangs
-L	style	8513909b	Cream Paisley
-L	style	947d308e	Cream Paisley
-L	style	b82fe78d	Curly High Bun & Center Part
-L	style	db36e947	Curly Pixie Cut
-L	style	877ba630	Dutch Braid Cornrows
-L	style	bd0ee48c	Dutch Braids
-L	style	0a04cd26	Flicked Bob & Top Braids
-L	style	27cb6724	Floral Bun & Wavy Framing
-L	style	8bfe8fc2	French Braid Updo
-L	style	8092d98e	Goddess Box Braids
-L	style	254bc70b	High Bun & MyMy Clip
-L	style	75e3010b	High Loose Bun & Wavy Framing
-L	style	dd5b5249	High Pinned Bun & Wavy Framing
-L	style	cc198669	High Ponytail & Loose Strands
-L	style	96aa2f0d	High Top Knot
-L	style	e2fdc745	High Top Knot & Bangs
-L	style	fe4ada00	High Top Ponytail & Baby Hair
-L	style	08fe0e70	Leopard Print
-L	style	304fc071	Leopard Print
-L	style	c03607ff	Leopard Print
-L	style	cdb118a2	Lilac-Brown 90s Beachy Waves
-L	style	655ef880	Long Bangs Pixie Cut
-L	style	c0c178e0	Long Braided Cornrows
-L	style	b85b7b98	Long Curly Ponytail
-L	style	c803c0b1	Long High-Volume Center Part
-L	style	bf9d1d54	Long Straight & Loose Bun
-L	style	04978c49	Long Straight Ponytail
-L	style	d037834b	Long Wavy & Choppy Bangs
-L	style	59a58b7f	Long Wavy & Loose Bun
-L	style	fdc422d2	Long Wavy & Side Braids
-L	style	1b4dbfc8	Long Wavy Side Part
-L	style	79c707cf	Loose Bun & Stray Curls
-L	style	f2dd4d8d	Messy Ponytail & Bangs
-L	style	57dca7c7	Pink Tiger Buzz Cut
-L	style	acbf2958	Pixie Cut
-L	style	0099fbbc	Platinum-Pink Ombré Straight Lob
-L	style	61adddbe	Rose High Twin Buns
-L	style	866e9471	Sage Paisley
-L	style	e177ac06	Shaggy Ear Tuck
-L	style	32e4d122	Short Ponytail & Bangs
-L	style	d5ce1398	Short Slick Back
-L	style	f37f3a4b	Short Straight Ponytail
-L	style	9321322f	Short Undercut High Ponytail
-L	style	f627ee5c	Shoulder Length Swept Back
-L	style	fc0bf729	Shoulder Length Textured Bob
-L	style	b213371a	Shoulder Length Wavy Side Part
-L	style	cad7df59	Side Part Curly Bob
-L	style	090ccd62	Sleek Braided Cornrows
-L	style	bf6ff707	Sleek Bun
-L	style	8fa094ef	Spiky Bun
-L	style	bd5de29f	Spiky Bun & Framing
-L	style	8f1ea0da	Spiky Twin Buns
-L	style	deea2f5c	Straight Bob
-L	style	e5b081a3	Straight Classic
-L	style	4c940760	Straight High Ponytail
-L	style	f1cc5e21	Straight Lob
-L	style	59a05b59	Straight Middle Part Clipped
-L	style	e69792b9	Straight Side Ponytail & Clip
-L	style	f83d3604	Straight Side Ponytail & Pin
-L	style	29bd2a5f	Taupe
-L	style	cfaef1ba	Thick Cornrows & Low Bun
-L	style	36daeace	Top Knot & Twist Framing
-L	style	eac54d48	Tousled Lob & Bangs
-L	style	419ffb4e	Two Hearts Buzz Cut
-L	style	9ab945d0	Undercut Curly Bob
-L	style	1435edb4	Undercut Pixie Cut
-L	style	990817b3	Voluminous Curls
-L	style	89a8d826	Voluminous Curly Lob
-L	style	0c517518	Wavy High Ponytail
-L	style	0532d9d4	Wavy High Ponytail & Braids
-L	style	e2796878	Wavy Pixie Cut
-L	style	a6beb8f3	Wavy Ponytail
-L	style	df486839	Wavy Side Part & Black Pin
-L	style	d5dc5561	Wavy Side Part & Gold Pin
-L	style	9121fb18	Wavy Topknot
-J	style	b54c9127	90s Preppy
-J	style	fbbf3287	Angular Lines Buzz Cut
-J	style	0ad3d798	Aqua Blue Twinkle Buzz Cut
-J	style	8efb448a	Backswept Mullet
-J	style	3cf07332	Backswept Spiky
-J	style	98834a42	Beachy Waves
-J	style	1037c777	Beaded Cornrows Fade
-J	style	9a1ff76a	Black Parallel Bars Faux Hawk
-J	style	e6a55669	Black Web Fade & Mohawk
-J	style	ab8f7bdd	Black Web Faux Hawk
-J	style	29c6bda7	Black-Blonde Ombré Web Skullet
-J	style	3f0a22d4	Bleached Cobra Faux Hawk
-J	style	7c47ae26	Bleached Flames Buzz Cut
-J	style	685f13e9	Bleached Geo Diamond Faux Hawk
-J	style	597b4e72	Bleached Mid Length Slick Back
-J	style	b3d8a9a3	Blonde Leopard Buzz Cut
-J	style	684bd597	Blonde-Brown Side Part Curtains
-J	style	c095a5d1	Blue Shooting Star Faux Hawk
-J	style	a4c2048e	Blue Snakeskin Buzz Cut
-J	style	c128c443	Blue Stars Buzz Cut
-J	style	6d1ee72f	Braided Cornrows
-J	style	b5c4cb2a	Braided Cornrows Top Knot
-J	style	28d014d8	Broken Line Faux Hawk
-J	style	1db87671	Buzz Cut
-J	style	6324c736	Caesar Cut
-J	style	43376406	Close Sides Tousled Quiff
-J	style	450d4aca	Cobra Buzz Cut
-J	style	2ee74408	Cornrows Fade
-J	style	cc9f8ab2	Crew Cut
-J	style	9a08ddde	Crew Cut & Light Spikes
-J	style	8bb23c23	Diamond Faux Hawk
-J	style	ebf192e4	Ear Web Buzz Cut
-J	style	282b1106	Elongated Star Buzz Cut
-J	style	7d4f9f5e	Faux Hawk
-J	style	c176c4e7	Flames Buzz Cut
-J	style	6dece159	Flat Top
-J	style	1fd12783	Flat Top Mullet
-J	style	963f2722	Flowing Off-Center Part
-J	style	5437de07	Fluoro Web Buzz Cut
-J	style	a0803a27	French Crop
-J	style	dbf7cd16	Front Swept Textured Faux Hawk
-J	style	edf796f8	Geometric Buzz Cut
-J	style	0666cda6	Graffiti Buzz Cut
-J	style	5ff9f58b	Green & Red Shards Buzz Cut
-J	style	e1040419	Green Scorpion Faux Hawk
-J	style	755eaf1b	High Fade Side Swept
-J	style	d710692a	Hot Rod Flames Buzz Cut
-J	style	cce8414e	Induction Cut
-J	style	448d8e9b	Intense Platinum Flat Top
-J	style	4d45ddc3	Intersected Line Faux Hawk
-J	style	a5e30dc0	Inverted Flames Buzz Cut
-J	style	cf1d6034	Jackals Buzz Cut
-J	style	34540d68	Jackals Faux Hawk
-J	style	4c4ecae2	Layered Flow
-J	style	8b49eecc	Light Blonde Wavy Spikes
-J	style	24100908	Line Design Buzz Cut
-J	style	c81a2fcb	Long Slick Back
-J	style	645aa814	Long Straight Ear Tuck
-J	style	4bccdd45	Long Straightened
-J	style	c3aec1fa	Long Wavy Ear Tuck
-J	style	ae3d0233	Messy Fringe Side Swept
-J	style	f002201b	Messy Mullet
-J	style	d4d9b2d2	Mid Fade Mohawk
-J	style	63b962ee	Mid Length Slick Back
-J	style	d6b0b4d1	Mid Length Wavy Ear Tuck
-J	style	73dc9fb7	Mullet Faux Hawk
-J	style	e13b8318	Neon Pink Brain Buzz Cut
-J	style	3a9d2ad2	Neon Yellow Web Buzz Cut
-J	style	08b64701	Orange & Yellow Tiger Buzz Cut
-J	style	19d15847	Pink & Blonde Mosaic Faux Hawk
-J	style	52aa6880	Pink Beams Faux Hawk
-J	style	8fedd572	Platinum Flames Buzz Cut
-J	style	99b2e8fc	Platinum Surgical Line Buzz Cut
-J	style	07ac3411	Platinum Twin Line Faux Hawk
-J	style	30d31103	Platinum Undercut Mullet
-J	style	e5ac8e82	Quad Line Faux Hawk
-J	style	25c88d91	Rainbow Kitsch Buzz Cut
-J	style	6a8a0aab	Rainbow Leopard Buzz Cut
-J	style	fc9ebb2e	Rainbow Sessanta Nove Buzz Cut
-J	style	6291e9e3	Red Angular Design Faux Hawk
-J	style	55ea8b7b	Red Braided Cornrows Top Knot
-J	style	30e2175c	Red Tiger Buzz Cut
-J	style	317da28b	Rose Buzz Cut
-J	style	49424d94	Scalp Web Buzz Cut
-J	style	1df8fc92	Sessanta Nove Buzz Cut
-J	style	43404776	Shaggy Mullet
-J	style	99f3dad5	Shaggy Rock Star
-J	style	e2e1e38b	Shaggy Side Fringe
-J	style	e8159104	Sharp Line Design Buzz Cut
-J	style	d8c4d7b9	Shaved Close Mohawk
-J	style	ae893a57	Short Slick Back
-J	style	aef8b93e	Short Undercut Pompadour
-J	style	e77f53fc	Side Part Curtains
-J	style	c973cdf1	Single Heart Buzz Cut
-J	style	a0fb660a	Skin Fade Buzz Cut
-J	style	4fb4048f	Skinny Box Braids
-J	style	3b76e107	Skullet
-J	style	a21a9b35	Slick Back Ear Tuck
-J	style	02a9c05c	Small Nick Buzz Cut
-J	style	481ccfc9	Snakeskin Buzz Cut
-J	style	c3b55dbd	Spiky Fringe Flick
-J	style	56d3ee57	Star Dazzle Buzz Cut
-J	style	c25487c9	Straight Quiff
-J	style	c8c8b6d7	Straight Rear Knot
-J	style	89d3bd7c	Straight Side Part
-J	style	4dc45c70	Subtle Stripes Buzz Cut
-J	style	d7c5362a	Surf Center Part
-J	style	2049fb9c	Surgical Line Buzz Cut
-J	style	a4058799	Surgical Line Close Buzz Cut
-J	style	3697b067	Surgical Line Faux Hawk
-J	style	d86ed7cb	Textured Bed Head
-J	style	5042810f	Textured Caesar Cut
-J	style	db488b59	Textured Spiky
-J	style	a16f66bc	Tied Box Braids
-J	style	8f309024	Tousled Caesar Cut
-J	style	2800ef5a	Tousled Quiff
-J	style	0776d216	Two-Tone Faux Hawk
-J	style	78a8f1d5	Undercut Side Part Quiff
-J	style	5b6e6ff1	Undercut Slick Back
-J	style	ab945cbe	Undercut Top Knot
-J	style	5b0c7950	Warm Platinum Mosaic Faux Hawk
-J	style	4fdcecf8	Wavy Center Part
-J	style	211ec1b3	Wavy Mullet
-J	style	1a89f2ea	Wavy Slick Back
-J	style	4471cc0f	White Dotted Faux Hawk
-J	style	16c26e5d	X Design Buzz Cut
-J	style	cf536098	Yellow Leopard Buzz Cut
-J	style	a5b50d5c	Zebra Stripes Buzz Cut
-J	style	90c24643	Zig Zag Faux Hawk
-J	style	ff092f84	Zigzag Cornrows
-L	colour	1f0805bf	Ash Blonde
-L	colour	416aca84	Ash Blonde
-L	colour	f9eb6d74	Bleach Blonde
-L	colour	de67b66d	Bleach Blonde Balayage
-L	colour	41dbfd38	Bleach Blonde Highlights
-L	colour	30940296	Blonde Balayage
-L	colour	22d3d80e	Bright Copper Brown
-L	colour	1184d696	Brown Ash
-L	colour	480737a0	Brown Balayage
-L	colour	c070c50c	Brown Highlights
-L	colour	4df17c18	Brown-Blonde Ombré
-L	colour	02f45b60	Chestnut Brown
-L	colour	de12559e	Copper Blonde
-L	colour	02851771	Copper Brown
-L	colour	9ceefe09	Copper Brown Highlights
-L	colour	a215192a	Dark Blonde
-L	colour	d456fdad	Dark Blonde-Brown Ombré
-L	colour	36b094f3	Dark Brown Balayage
-L	colour	d682827d	Dark Brown Variegated
-L	colour	afc035f6	Dark Strawberry Blonde
-L	colour	6478eda0	Dusty Pink & Brown
-L	colour	3cbfd9b5	Extra Light Blonde
-L	colour	cbb610ee	Golden Bleach Blonde
-L	colour	69e79daa	Golden Blonde
-L	colour	42a9a6b5	Intense Blonde Balayage
-L	colour	9eb901a1	Intense Brown Highlights
-L	colour	afa8b4c2	Intense Dark Brown
-L	colour	d085bcc8	Intense Jet Black
-L	colour	d04280bc	Intense Light Blonde
-L	colour	0106d882	Intense Orange
-L	colour	46d958d3	Intense Platinum
-L	colour	6fce18c7	Intense Red
-L	colour	09002d44	Jet Black
-L	colour	18661102	Light Blonde
-L	colour	fc48b3fd	Light Brown
-L	colour	6eb6a199	Light Brown Highlights
-L	colour	ec21f1bd	Light Copper Blonde
-L	colour	0e566bda	Lilac
-L	colour	5e3fe0ce	Lilac Blue
-L	colour	e82dc9f9	Medium Bleach Blonde
-L	colour	00186f21	Muted Platinum Rose
-L	colour	f1739e53	Pale Brown
-L	colour	fc93c855	Pastel Lilac
-L	colour	263707e6	Pastel Peach Blonde
-L	colour	2e1280d4	Pastel Pink
-L	colour	321a31ce	Pink-Blonde Ombré
-L	colour	6b5d21de	Platinum Blonde
-L	colour	c8a2dc68	Platinum-Brown Ombré
-L	colour	48a1c06f	Rose Gold Blonde
-L	colour	1121b4aa	Vivid Copper Brown
-L	colour	ccf95e21	Warm Brown Highlights
-L	colour	8f63638e	Warm Platinum
-J	colour	1f0805bf	Ash Blonde
-J	colour	58af07f4	Black-Blonde Ombré
-J	colour	f9eb6d74	Bleach Blonde
-J	colour	de67b66d	Bleach Blonde Balayage
-J	colour	41dbfd38	Bleach Blonde Highlights
-J	colour	30940296	Blonde Balayage
-J	colour	088f6611	Blonde-Brown Ombré
-J	colour	22d3d80e	Bright Copper Brown
-J	colour	88f3b695	Bright Pink
-J	colour	1184d696	Brown Ash
-J	colour	480737a0	Brown Balayage
-J	colour	c070c50c	Brown Highlights
-J	colour	fb564b9f	Brown with Blonde Highlights
-J	colour	4df17c18	Brown-Blonde Ombré
-J	colour	02f45b60	Chestnut Brown
-J	colour	de12559e	Copper Blonde
-J	colour	02851771	Copper Brown
-J	colour	9ceefe09	Copper Brown Highlights
-J	colour	a215192a	Dark Blonde
-J	colour	ca00e972	Dark Brown
-J	colour	36b094f3	Dark Brown Balayage
-J	colour	d682827d	Dark Brown Variegated
-J	colour	338d8b6a	Denim Blue
-J	colour	3cbfd9b5	Extra Light Blonde
-J	colour	800aef08	Faint Platinum Rose
-J	colour	cbb610ee	Golden Bleach Blonde
-J	colour	69e79daa	Golden Blonde
-J	colour	6b322b61	Golden Dark Blonde
-J	colour	e6b433d3	Green
-J	colour	302259c5	Intense Bleach Blonde
-J	colour	42a9a6b5	Intense Blonde Balayage
-J	colour	9eb901a1	Intense Brown Highlights
-J	colour	d085bcc8	Intense Jet Black
-J	colour	d04280bc	Intense Light Blonde
-J	colour	46d958d3	Intense Platinum
-J	colour	580efb3e	Intense Platinum
-J	colour	09002d44	Jet Black
-J	colour	18661102	Light Blonde
-J	colour	4ef34235	Light Blue
-J	colour	fc48b3fd	Light Brown
-J	colour	6eb6a199	Light Brown Highlights
-J	colour	ec21f1bd	Light Copper Blonde
-J	colour	5a3e1ae1	Light Green
-J	colour	5a9576b6	Magenta & Black
-J	colour	e82dc9f9	Medium Bleach Blonde
-J	colour	de15f555	Medium Red
-J	colour	ec17ada7	Mousy Dark Brown
-J	colour	8f2d6608	Muted Ash Blonde
-J	colour	474b29d9	Off Black
-J	colour	f1739e53	Pale Brown
-J	colour	2944b2bf	Pale Light Blonde
-J	colour	263707e6	Pastel Peach Blonde
-J	colour	e49d6de7	Pink
-J	colour	6b5d21de	Platinum Blonde
-J	colour	6e624bb7	Platinum Rose
-J	colour	c8a2dc68	Platinum-Brown Ombré
-J	colour	74bfad8b	Silver & Faint Blue
-J	colour	12647b3d	Strawberry Blonde
-J	colour	1121b4aa	Vivid Copper Brown
-J	colour	ccf95e21	Warm Brown Highlights
-J	colour	b8e9c6d3	Warm Dark Blonde
-J	colour	8f63638e	Warm Platinum
+# Body, category, inventory ID, name, evidence (menu, fit, palette)
+J	colour	de67b66d	Bleach Blonde Balayage	menu
+J	colour	1f0805bf	Blonde Ash	menu
+J	colour	88f3b695	Bright Pink	menu
+J	colour	c070c50c	Brown Highlights	menu
+J	colour	fb564b9f	Brown with Blonde Highlights	menu
+J	colour	02f45b60	Chestnut Brown	menu
+J	colour	02851771	Copper Brown	menu
+J	colour	3cbfd9b5	Extra Light Blonde	menu
+J	colour	6b322b61	Golden Dark Blonde	menu
+J	colour	cab3fbd3	Green	menu
+J	colour	302259c5	Intense Bleach Blonde	menu
+J	colour	d085bcc8	Intense Jet Black	menu
+J	colour	09002d44	Jet Black	menu
+J	colour	18661102	Light Blonde	menu
+J	colour	4ef34235	Light Blue	menu
+J	colour	fc48b3fd	Light Brown	menu
+J	colour	5a3e1ae1	Light Green	menu
+J	colour	de15f555	Medium Red	menu
+J	colour	474b29d9	Off Black	menu
+J	colour	e49d6de7	Pink	menu
+J	colour	6e624bb7	Platinum Rose	menu
+J	colour	c8a2dc68	Platinum-Brown Ombré	menu
+J	colour	1121b4aa	Vivid Copper Brown	menu
+J	colour	416aca84	Ash Blonde	palette
+J	colour	1dacd69d	Black Jet 002	palette
+J	colour	58af07f4	Black Ombre 001	palette
+J	colour	8f2d6608	Blonde Ash 001	palette
+J	colour	30940296	Blonde Balayage	palette
+J	colour	f9eb6d74	Blonde Balayage	palette
+J	colour	42a9a6b5	Blonde Balayage 001	palette
+J	colour	41dbfd38	Blonde Bleach 004	palette
+J	colour	cbb610ee	Blonde Bleach 005	palette
+J	colour	de12559e	Blonde Copper 000	palette
+J	colour	ec21f1bd	Blonde Copper 001	palette
+J	colour	b8e9c6d3	Blonde Dark 002	palette
+J	colour	088f6611	Blonde Dark 004	palette
+J	colour	2944b2bf	Blonde Light 001	palette
+J	colour	4df17c18	Blonde Light 003	palette
+J	colour	263707e6	Blonde Peach 000	palette
+J	colour	338d8b6a	Blue 003	palette
+J	colour	1184d696	Brown Ash	palette
+J	colour	480737a0	Brown Balayage 000	palette
+J	colour	36b094f3	Brown Balayage 001	palette
+J	colour	22d3d80e	Brown Copper 002	palette
+J	colour	ca00e972	Brown Dark 000	palette
+J	colour	ec17ada7	Brown Dark 003	palette
+J	colour	9ceefe09	Copper Brown Highlights	palette
+J	colour	a215192a	Dark Blonde Ombré	palette
+J	colour	d456fdad	Dark Blonde-Brown Ombré	palette
+J	colour	9eb901a1	Dark Brown Variegated	palette
+J	colour	d682827d	Dark Brown Variegated	palette
+J	colour	0892669c	Dark Chestnut Brown	palette
+J	colour	e6b433d3	Green 002	palette
+J	colour	f1739e53	Intense Brown Highlights	palette
+J	colour	afa8b4c2	Intense Dark Brown	palette
+J	colour	d04280bc	Intense Light Blonde	palette
+J	colour	0106d882	Intense Orange	palette
+J	colour	580efb3e	Intense Platinum	palette
+J	colour	6b5d21de	Intense Platinum	palette
+J	colour	0e566bda	Lilac	palette
+J	colour	5e3fe0ce	Lilac Blue	palette
+J	colour	5a9576b6	Magenta 001	palette
+J	colour	e82dc9f9	Medium Bleach Blonde	palette
+J	colour	12647b3d	Orange 000	palette
+J	colour	afc035f6	Orange 002	palette
+J	colour	6eb6a199	Pale Brown	palette
+J	colour	74bfad8b	Pastel Blue 000	palette
+J	colour	fc93c855	Pastel Lilac	palette
+J	colour	2e1280d4	Pastel Pink	palette
+J	colour	6478eda0	Pink 004	palette
+J	colour	321a31ce	Pink-Blonde Ombré	palette
+J	colour	46d958d3	Platinum Blonde	palette
+J	colour	00186f21	Platinum Rose 000	palette
+J	colour	800aef08	Platinum Rose 001	palette
+J	colour	8f63638e	Platinum Warm 000	palette
+J	colour	6fce18c7	Red 001	palette
+J	colour	48a1c06f	Rose Gold Blonde	palette
+J	colour	ccf95e21	Warm Brown Highlights	palette
+J	colour	69e79daa	Yellow 001	palette
+J	style	fbbf3287	Angular Lines Buzz Cut	menu
+J	style	0ad3d798	Aqua Blue Twinkle Buzz Cut	menu
+J	style	8efb448a	Backswept Mullet	menu
+J	style	3cf07332	Backswept Spiky	menu
+J	style	98834a42	Beachy Waves	menu
+J	style	1037c777	Beaded Cornrows Fade	menu
+J	style	e6a55669	Black Web Fade & Mohawk	menu
+J	style	7c47ae26	Bleached Flames Buzz Cut	menu
+J	style	b3d8a9a3	Blonde Leopard Buzz Cut	menu
+J	style	a4c2048e	Blue Snakeskin Buzz Cut	menu
+J	style	c128c443	Blue Stars Buzz Cut	menu
+J	style	6d1ee72f	Braided Cornrows	menu
+J	style	b5c4cb2a	Braided Cornrows Top Knot	menu
+J	style	28d014d8	Broken Line Faux Hawk	menu
+J	style	1db87671	Buzz Cut	menu
+J	style	6324c736	Caesar Cut	menu
+J	style	450d4aca	Cobra Buzz Cut	menu
+J	style	2ee74408	Cornrows Fade	menu
+J	style	cc9f8ab2	Crew Cut	menu
+J	style	9a08ddde	Crew Cut & Light Spikes	menu
+J	style	8bb23c23	Diamond Faux Hawk	menu
+J	style	ebf192e4	Ear Web Buzz Cut	menu
+J	style	282b1106	Elongated Star Buzz Cut	menu
+J	style	7d4f9f5e	Faux Hawk	menu
+J	style	c176c4e7	Flames Buzz Cut	menu
+J	style	6dece159	Flat Top	menu
+J	style	963f2722	Flowing Off-Center Part	menu
+J	style	5437de07	Fluoro Web Buzz Cut	menu
+J	style	a0803a27	French Crop	menu
+J	style	dbf7cd16	Front Swept Textured Faux Hawk	menu
+J	style	edf796f8	Geometric Buzz Cut	menu
+J	style	0666cda6	Graffiti Buzz Cut	menu
+J	style	e1040419	Green Scorpion Faux Hawk	menu
+J	style	755eaf1b	High Fade Side Swept	menu
+J	style	d710692a	Hot Rod Flames Buzz Cut	menu
+J	style	cce8414e	Induction Cut	menu
+J	style	448d8e9b	Intense Platinum Flat Top	menu
+J	style	4d45ddc3	Intersected Line Faux Hawk	menu
+J	style	a5e30dc0	Inverted Flames Buzz Cut	menu
+J	style	cf1d6034	Jackals Buzz Cut	menu
+J	style	4c4ecae2	Layered Flow	menu
+J	style	24100908	Line Design Buzz Cut	menu
+J	style	c81a2fcb	Long Slick Back	menu
+J	style	645aa814	Long Straight Ear Tuck	menu
+J	style	4bccdd45	Long Straightened	menu
+J	style	c3aec1fa	Long Wavy Ear Tuck	menu
+J	style	ae3d0233	Messy Fringe Side Swept	menu
+J	style	f002201b	Messy Mullet	menu
+J	style	d4d9b2d2	Mid Fade Mohawk	menu
+J	style	63b962ee	Mid Length Slick Back	menu
+J	style	d6b0b4d1	Mid Length Wavy Ear Tuck	menu
+J	style	73dc9fb7	Mullet Faux Hawk	menu
+J	style	e13b8318	Neon Pink Brain Buzz Cut	menu
+J	style	3a9d2ad2	Neon Yellow Web Buzz Cut	menu
+J	style	08b64701	Orange & Yellow Tiger Buzz Cut	menu
+J	style	52aa6880	Pink Beams Faux Hawk	menu
+J	style	8fedd572	Platinum Flames Buzz Cut	menu
+J	style	99b2e8fc	Platinum Surgical Line Buzz Cut	menu
+J	style	07ac3411	Platinum Twin Line Faux Hawk	menu
+J	style	25c88d91	Rainbow Kitsch Buzz Cut	menu
+J	style	fc9ebb2e	Rainbow Sessanta Nove Buzz Cut	menu
+J	style	30e2175c	Red Tiger Buzz Cut	menu
+J	style	49424d94	Scalp Web Buzz Cut	menu
+J	style	1df8fc92	Sessanta Nove Buzz Cut	menu
+J	style	e2e1e38b	Shaggy Side Fringe	menu
+J	style	e8159104	Sharp Line Design Buzz Cut	menu
+J	style	d8c4d7b9	Shaved Close Mohawk	menu
+J	style	ae893a57	Short Slick Back	menu
+J	style	aef8b93e	Short Undercut Pompadour	menu
+J	style	e77f53fc	Side Part Curtains	menu
+J	style	c973cdf1	Single Heart Buzz Cut	menu
+J	style	a0fb660a	Skin Fade Buzz Cut	menu
+J	style	4fb4048f	Skinny Box Braids	menu
+J	style	3b76e107	Skullet	menu
+J	style	a21a9b35	Slick Back Ear Tuck	menu
+J	style	02a9c05c	Small Nick Buzz Cut	menu
+J	style	481ccfc9	Snakeskin Buzz Cut	menu
+J	style	c3b55dbd	Spiky Fringe Flick	menu
+J	style	56d3ee57	Star Dazzle Buzz Cut	menu
+J	style	c25487c9	Straight Quiff	menu
+J	style	c8c8b6d7	Straight Rear Knot	menu
+J	style	89d3bd7c	Straight Side Part	menu
+J	style	4dc45c70	Subtle Stripes Buzz Cut	menu
+J	style	d7c5362a	Surf Center Part	menu
+J	style	2049fb9c	Surgical Line Buzz Cut	menu
+J	style	3697b067	Surgical Line Faux Hawk	menu
+J	style	d86ed7cb	Textured Bed Head	menu
+J	style	5042810f	Textured Caesar Cut	menu
+J	style	db488b59	Textured Spiky	menu
+J	style	a16f66bc	Tied Box Braids	menu
+J	style	8f309024	Tousled Caesar Cut	menu
+J	style	2800ef5a	Tousled Quiff	menu
+J	style	0776d216	Two-Tone Faux Hawk	menu
+J	style	78a8f1d5	Undercut Side Part Quiff	menu
+J	style	5b6e6ff1	Undercut Slick Back	menu
+J	style	ab945cbe	Undercut Top Knot	menu
+J	style	5b0c7950	Warm Platinum Mosaic Faux Hawk	menu
+J	style	4fdcecf8	Wavy Center Part	menu
+J	style	211ec1b3	Wavy Mullet	menu
+J	style	1a89f2ea	Wavy Slick Back	menu
+J	style	4471cc0f	White Dotted Faux Hawk	menu
+J	style	16c26e5d	X Design Buzz Cut	menu
+J	style	cf536098	Yellow Leopard Buzz Cut	menu
+J	style	a5b50d5c	Zebra Stripes Buzz Cut	menu
+J	style	ff092f84	Zigzag Cornrows	menu
+J	style	99f3dad5	Hair Bob 021 Curly L06 Non Sf M	fit
+J	style	317da28b	Hair Buzzcut 001 Straight L02 F02 Non N	fit
+J	style	5ff9f58b	Hair Buzzcut 001 Straight L02 F02 Non N	fit
+J	style	6a8a0aab	Hair Buzzcut 001 Straight L02 F02 Non N	fit
+J	style	a4058799	Hair Buzzcut 001 Straight L02 F02 Non N	fit
+J	style	55ea8b7b	Hair Cornrows 012 Braided L04 F01 Non N	fit
+J	style	684bd597	Hair Curtains 002 Straight L04 Non Sr M	fit
+J	style	597b4e72	Hair Eartuck 004 Straight L04 Non Sm P	fit
+J	style	8b49eecc	Hair Flow 017 Wavy L03 F03 Non M	fit
+J	style	b54c9127	Hair Flow 022 Straight L04 Non Sb N	fit
+J	style	19d15847	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	34540d68	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	3f0a22d4	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	6291e9e3	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	685f13e9	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	90c24643	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	9a1ff76a	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	ab8f7bdd	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	c095a5d1	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	e5ac8e82	Hair Fohawk 001 Wavy L03 F02 Sf P	fit
+J	style	43376406	Hair Fohawk 002 Straight L04 F03 Sm P	fit
+J	style	29c6bda7	Hair Mullet 002 Straight L06 F01 Sb M	fit
+J	style	30d31103	Hair Mullet 002 Straight L07 F02 Sf M	fit
+J	style	43404776	Hair Mullet 014 Wavy L06 Non Sf N	fit
+J	style	1fd12783	Hair Mullet 020 Wavy L07 F01 Sb N	fit
+L	colour	416aca84	Ash Blonde	menu
+L	colour	30940296	Blonde Balayage	menu
+L	colour	02f45b60	Chestnut Brown	menu
+L	colour	02851771	Copper Brown	menu
+L	colour	9ceefe09	Copper Brown Highlights	menu
+L	colour	d456fdad	Dark Blonde-Brown Ombré	menu
+L	colour	3cbfd9b5	Extra Light Blonde	menu
+L	colour	afa8b4c2	Intense Dark Brown	menu
+L	colour	d04280bc	Intense Light Blonde	menu
+L	colour	0106d882	Intense Orange	menu
+L	colour	09002d44	Jet Black	menu
+L	colour	18661102	Light Blonde	menu
+L	colour	fc48b3fd	Light Brown	menu
+L	colour	0e566bda	Lilac	menu
+L	colour	5e3fe0ce	Lilac Blue	menu
+L	colour	e82dc9f9	Medium Bleach Blonde	menu
+L	colour	fc93c855	Pastel Lilac	menu
+L	colour	2e1280d4	Pastel Pink	menu
+L	colour	321a31ce	Pink-Blonde Ombré	menu
+L	colour	48a1c06f	Rose Gold Blonde	menu
+L	colour	1121b4aa	Vivid Copper Brown	menu
+L	colour	ccf95e21	Warm Brown Highlights	menu
+L	colour	1dacd69d	Black Jet 002	palette
+L	colour	58af07f4	Black Ombre 001	palette
+L	colour	de67b66d	Bleach Blonde Balayage	palette
+L	colour	1f0805bf	Blonde Ash	palette
+L	colour	8f2d6608	Blonde Ash 001	palette
+L	colour	f9eb6d74	Blonde Balayage	palette
+L	colour	42a9a6b5	Blonde Balayage 001	palette
+L	colour	41dbfd38	Blonde Bleach 004	palette
+L	colour	cbb610ee	Blonde Bleach 005	palette
+L	colour	de12559e	Blonde Copper 000	palette
+L	colour	ec21f1bd	Blonde Copper 001	palette
+L	colour	b8e9c6d3	Blonde Dark 002	palette
+L	colour	088f6611	Blonde Dark 004	palette
+L	colour	2944b2bf	Blonde Light 001	palette
+L	colour	4df17c18	Blonde Light 003	palette
+L	colour	263707e6	Blonde Peach 000	palette
+L	colour	338d8b6a	Blue 003	palette
+L	colour	88f3b695	Bright Pink	palette
+L	colour	1184d696	Brown Ash	palette
+L	colour	480737a0	Brown Balayage 000	palette
+L	colour	36b094f3	Brown Balayage 001	palette
+L	colour	22d3d80e	Brown Copper 002	palette
+L	colour	ca00e972	Brown Dark 000	palette
+L	colour	ec17ada7	Brown Dark 003	palette
+L	colour	c070c50c	Brown Highlights	palette
+L	colour	fb564b9f	Brown with Blonde Highlights	palette
+L	colour	a215192a	Dark Blonde Ombré	palette
+L	colour	9eb901a1	Dark Brown Variegated	palette
+L	colour	d682827d	Dark Brown Variegated	palette
+L	colour	0892669c	Dark Chestnut Brown	palette
+L	colour	6b322b61	Golden Dark Blonde	palette
+L	colour	cab3fbd3	Green	palette
+L	colour	e6b433d3	Green 002	palette
+L	colour	302259c5	Intense Bleach Blonde	palette
+L	colour	f1739e53	Intense Brown Highlights	palette
+L	colour	d085bcc8	Intense Jet Black	palette
+L	colour	580efb3e	Intense Platinum	palette
+L	colour	6b5d21de	Intense Platinum	palette
+L	colour	4ef34235	Light Blue	palette
+L	colour	5a3e1ae1	Light Green	palette
+L	colour	5a9576b6	Magenta 001	palette
+L	colour	de15f555	Medium Red	palette
+L	colour	474b29d9	Off Black	palette
+L	colour	12647b3d	Orange 000	palette
+L	colour	afc035f6	Orange 002	palette
+L	colour	6eb6a199	Pale Brown	palette
+L	colour	74bfad8b	Pastel Blue 000	palette
+L	colour	e49d6de7	Pink	palette
+L	colour	6478eda0	Pink 004	palette
+L	colour	46d958d3	Platinum Blonde	palette
+L	colour	6e624bb7	Platinum Rose	palette
+L	colour	00186f21	Platinum Rose 000	palette
+L	colour	800aef08	Platinum Rose 001	palette
+L	colour	8f63638e	Platinum Warm 000	palette
+L	colour	c8a2dc68	Platinum-Brown Ombré	palette
+L	colour	6fce18c7	Red 001	palette
+L	colour	69e79daa	Yellow 001	palette
+L	style	935c3e48	Beachy Waves	menu
+L	style	d3ec9fe9	Bleached Flames Buzz Cut	menu
+L	style	2f59d6c2	Blonde Leopard Buzz Cut	menu
+L	style	e8cb50f5	Braided Cornrows	menu
+L	style	07f3877b	Bun & Asymmetrical Side Fringe	menu
+L	style	fa00b62e	Bun & Forehead Curl	menu
+L	style	1d013211	Buzz Cut	menu
+L	style	78a96960	Cheetah Hearts Buzz Cut	menu
+L	style	5063c02a	Choppy Mullet	menu
+L	style	4c3b26b0	Clasped Bun & Wavy Bangs	menu
+L	style	b82fe78d	Curly High Bun & Center Part	menu
+L	style	db36e947	Curly Pixie Cut	menu
+L	style	877ba630	Dutch Braid Cornrows	menu
+L	style	bd0ee48c	Dutch Braids	menu
+L	style	41dd638c	Dutch Braids & Tied Headband	menu
+L	style	0a04cd26	Flicked Bob & Top Braids	menu
+L	style	8bfe8fc2	French Braid Updo	menu
+L	style	8092d98e	Goddess Box Braids	menu
+L	style	75e3010b	High Loose Bun & Wavy Framing	menu
+L	style	dd5b5249	High Pinned Bun & Wavy Framing	menu
+L	style	cc198669	High Ponytail & Loose Strands	menu
+L	style	e2fdc745	High Top Knot & Bangs	menu
+L	style	fe4ada00	High Top Ponytail & Baby Hair	menu
+L	style	655ef880	Long Bangs Pixie Cut	menu
+L	style	c0c178e0	Long Braided Cornrows	menu
+L	style	b85b7b98	Long Curly Ponytail	menu
+L	style	c803c0b1	Long High-Volume Center Part	menu
+L	style	bf9d1d54	Long Straight & Loose Bun	menu
+L	style	04978c49	Long Straight Ponytail	menu
+L	style	d037834b	Long Wavy & Choppy Bangs	menu
+L	style	59a58b7f	Long Wavy & Loose Bun	menu
+L	style	fdc422d2	Long Wavy & Side Braids	menu
+L	style	1b4dbfc8	Long Wavy Side Part	menu
+L	style	79c707cf	Loose Bun & Stray Curls	menu
+L	style	f2dd4d8d	Messy Ponytail & Bangs	menu
+L	style	57dca7c7	Pink Tiger Buzz Cut	menu
+L	style	0099fbbc	Platinum-Pink Ombré Straight Lob	menu
+L	style	e177ac06	Shaggy Ear Tuck	menu
+L	style	32e4d122	Short Ponytail & Bangs	menu
+L	style	d5ce1398	Short Slick Back	menu
+L	style	f37f3a4b	Short Straight Ponytail	menu
+L	style	9321322f	Short Undercut High Ponytail	menu
+L	style	f627ee5c	Shoulder Length Swept Back	menu
+L	style	b213371a	Shoulder Length Wavy Side Part	menu
+L	style	cad7df59	Side Part Curly Bob	menu
+L	style	090ccd62	Sleek Braided Cornrows	menu
+L	style	bf6ff707	Sleek Bun	menu
+L	style	8fa094ef	Spiky Bun	menu
+L	style	8f1ea0da	Spiky Twin Buns	menu
+L	style	deea2f5c	Straight Bob	menu
+L	style	e5b081a3	Straight Classic	menu
+L	style	4c940760	Straight High Ponytail	menu
+L	style	f1cc5e21	Straight Lob	menu
+L	style	a67523e5	Straight Lob & Wide Headband	menu
+L	style	59a05b59	Straight Middle Part Clipped	menu
+L	style	e69792b9	Straight Side Ponytail & Clip	menu
+L	style	f83d3604	Straight Side Ponytail & Pin	menu
+L	style	cfaef1ba	Thick Cornrows & Low Bun	menu
+L	style	88eb8e49	Top Knot & Hair Tie	menu
+L	style	36daeace	Top Knot & Twist Framing	menu
+L	style	eac54d48	Tousled Lob & Bangs	menu
+L	style	866e9471	Twin Bun & Headband	menu
+L	style	c03607ff	Twin Bun & Tied Headband	menu
+L	style	419ffb4e	Two Hearts Buzz Cut	menu
+L	style	9ab945d0	Undercut Curly Bob	menu
+L	style	1435edb4	Undercut Pixie Cut	menu
+L	style	89a8d826	Voluminous Curly Lob	menu
+L	style	0c517518	Wavy High Ponytail	menu
+L	style	0532d9d4	Wavy High Ponytail & Braids	menu
+L	style	e2796878	Wavy Pixie Cut	menu
+L	style	a6beb8f3	Wavy Ponytail	menu
+L	style	df486839	Wavy Side Part & Black Pin	menu
+L	style	d5dc5561	Wavy Side Part & Gold Pin	menu
+L	style	9121fb18	Wavy Topknot	menu
+L	style	1e259c1d	Dutch Braids (bundle)	fit
+L	style	304fc071	Dutch Braids (bundle)	fit
+L	style	ae3555cf	Hair Bob 006 Wavy L06 Non Sl M	fit
+L	style	fc0bf729	Hair Bob 015 Wavy L06 Non Sb M	fit
+L	style	27cb6724	Hair Bun 008 Wavy L07 Non Sm M (bundle)	fit
+L	style	0ed3b80b	Hair Bun 009 Wavy L08 Non Sm N	fit
+L	style	61adddbe	Hair Bun 009 Wavy L08 Non Sm N	fit
+L	style	8513909b	Hair Bun 009 Wavy L08 Non Sm N (bundle)	fit
+L	style	947d308e	Hair Bun 009 Wavy L08 Non Sm N (bundle)	fit
+L	style	96d13416	Hair Bun 009 Wavy L08 Non Sm N (bundle)	fit
+L	style	cd6ea270	Hair Bun 009 Wavy L08 Non Sm N (bundle)	fit
+L	style	f95f2035	Hair Bun 013 Curly L05 Non Non M	fit
+L	style	69d7cbbd	Hair Buzzcut 006 Straight L02 Non Non N	fit
+L	style	990817b3	Hair Lob 026 Curly L09 Non Sr N	fit
+L	style	cdb118a2	Hair Lob 037 Straight L06 Non Sr N	fit
+L	style	fbe074e4	Hair Lob 037 Straight L06 Non Sr N	fit
+L	style	acbf2958	Hair Pixie 001 Straight L03 Non Sm M	fit
+L	style	8f9032d6	Hair Ponytail 014 Wavy L08 Non Sb M	fit
+L	style	7605d5ae	Hair Topknot 001 Straight L07 Non Sm P	fit
+L	style	08fe0e70	Hair Topknot 001 Straight L07 Non Sm P (bundle)	fit
+L	style	254bc70b	Hair Topknot 001 Straight L07 Non Sm P (bundle)	fit
+L	style	33c163f6	Hair Topknot 001 Straight L07 Non Sm P (bundle)	fit
+L	style	bd5de29f	Hair Topknot 004 Straight L05 Non Sf N	fit
+L	style	96aa2f0d	Hair Topknot 005 Straight L07 Non Sb M	fit
+L	style	140a2f46	Straight Lob & Wide Headband	fit
+L	style	29bd2a5f	Straight Lob & Wide Headband (bundle)	fit
+L	style	3bfaceda	Straight Lob & Wide Headband (bundle)	fit
+L	style	1a13788b	Straight Side Ponytail	fit

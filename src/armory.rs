@@ -253,9 +253,12 @@ impl ArmoryPanel {
     #[cfg(feature = "ui-capture")]
     pub(crate) fn preview_loadout(&mut self, save: &mut Save) {
         self.owner = 1;
+        if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() == Ok("Weaponsmith finishes") {
+            self.weapons.preview_finishes();
+        }
         for name in [
-            "weaponspec_pistol_service_default",
             "weaponspec_pistol_civilian_default",
+            "weaponspec_pistol_service_default",
         ] {
             weapons::apply(save, self.owner, weapons::Action::Create(game_hash(name)))
                 .expect("populate synthetic armory preview");

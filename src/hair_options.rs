@@ -56,6 +56,18 @@ fn scalp_dye(suffix: &str) -> u32 {
     h.wrapping_add(h << 15)
 }
 
+pub(super) fn scalp_dyes() -> impl Iterator<Item = (u32, &'static str, &'static str)> {
+    include_str!("../assets/hair-dyes.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let mut parts = line.splitn(4, '\t');
+            let id = u32::from_str_radix(parts.next().unwrap(), 16).unwrap();
+            assert_eq!(scalp_dye(parts.next().unwrap()), id);
+            (id, parts.next().unwrap(), parts.next().unwrap())
+        })
+}
+
 fn catalogue() -> &'static BTreeMap<Body, Choices> {
     static DATA: OnceLock<BTreeMap<Body, Choices>> = OnceLock::new();
     DATA.get_or_init(|| {
@@ -93,25 +105,16 @@ fn catalogue() -> &'static BTreeMap<Body, Choices> {
                     .is_none()
             );
         }
-        for line in include_str!("../assets/hair-dyes.tsv")
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-        {
-            let cols: Vec<_> = line.split('\t').collect();
-            let [hex, suffix, customers, name] = cols.as_slice() else {
-                panic!("bundled dye columns");
-            };
-            let id = u32::from_str_radix(hex, 16).unwrap();
-            assert_eq!(scalp_dye(suffix), id);
+        for (id, customers, name) in scalp_dyes() {
             for (body, code) in [(Body::Lucia, 'L'), (Body::Jason, 'J')] {
                 data.entry(body)
                     .or_default()
                     .entry(id)
                     .or_insert_with(|| Choice {
                         style: false,
-                        name: (*name).to_owned(),
+                        name: kits().get(&id).map_or(name, |kit| kit.name).to_owned(),
                         owned: false,
-                        source: if customers.contains(code) {
+                        source: if customers.contains(code) || super::barber::offers_dye(body, id) {
                             "Character’s salon menu"
                         } else {
                             EXTRA_DYE
@@ -236,7 +239,7 @@ pub(super) fn kind(body: Body, id: u32, choices: &Choices) -> Option<bool> {
     if let Some(info) = choices.get(&id) {
         return Some(info.style);
     }
-    // The source's wider detector is grounded in Lucia's story records only.
+    // The generic fringe and numbered model families are grounded in Lucia's records.
     // Jason carries beard/brow colors with the same labels as scalp colors.
     if body == Body::Lucia && !catalogue()[&Body::Jason].contains_key(&id) {
         return kits().get(&id).map(|k: &KitInfo| k.is_style);
@@ -247,6 +250,23 @@ pub(super) fn kind(body: Body, id: u32, choices: &Choices) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_variants_are_recognized_without_becoming_shop_offers() {
+        let choices = catalogue();
+        let mut inferred = 0;
+        for (&id, kit) in kits() {
+            if !kit.inferred { continue; }
+            inferred += 1;
+            assert!(kit.is_style);
+            assert!(!choices.values().any(|offers| offers.contains_key(&id)));
+            assert!(!super::super::face_kits::is_beard(id));
+            assert!(!super::super::face_kits::is_scalp_colour(id));
+            assert_eq!(kind(Body::Lucia, id, &choices[&Body::Lucia]), Some(true));
+            assert_eq!(kind(Body::Jason, id, &choices[&Body::Jason]), None);
+        }
+        assert!(inferred > 0);
+    }
 
     #[test]
     fn scalp_family_reconstructs_independent_save_ids_and_excludes_other_identical_shade_labels() {
@@ -278,7 +298,16 @@ mod tests {
             .lines()
             .filter(|l| !l.starts_with('#'))
             .count();
-        assert_eq!(dyes, 101);
+        assert_eq!(dyes, 110);
+        let mut seen = std::collections::BTreeSet::new();
+        for (id, _, label) in scalp_dyes() {
+            assert!(seen.insert(id));
+            assert!(!label.is_empty());
+            assert!(!kits()[&id].is_style);
+            for who in [Body::Jason, Body::Lucia] {
+                assert!(!catalogue()[&who][&id].style);
+            }
+        }
         let j = &catalogue()[&Body::Jason];
         assert_eq!(j[&0x09002d44].source, "Character’s salon menu");
         assert_eq!(j[&0x0892669c].source, EXTRA_DYE);

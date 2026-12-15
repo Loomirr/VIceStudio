@@ -362,7 +362,7 @@ mod tests {
         let dir = tmp.path().join("nested");
         fs::create_dir(&dir).unwrap();
         let p = dir.join("arbitrary.name");
-        let bytes = include_bytes!("../fixtures/wallet-story.jsav");
+        let bytes = include_bytes!("../fixtures/studio-wallet.jsav");
         fs::write(&p, bytes).unwrap();
         fs::write(
             dir.join("SARC0000"),

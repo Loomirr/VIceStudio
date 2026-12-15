@@ -159,6 +159,8 @@ fn look_codes_only_carry_valid_shop_choices() {
         for item in shop::products().iter().filter(|p| p.slot == key) {
             let mut look = Look::default();
             look.0[field] = item.id;
+            let direct = fitted::Fitted::from_parts(&[item.model], &BTreeMap::new());
+            assert_eq!(direct.selection([true; 3]), look, "{}", item.name);
             let code = look.encode();
             assert_eq!(look, Look::decode(&code.to_lowercase()).unwrap());
             assert!(Look::decode(&code[..38]).is_err());
@@ -206,6 +208,42 @@ fn look_full_pair_replaces_basic_even_without_a_factory_recipe() {
 }
 
 #[test]
+fn fitted_code_round_trip_between_parked_cars() {
+    use crate::session::{Draft, Source};
+    let mut examples = stock::glass_examples(|_, words| (0..3).all(|i| group(words, i).is_ok()));
+    let (_, mut first, donor) = examples.next().unwrap();
+    let original = snapshot(&first).unwrap();
+    let donor = original.car(donor).unwrap();
+    let target = PRESETS[0].1;
+    commit(&mut first, donor, target).unwrap();
+    let updated = snapshot(&Save::load(&first.bytes()).unwrap()).unwrap();
+    let copied = fitted::Fitted::read(updated.car(donor.guid).unwrap()).selection([true; 3]);
+    assert_eq!(copied, target);
+    let plan = Look::decode(&copied.encode()).unwrap();
+
+    let (_, second, recipient) = examples.find(|(_, s, g)| {
+        snapshot(s).unwrap().car(*g).unwrap().model != donor.model
+    }).unwrap();
+    let source = Source::sample("Garage", &second.bytes()).unwrap();
+    let mut draft = Draft::load(&source, 0).unwrap();
+    let cars = snapshot(&draft.save).unwrap();
+    commit(&mut draft.save, cars.car(recipient).unwrap(), plan).unwrap();
+    draft.changed();
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("edited.jsav");
+    draft.export(&source, out.clone()).unwrap();
+    let reopened = Draft::load(&Source::open(&out).unwrap(), 0).unwrap();
+    let final_cars = snapshot(&reopened.save).unwrap();
+    assert_eq!(fitted::Fitted::read(final_cars.car(recipient).unwrap()).selection([true; 3]), target);
+    for other in cars.vehicles.iter().filter(|v| v.guid != recipient) {
+        assert!(same_vehicle(final_cars.car(other.guid).unwrap(), other));
+    }
+    draft.undo().unwrap();
+    assert!(draft.save.bytes() == draft.original);
+    assert!(source.package.read_slot(0).unwrap() == draft.original);
+}
+
+#[test]
 fn look_sweep_preserves_unrelated_factory_words() {
     let mut counts = [0; 4];
     for (model, title, words) in stock::glass_sources() {
@@ -217,6 +255,15 @@ fn look_sweep_preserves_unrelated_factory_words() {
                 .unwrap_or_else(|e| panic!("{title} {e}"));
             let glass = tint::plan_film(&body.words, model, &[], look.0[2])
                 .unwrap_or_else(|e| panic!("{title} {e}"));
+            let purchases = BTreeMap::from(KEYS.map(|key| {
+                let i = KEYS.iter().position(|v| *v == key).unwrap();
+                (key, vec![look.0[i]])
+            }));
+            let mut reversed = glass.clone();
+            reversed.reverse();
+            let fitted = fitted::Fitted::from_parts(&reversed, &purchases);
+            assert_eq!(fitted.selection([true; 3]), look, "{title}");
+            assert_eq!(fitted.selection([false, true, false]), Look([0, look.0[1], 0]));
             assert_eq!(outside(words), outside(&glass), "{title}");
             for i in 1..=2 {
                 assert_eq!(Sample::read(&glass, i), Sample::read(&body.words, i));

@@ -87,6 +87,7 @@ impl Pager {
 
 #[derive(Default)]
 pub(super) struct Builder {
+    pub(super) dock: crate::ocean::Inventory,
     search: String,
     additions: bool,
     photos_only: bool,
@@ -96,6 +97,154 @@ pub(super) struct Builder {
 }
 
 impl Builder {
+    pub(super) fn inventory(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        view: &Wardrobe,
+        draft: &mut Draft,
+        owned: &[(u32, String)],
+        available: &[(u32, String)],
+        notice: &mut String,
+    ) {
+        #[cfg(feature = "ui-capture")]
+        if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() == Ok("Wardrobe catalogue") {
+            self.additions = true;
+            self.category = Some("Tops");
+        }
+        let additions = self.additions;
+        let query = self.search.trim().to_lowercase();
+        let who = view.owner.name();
+        let mut items: Vec<_> = (if additions { available } else { owned })
+            .iter()
+            .filter_map(|(id, name)| {
+                let category = garment_category(*id, view.owner);
+                if self.category.is_some_and(|v| v != category)
+                    || self.photos_only && !catalog::has_render(*id, who)
+                    || !query.is_empty()
+                        && !name.to_lowercase().contains(&query)
+                        && !format!("{id:08x}").contains(&query)
+                {
+                    return None;
+                }
+                Some(crate::ocean::Card {
+                    id: *id as u64,
+                    title: name,
+                    detail: category.into(),
+                    image: Some(*id),
+                    selected: draft.edit.pieces.iter().any(|p| p.garment == *id),
+                })
+            })
+            .collect();
+        items.sort_by_cached_key(|item| !catalog::has_render(item.id as u32, who));
+        let filter = (
+            draft.key,
+            additions,
+            self.category,
+            self.photos_only,
+            &query,
+        );
+        let wide = rect.width() >= 1090.;
+        let picked = self
+            .dock
+            .show(ui, rect, Some(who), filter, &items, true, |ui| {
+                ui.selectable_value(&mut self.additions, false, "Owned");
+                ui.selectable_value(&mut self.additions, true, "Catalogue");
+                ui.separator();
+                if wide {
+                    for (key, name) in [
+                        (None, "All"),
+                        (Some("Tops"), "Tops"),
+                        (Some("Bottoms"), "Bottoms"),
+                        (Some("Shoes"), "Shoes"),
+                        (Some("Jewellery"), "Jewelry"),
+                    ] {
+                        ui.selectable_value(&mut self.category, key, name);
+                    }
+                }
+                ui.menu_button(
+                    if !wide {
+                        self.category.unwrap_or("Category")
+                    } else {
+                        "Other"
+                    },
+                    |ui| {
+                        for name in [
+                            "All",
+                            "Tops",
+                            "Bottoms",
+                            "Shoes",
+                            "Jewellery",
+                            "Hats",
+                            "Bags",
+                            "Glasses",
+                            "Piercings",
+                            "Costume",
+                            "Underwear",
+                            "Other",
+                            "Unidentified",
+                        ] {
+                            if ui
+                                .selectable_value(
+                                    &mut self.category,
+                                    (name != "All").then_some(name),
+                                    name,
+                                )
+                                .clicked()
+                            {
+                                ui.close_menu();
+                            }
+                        }
+                        ui.checkbox(&mut self.photos_only, "With item renders");
+                    },
+                );
+                if ui.available_width() > 215. {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .desired_width(105.)
+                            .hint_text("Name or ID"),
+                    );
+                } else {
+                    ui.menu_button(
+                        if self.search.is_empty() {
+                            "Find"
+                        } else {
+                            "Filtered"
+                        },
+                        |ui| {
+                            ui.text_edit_singleline(&mut self.search);
+                            if ui.button("Clear").clicked() {
+                                self.search.clear();
+                            }
+                        },
+                    );
+                }
+            });
+        if let Some(item) = picked.and_then(|id| items.iter().find(|i| i.id == id))
+            && !item.selected
+        {
+            let id = item.id as u32;
+            match view.stage_piece(&mut draft.edit, id) {
+                Ok(previous) => {
+                    if additions {
+                        draft.grants.insert(id);
+                    }
+                    draft.template = None;
+                    *notice = if let Some(prev) = previous {
+                        format!(
+                            "Replaced {} with {}.",
+                            garment_name(prev, view.owner),
+                            item.title
+                        )
+                    } else {
+                        format!("Added {} to the outfit draft.", item.title)
+                    };
+                }
+                Err(error) => *notice = error,
+            }
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -129,7 +278,7 @@ impl Builder {
         }
     }
 
-    fn pieces(&mut self, ui: &mut egui::Ui, view: &Wardrobe, draft: &mut Draft) {
+    pub(super) fn pieces(&mut self, ui: &mut egui::Ui, view: &Wardrobe, draft: &mut Draft) {
         let section = if draft.dirty() || draft.original.empty() {
             "Draft outfit"
         } else {
@@ -163,7 +312,7 @@ impl Builder {
                     }
                     ui.vertical(|ui| {
                         ui.set_max_width(ui.available_width());
-                        ui.add(egui::Label::new(garment_name(p.garment, view.owner)).wrap());
+                        ui.add(egui::Label::new(super::outfit_piece_name(view,p.garment)).wrap());
                         ui.weak(garment_category(p.garment, view.owner));
                         ui.horizontal_wrapped(|ui| {
                             let response = super::menu(ui, "wear")

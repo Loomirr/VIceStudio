@@ -1,4 +1,4 @@
-//! Native story statistics. Format, labels and earned-total rules follow Save Garage 1.52.0 (NOTICE).
+//! VIce story counter directory. Historical format and total-linking research credited in NOTICE.
 use crate::save::{Save, game_hash};
 use eframe::egui;
 use serde::Deserialize;
@@ -24,24 +24,250 @@ const GROUPS: [(&str, &str); 9] = [
 const OWNERS: [&str; 3] = ["story000", "charlucia", "charjason"];
 const FILTERS: [&str; 5] = ["All owners", "Story", "Lucia", "Jason", "Other"];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
 struct Names {
+    #[serde(default)]
     bases: HashMap<u32, String>,
     qualifiers: HashMap<u32, String>,
     owners: HashMap<u32, String>,
     game: HashMap<String, String>,
+    #[serde(default)]
+    menu_access: std::collections::HashSet<String>,
+    #[serde(default)]
     featured: HashMap<String, (String, String, String, Option<u64>)>,
+    #[serde(default, skip_serializing)]
+    model_titles: HashMap<u32, String>,
+    #[serde(default, skip_serializing)]
+    search_game: HashMap<String, String>,
+    #[serde(default, skip_serializing)]
+    search_owners: HashMap<u32, String>,
+    #[serde(default, skip_serializing)]
+    search_qualifiers: HashMap<u32, String>,
+}
+
+impl Names {
+    // A localized caption is display evidence only. Keep the write policy separate.
+    fn permits(&self, base: u32, identity: &str) -> bool {
+        self.bases.contains_key(&base)
+            || self.menu_access.contains(identity)
+            || self.featured.contains_key(identity)
+    }
+
+    fn detail_name(&self, id: u32) -> Option<&str> {
+        self.model_titles.get(&id).or_else(|| self.qualifiers.get(&id)).map(String::as_str)
+    }
+    fn add_aliases(&self, text: &mut String, identity: &str, qualifier: u32, owner: u32) {
+        for name in [
+            self.search_game.get(identity),
+            self.search_qualifiers.get(&qualifier),
+            self.search_owners.get(&owner),
+        ].into_iter().flatten() {
+            text.push(' ');
+            text.push_str(name);
+        }
+    }
 }
 fn names() -> &'static Names {
     static NAMES: OnceLock<Names> = OnceLock::new();
     NAMES.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/stats-names.json"))
-            .expect("bundled statistics labels")
+        serde_json::from_str(include_str!("../assets/stat-dictionary.json"))
+            .expect("native statistics dictionary")
     })
 }
 
+#[test]
+fn previous_stat_permissions_and_limits_are_intact() {
+    use sha2::{Digest, Sha256};
+    let data = names();
+    assert_eq!(data.bases.len(), 340);
+    for (key, name) in &data.bases {
+        assert_eq!(game_hash(name), *key);
+    }
+    let mut ids: Vec<_> = data.bases.keys().copied().collect();
+    ids.sort_unstable();
+    let bases: Vec<_> = ids.iter().map(u32::to_string).collect();
+    let mut limited: Vec<_> = data.menu_access.iter().collect();
+    limited.sort_unstable();
+    assert_eq!(limited.len(), 30);
+    assert!(limited.iter().all(|k| data.game.contains_key(*k)));
+    let mut value = serde_json::to_value((bases, limited, &data.featured)).unwrap();
+    value.sort_all_objects();
+    let hash = Sha256::digest(serde_json::to_vec(&value).unwrap());
+    assert_eq!(format!("{hash:x}"), "f284e6088126c512d1969ab39743028e16c364c5d380a3a42e817279d5c5c4d3");
+}
+
+#[test]
+fn descriptive_menu_labels_do_not_grant_writes() {
+    let data = names();
+    let base = game_hash("crimecountlifetime");
+    let story = game_hash("story000");
+    let id = |name| format!("{base}:{}:{story}", game_hash(name));
+    assert!(data.game.contains_key(&id("partnerdecoy")));
+    assert!(!data.permits(base, &id("partnerdecoy")));
+    assert!(data.permits(base, &id("totalreported")));
+    assert!(!data.permits(base, &format!("{base}:0:{story}")));
+    for (key, venue) in [
+        (0x3ccdd7c7, "Penthouse"),
+        (0x02ee1e5a, "Jacob's Tavern"),
+        (0x6a0a7d57, "Tiki Touchdown"),
+    ] {
+        assert_eq!(data.qualifiers[&key], format!("Pool - {venue}"));
+    }
+}
+
+#[test]
+#[ignore = "Compare an external baseline dictionary and one private manual copy in memory."]
+fn local_stat_access_and_edit_plans() {
+    let input = |key| std::fs::read(std::env::var_os(key).unwrap()).unwrap();
+    let mut previous: Names = serde_json::from_slice(&input("VICE_STAT_BASELINE")).unwrap();
+    previous.menu_access = previous.game.keys().cloned().collect();
+    let save = Save::load(&input("VICE_STAT_CONTROL")).unwrap();
+    let original = save.bytes();
+    let before = Table::read_using(&save, &previous).unwrap();
+    let after = Table::read(&save).unwrap();
+    assert_eq!(before.rows.len(), after.rows.len());
+    assert_eq!(before.categories, after.categories);
+    let mut categories = std::collections::BTreeSet::new();
+    let mut plans = 0;
+    let mut changed = 0;
+    for (index, (a, b)) in before.rows.iter().zip(&after.rows).enumerate() {
+        assert_eq!(a.key, b.key);
+        assert_eq!((&a.category, &a.unit, a.locked, a.cap), (&b.category, &b.unit, b.locked, b.cap));
+        assert!(a.value == b.value && a.span == b.span);
+        let sample = match b.value {
+            Scalar::Flag(v) => Scalar::Flag(!v),
+            Scalar::Int(v) => Scalar::Int(if v == 1 { 0 } else { 1 }),
+            Scalar::Float(v) => Scalar::Float(if v == 1.0 { 0.0 } else { 1.0 }),
+        };
+        let old_plan = before.plan(index, sample);
+        let new_plan = after.plan(index, sample);
+        assert!(old_plan == new_plan, "Changed plan at row {index}");
+        plans += 1;
+        if let Some(max) = b.cap {
+            let over = match b.value {
+                Scalar::Float(_) => Scalar::Float((max + 1) as f64),
+                _ => Scalar::Int((max + 1) as i64),
+            };
+            assert!(before.plan(index, over).is_err() && after.plan(index, over).is_err());
+        }
+        if new_plan.is_ok() && categories.insert(b.category.clone()) {
+            let mut left = save.clone();
+            let mut right = save.clone();
+            let rev = save.revision();
+            let text = sample.token();
+            let l = before.apply(&mut left, rev, index, &text).unwrap();
+            let r = after.apply(&mut right, rev, index, &text).unwrap();
+            assert_eq!(l, r);
+            assert!(r > 0 && left.bytes() == right.bytes());
+            let reread = Save::load(&right.bytes()).unwrap();
+            assert!(Table::read(&reread).unwrap().rows[index].value == sample);
+            changed += 1;
+        }
+    }
+    assert!(original == save.bytes());
+    assert!(plans >= 23_760 && changed >= 7);
+    println!("{plans} plans compared, {changed} category edits reopened byte-identically");
+}
+
+#[test]
+fn native_context_adds_location_and_objective_without_expanding_scope() {
+    let data = names();
+    let mut terms = String::new();
+    data.add_aliases(&mut terms, "", 843_149_652, 0);
+    assert!(terms.contains("Grayson Rail Tunnel"));
+    assert!(terms.contains("Land the jump over a train"));
+    assert!(data.search_qualifiers[&game_hash("hermes_base_spec")].contains("hermes"));
+    // A valid map marker by itself must never create a counter.
+    assert!(!data.qualifiers.contains_key(&1_622_357_461));
+    assert!(!data.search_qualifiers.contains_key(&1_622_357_461));
+}
+
+#[test]
+fn contextual_stat_names_recover_the_same_ordered_sightings_and_activities() {
+    let bundled: Names = serde_json::from_str(include_str!("../assets/stat-dictionary.json")).unwrap();
+    assert_eq!(bundled.qualifiers.len(), 3743);
+    for (label, count) in [
+        ("Race", 41),
+        ("Golf hole", 18),
+        ("Meditation spot", 18),
+        ("Tenebrae arcade game", 33),
+    ] {
+        assert_eq!(bundled.qualifiers.values().filter(|v| v.as_str() == label).count(), count);
+    }
+    assert_eq!(bundled.qualifiers[&269_780_300], "Shadow Creature Sighting 1 (Tenebrae Lux)");
+    for n in 1..=20 {
+        let label = format!("Shadow Creature Sighting {n} (Tenebrae Lux)");
+        assert_eq!(bundled.qualifiers.values().filter(|v| **v == label).count(), 1);
+    }
+}
+
+#[test]
+fn related_menu_labels_keep_their_character_and_story_scope() {
+    let bundled: Names = serde_json::from_str(include_str!("../assets/stat-dictionary.json")).unwrap();
+    assert_eq!(bundled.game.len(), 1509);
+    assert_eq!(bundled.owners.len(), 236);
+    let key = |base, item, owner| format!("{}:{}:{}", game_hash(base), game_hash(item), game_hash(owner));
+    for (who, expected) in [("charjason", "AIRCRAFT (Jason)"), ("charlucia", "AIRCRAFT (Lucia)"), ("story000", "AIRCRAFT")] {
+        let id = key("favoriteid", "aircraft", who);
+        assert_eq!(bundled.game[&id], expected);
+        assert_eq!(bundled.search_game[&id], "Favorites");
+    }
+    let story = key("totalprogressmade", "wainklocations", "story000");
+    assert_eq!(bundled.game[&story], "WAiNK LOCATIONS SCANNED");
+    assert_eq!(bundled.search_game[&story], "100% Completion");
+    assert!(!bundled.search_game.contains_key(&key("totalprogressmade", "wainklocations", "charlucia")));
+    // The menu has an additional category that did not exist in this editor.
+    let extra = key("totalprogressmade", "musicmixsets", "story000");
+    assert!(!names().game.contains_key(&extra));
+    assert!(!names().search_game.contains_key(&extra));
+}
+
+#[test]
+fn stat_menu_captions_and_vehicle_names_follow_exact_keys() {
+    let native: Names = serde_json::from_str(include_str!("../assets/stat-dictionary.json")).unwrap();
+    let key = |base, item| format!("{}:{}:{}", game_hash(base), game_hash(item), game_hash("story000"));
+    assert_eq!(native.game[&key("timetraveling", "jet2_base_spec")], "BOTTCHER 015A: TIME FLOWN");
+    assert_eq!(native.game[&key("timetraveling", "airgator_base_spec")], "AIRGATOR AIRBOAT 09: TIME DRIVEN");
+    assert_eq!(native.game[&key("totalprogressmade", "huntingsetscompleted")],
+        "BRET'S TARGET DECKS | BRET VOGEL: TARGET DECKS COMPLETED");
+    assert_eq!(native.qualifiers[&game_hash("beachslidingpuzzle2")], "beachslidingpuzzle2");
+    assert_eq!(native.qualifiers[&game_hash("staminamax")], "staminamax");
+    assert_eq!(native.model_titles.len(), 4);
+    for (model, title) in [
+        ("lasso", "'90 WILLARD LASSO"),
+        ("yakuruna", "CALDER YAKURUNA"),
+        ("ambulance", "DECLASSE AMBULANCE"),
+        ("ambulance2", "INTERSTATE AMBULANCE"),
+    ] {
+        let spec = format!("{model}_base_spec");
+        let id = game_hash(&spec);
+        assert_eq!(qualifier_name(id), Some(title));
+        assert!(names().qualifiers.contains_key(&id));
+        assert!(names().search_qualifiers[&id].contains(&spec));
+    }
+    assert_eq!(names().featured.len(), 245);
+}
+
+#[test]
+fn alternative_stat_terms_are_search_only() {
+    let data = names();
+    assert_eq!(data.search_game.len(), 593);
+    assert_eq!(data.search_owners.len(), 171);
+    assert_eq!(data.search_qualifiers.len(), 1913);
+    for (id, word) in &data.search_qualifiers {
+        assert!(data.qualifiers.contains_key(id));
+        let mut text = String::new();
+        data.add_aliases(&mut text, "", *id, 0);
+        assert!(text.contains(word));
+    }
+    assert!(data.search_owners.keys().all(|k| data.owners.contains_key(k)));
+    assert!(data.search_game.keys().all(|k| data.game.contains_key(k)));
+}
+
 pub(crate) fn qualifier_name(hash: u32) -> Option<&'static str> {
-    names().qualifiers.get(&hash).map(String::as_str)
+    names().detail_name(hash)
 }
 
 fn label(dictionary: &HashMap<u32, String>, hash: u32) -> String {
@@ -251,6 +477,9 @@ fn protected(key: Key) -> Option<&'static str> {
 }
 impl Table {
     pub(crate) fn read(save: &Save) -> Result<Self, String> {
+        Self::read_using(save, names())
+    }
+    fn read_using(save: &Save, names: &Names) -> Result<Self, String> {
         let bytes = save
             .section_bytes(SECTION)
             .ok_or("The slot has no statistics section.")?;
@@ -264,7 +493,6 @@ impl Table {
         let mut rows: Vec<Row> = Vec::new();
         let mut by_key = HashMap::new();
         let mut categories = Vec::new();
-        let names = names();
         for (group, (id, kind)) in GROUPS.iter().enumerate() {
             let Some(gr) = root.get(id) else {
                 continue;
@@ -307,7 +535,8 @@ impl Table {
                 let fallback = if q.is_empty() {
                     base_name.clone()
                 } else {
-                    format!("{base_name} / {q}")
+                    let detail = names.detail_name(qual).unwrap_or(&q);
+                    format!("{base_name} / {detail}")
                 };
                 let title = featured.map(|r| &r.0).or(game).cloned().unwrap_or(fallback);
                 let category = featured
@@ -328,11 +557,7 @@ impl Table {
                     ),
                 };
                 let mut locked = protected(key);
-                if locked.is_none()
-                    && featured.is_none()
-                    && game.is_none()
-                    && !names.bases.contains_key(&base)
-                {
+                if locked.is_none() && !names.permits(base, &identity) {
                     locked = Some("The meaning of this stat has not been identified.");
                 }
                 let index = rows.len();
@@ -349,7 +574,9 @@ impl Table {
                     }
                 }
                 let start = token.get().as_ptr() as usize - bytes.as_ptr() as usize;
-                let search=format!("{title} {base_name} {q} {owner_name} {category} {base:08x} {qual:08x} {owner:08x} {kind}").to_lowercase();
+                let mut terms = format!("{title} {base_name} {q} {owner_name} {category} {base:08x} {qual:08x} {owner:08x} {kind}");
+                names.add_aliases(&mut terms, &identity, qual, owner);
+                let search = terms.to_lowercase();
                 if !categories.contains(&category) {
                     categories.push(category.clone());
                 }
@@ -887,14 +1114,14 @@ mod tests {
                 1,
                 "305",
                 4,
-                "c86d2f2084843dc8ab8a9d02d593a53a665e87119a736861facd2371af335b7d",
+                "1800901ef4c629f84c4c3988edf6d42b80dab34076d062e5fb4551c066fce138",
             ),
             (
                 1,
                 1,
                 "2.0625",
                 2,
-                "2a3178c8d93129e84236f282d37d9c5491c8a6ce3d166842bb7ca76d4f8f29d7",
+                "d2680be799eadfb9e2adf70c1ed45d97442c73869a3fbd7e832985c46a64868f",
             ),
         ] {
             let mut save = sample();

@@ -6,6 +6,7 @@ pub(super) struct Clothing {
     pub slot: u32,
     bodies: &'static str,
     pub ordinary: bool,
+    pub(super) shop_price: Option<u16>,
 }
 
 impl Clothing {
@@ -19,24 +20,123 @@ impl Clothing {
 pub(super) fn catalogue() -> &'static BTreeMap<u32, Clothing> {
     static DATA: OnceLock<BTreeMap<u32, Clothing>> = OnceLock::new();
     DATA.get_or_init(|| {
-        include_str!("../assets/wardrobe-clothing.tsv")
-            .lines()
-            .filter(|s| !s.starts_with('#'))
-            .map(|s| {
-                let mut f = s.split('\t');
-                let item = u32::from_str_radix(f.next().unwrap(), 16).unwrap();
-                let slot = u32::from_str_radix(f.next().unwrap(), 16).unwrap();
-                (
-                    item,
-                    Clothing {
-                        slot,
-                        bodies: f.next().unwrap(),
-                        ordinary: f.next() == Some("1"),
-                    },
-                )
-            })
-            .collect()
+        let mut exceptions = BTreeMap::new();
+        for row in include_str!("../assets/wardrobe-clothing.tsv").lines().filter(|r| !r.starts_with('#')) {
+            let (key, rule) = row.split_once('\t').expect("wardrobe exception");
+            let item = u32::from_str_radix(key, 16).expect("wardrobe item");
+            assert!(exceptions.insert(item, rule).is_none());
+        }
+        let mut clothes = BTreeMap::new();
+        for row in include_str!("../assets/garment-identities.tsv").lines().filter(|r| !r.starts_with('#')) {
+            let mut fields = row.split('\t');
+            let id = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+            let slot = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+            let bodies = fields.next().unwrap();
+            let source = fields.next().unwrap();
+            let price = fields.next().unwrap().parse::<u16>().unwrap();
+            assert!(fields.next().is_none() && matches!(bodies, "L" | "J"));
+            let shop_price = (price > 0).then_some(price);
+            // Protect event merchandise and paired story grants even when sold in a shop.
+            // Keep five collectible exceptions and all unverified decisions explicit.
+            let ordinary = match (source, exceptions.remove(&id)) {
+                ("M" | "G" | "D" | "W", None) => false,
+                ("W" | "-", Some("1")) => true,
+                ("S" | "-", Some("0")) => false,
+                // These menus carry either a separate purchase or a costless
+                // transaction. Neither establishes a physical shop price.
+                ("C" | "A", None) if shop_price.is_none() => true,
+                ("R", None) | ("C", Some("0")) if shop_price.is_none() => false,
+                ("S", None) if shop_price.is_some() => true,
+                // Story pieces, personal-menu items and paired awards have no shop listing.
+                // Do not show a store price when the garment is absent from the shop.
+                ("P" | "B" | "T", None) if shop_price.is_none() => true,
+                ("E", None) if shop_price.is_none() => false,
+                ("S", Some("omit")) | ("-", None) => continue,
+                _ => panic!("inconsistent wardrobe rule for {id:08X}"),
+            };
+            let entry = Clothing { slot, bodies, ordinary, shop_price };
+            assert!(clothes.insert(id, entry).is_none());
+        }
+        assert!(exceptions.is_empty(), "wardrobe exception missing model evidence");
+        // Never allow a truncated exception file to silently enable story grants.
+        assert_eq!(clothes.len(), 4805);
+        assert_eq!(clothes.values().filter(|g| g.ordinary).count(), 4078);
+        clothes
     })
+}
+
+#[test]
+fn paired_awards_keep_character_and_slot_without_a_shop_price() {
+    let mut slots = BTreeMap::<u32, [u32; 2]>::new();
+    for row in include_str!("../assets/garment-identities.tsv").lines() {
+        let mut fields = row.split('\t');
+        let (Some(id), Some(slot), Some(body), Some("T")) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let item = &catalogue()[&u32::from_str_radix(id, 16).unwrap()];
+        assert_eq!(item.slot, u32::from_str_radix(slot, 16).unwrap());
+        assert!(item.ordinary && item.shop_price.is_none());
+        assert_eq!(item.fits(Owner::Jason), body == "J");
+        assert_eq!(item.fits(Owner::Lucia), body == "L");
+        slots.entry(item.slot).or_default()[usize::from(body == "L")] += 1;
+    }
+    assert_eq!(slots.values().map(|v| v[0]).sum::<u32>(), 29);
+    assert!(slots.values().all(|v| v[0] == v[1]));
+    // These two Hawaiian designs have different permissions for each protagonist.
+    for (jason, lucia) in [(0xcbad5ee9, 0x26c6dbd7), (0x54ddb8be, 0xbb240803)] {
+        assert!(!catalogue()[&jason].ordinary);
+        assert!(catalogue()[&lucia].ordinary);
+    }
+}
+
+#[test]
+fn accessory_pickups_use_native_owner_and_slot_without_store_price() {
+    let mut seen = BTreeSet::new();
+    let mut lucia = 0;
+    for line in include_str!("../assets/garment-identities.tsv").lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.get(3) != Some(&"A") {
+            continue;
+        }
+        let item = u32::from_str_radix(fields[0], 16).unwrap();
+        let garment = &catalogue()[&item];
+        assert!(seen.insert(item));
+        assert_eq!(garment.slot, u32::from_str_radix(fields[1], 16).unwrap());
+        assert!(garment.ordinary && garment.shop_price.is_none());
+        assert_eq!(garment.fits(Owner::Lucia), fields[2] == "L");
+        assert_eq!(garment.fits(Owner::Jason), fields[2] == "J");
+        lucia += usize::from(garment.fits(Owner::Lucia));
+    }
+    assert_eq!((seen.len(), lucia), (13, 6));
+    let left = &catalogue()[&0x0ce0dd79];
+    let right = &catalogue()[&0x3cc001cb];
+    assert_eq!(left.slot, right.slot);
+    assert!(left.fits(Owner::Lucia) && !left.fits(Owner::Jason));
+    assert!(right.fits(Owner::Jason) && !right.fits(Owner::Lucia));
+}
+
+#[test]
+fn clothing_menu_keeps_wardrobe_only_items_and_exceptions_protected() {
+    let mut counts = [0; 3];
+    for line in include_str!("../assets/garment-identities.tsv").lines().skip(1) {
+        let mut fields = line.split('\t');
+        let id = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+        let rule = fields.nth(2).unwrap();
+        if !matches!(rule, "C" | "R") {
+            continue;
+        }
+        let garment = &catalogue()[&id];
+        assert_eq!(garment.shop_price, None);
+        match (rule, garment.ordinary) {
+            ("C", true) => counts[0] += 1,
+            ("C", false) => counts[1] += 1,
+            ("R", false) => counts[2] += 1,
+            _ => panic!("unexpected wardrobe permission"),
+        }
+    }
+    assert_eq!(counts, [42, 6, 11]);
 }
 
 const WARD: &str = "$0x9098d12e";
@@ -45,6 +145,7 @@ const PARENT: &str = "$0xc5730137";
 const ITEM: &str = "$0xbe8e255c";
 const SLOT: &str = "$0x12ae4287";
 const EQUIPPED: &str = "$0x63b44f39";
+const WEAR_STATE: &str = "$0x9dac6294";
 const PARENTS: &str = "$0xd558e4da";
 const ITEMS: &str = "$0xabb1e011";
 const IDS: &str = "$0xc17a88eb";
@@ -71,9 +172,10 @@ fn guid(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_i64().map(|n| n as u64))
 }
 
-// A missing ID is normal. A present garment at zero must be made visible.
-pub(crate) fn item_unlock(save: &Save, item: u32) -> Result<Option<(u32, String, u8)>, String> {
-    let mut result = None;
+// The table is separate from both inventory and the appearance records.
+// Missing rows are normal. Never invent an entry when the game omits one.
+fn visit_unlocks(save: &Save, mut visit: impl FnMut(u32,u32,usize,&Value)->Result<(),String>) -> Result<usize,String> {
+    let mut tables = 0;
     for (section, bytes) in save.section_bodies() {
         if ![IDS, STATES]
             .iter()
@@ -92,22 +194,63 @@ pub(crate) fn item_unlock(save: &Save, item: u32) -> Result<Option<(u32, String,
         if ids.len() != states.len() {
             return Err("Incomplete garment unlock table.".into());
         }
+        tables += 1;
         for (index, (id, state)) in ids.iter().zip(states).enumerate() {
-            if game_word(id).ok_or("Invalid unlock ID.")? == item {
-                let state = state
-                    .as_u64()
-                    .and_then(|n| u8::try_from(n).ok())
-                    .ok_or("Invalid garment unlock state.")?;
-                if result
-                    .replace((section, format!("{base}/{STATES}/$data/{index}"), state))
-                    .is_some()
-                {
-                    return Err("Ambiguous garment unlock row.".into());
-                }
-            }
+            visit(game_word(id).ok_or("Invalid unlock ID.")?, section, index, state)?;
         }
     }
+    Ok(tables)
+}
+
+fn unlock_value(value:&Value) -> Option<u8> {
+    value.as_u64().and_then(|n|u8::try_from(n).ok())
+}
+
+pub(crate) fn item_unlock(save: &Save, item: u32) -> Result<Option<(u32, String, u8)>, String> {
+    let mut result = None;
+    visit_unlocks(save, |id, section, index, value| {
+        if id == item {
+            let state = unlock_value(value).ok_or("Invalid garment unlock state.")?;
+            let path = format!("/$0x7a47cb05/$0x{section:08x}/{STATES}/$data/{index}");
+            if result.replace((section, path, state)).is_some() {
+                return Err("Ambiguous garment unlock row.".into());
+            }
+        }
+        Ok(())
+    })?;
     Ok(result)
+}
+
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub(super) enum Visibility {
+    #[default]
+    NoTable,
+    Missing,
+    Unclear,
+    State(u8),
+}
+
+#[derive(Default)]
+pub(super) struct VisibilityIndex {
+    tables: usize,
+    rows: BTreeMap<u32,Visibility>,
+}
+
+impl VisibilityIndex {
+    pub(super) fn read(save:&Save) -> Result<Self,String> {
+        let mut rows = BTreeMap::new();
+        let tables = visit_unlocks(save, |id,_,_,value| {
+            rows.entry(id).and_modify(|state| *state = Visibility::Unclear)
+                .or_insert_with(|| unlock_value(value).map_or(Visibility::Unclear,Visibility::State));
+            Ok(())
+        })?;
+        Ok(Self {tables,rows})
+    }
+
+    pub(super) fn get(&self,id:u32) -> Visibility {
+        if self.tables==0 { return Visibility::NoTable; }
+        self.rows.get(&id).copied().unwrap_or(Visibility::Missing)
+    }
 }
 
 /// Add one regular garment to a single character, with fresh ID, parent link, registry entry and visibility.
@@ -143,7 +286,15 @@ fn grant_with_evidence(
         .get(&item)
         .filter(|e| (e.ordinary || confirmed_collectible) && e.fits(who))
         .ok_or("Choose a supported garment for this character.")?;
+    append_item(save, who, item, entry.slot, None)
+}
+
+// Saved looks supply the exact original wearing state. Their inventory-only link leaves unlocks alone.
+pub(super) fn append_item(save: &mut Save, who: Owner, item: u32, slot: u32, saved_state: Option<u32>) -> Result<(), String> {
     let (nth, rows) = inventory_rows(save, who)?;
+    if rows.len() >= 4095 {
+        return Err("The wardrobe inventory is full.".into());
+    }
     if rows.iter().any(|r| r.garment == item) {
         return Err("This garment is already in the wardrobe.".into());
     }
@@ -228,10 +379,10 @@ fn grant_with_evidence(
         (GUID, json!(new_guid as i64), "int64_array"),
         (PARENT, json!(pindex.unwrap_or(parents.len())), "int_array"),
         (ITEM, json!(item), "int_array"),
-        (SLOT, json!(entry.slot), "int_array"),
+        (SLOT, json!(slot), "int_array"),
         ("$0xe3fead7a", json!(1), "int64_array"),
         (EQUIPPED, json!(false), "bools"),
-        ("$0x9dac6294", json!(0), "int_array"),
+        (WEAR_STATE, json!(saved_state.unwrap_or_default()), "int_array"),
     ] {
         let col = &cols[name];
         if column(cols, name)?.len() != rows.len() {
@@ -258,7 +409,11 @@ fn grant_with_evidence(
         format!("{path}/{ITEMS}/$data"),
         json!((rows.len() << 4) | 4),
     ));
+    if column(inv, ITEMS)?.len() >= 4095 {
+        return Err("The character inventory is full.".into());
+    }
     let link = item_unlock(save, item)?;
+    let unlock = saved_state.is_none() && matches!(link, Some((_, _, 0)));
     let mut next = save.clone();
     if !empty.is_empty() {
         next.patch_section(
@@ -270,22 +425,122 @@ fn grant_with_evidence(
         )?;
     }
     next.append_columns(INVENTORY, &append)?;
-    if let Some((sec, p, 0)) = &link {
+    if unlock && let Some((sec, p, 0)) = &link {
         next.patch_section(*sec, &[(p.as_str(), json!(15))])?;
     }
     let (_, r) = inventory_rows(&next, who)?;
     if r.strip_suffix(&[WearRow {
         garment: item,
-        slot: entry.slot,
+        slot,
         equipped: false,
     }]) != Some(rows.as_slice())
         || item_unlock(&next, item)?.map(|(_, _, s)| s)
-            != link.map(|(_, _, s)| if s == 0 { 15 } else { s })
+            != link.map(|(_, _, s)| if unlock { 15 } else { s })
     {
         return Err("Wardrobe ownership failed verification.".into());
     }
     *save = next;
     Ok(())
+}
+
+#[path = "npc_saved_links.rs"]
+mod saved_links;
+pub(super) use saved_links::OutfitLinks;
+
+/// Store one mapped NPC garment without replacing the active outfit or a saved look.
+/// An inventory record alone cannot guarantee that the game lists the item in a shop.
+pub(super) fn grant_npc(save: &mut Save, who: Owner, item: u32) -> Result<(), String> {
+    let slot = npc_clothing::inventory_slot(who, item)
+        .ok_or("No supported wardrobe slot for this piece.")?;
+    let other = match who {
+        Owner::Jason => Owner::Lucia,
+        Owner::Lucia => Owner::Jason,
+    };
+    let sibling = inventory_rows(save, other)?;
+    let mut next = save.clone();
+    append_item(&mut next, who, item, slot, None)?;
+    if next.section_bytes(APPEARANCE) != save.section_bytes(APPEARANCE)
+        || sibling != inventory_rows(&next, other)?
+        || Wardrobe::read(&next, who)?.owned.get(&item) != Some(&slot)
+    {
+        return Err("Could not verify this inventory-only change.".into());
+    }
+    *save = next;
+    Ok(())
+}
+
+pub(super) fn linked(save: &Save, owner: Owner, id:u32, state:u32)->Result<bool,String>{
+    let (nth,rows)=inventory_rows(save,owner)?;
+    let slot=wearable(owner,id).ok_or(LAYOUT)?;
+    let mut active=rows.iter().enumerate().filter(|(_,r)|r.slot==slot && r.equipped);
+    let Some((index,row))=active.next() else {return Ok(false)};
+    if row.garment!=id || active.next().is_some(){return Ok(false)}
+    let doc=save.section_json(INVENTORY)?;
+    let base=format!("{INV_PLAYERS}/{nth}/{WARD}/{WEAR_STATE}/$data/{index}");
+    Ok(doc.pointer(&base).and_then(game_word)==Some(state))
+}
+
+// The wardrobe keeps a separate last wearing state, including on some
+// unequipped items. Preserve the old item's state when switching layers.
+pub(super) fn link_npc(
+    save: &mut Save, who: Owner, target: u32, state: u32, prior: Option<u32>,
+) -> Result<(), String> {
+    let slot = wearable(who, target).ok_or(LAYOUT)?;
+    let host = who == Owner::Jason && target == super::npc_wear::SOVEREIGN;
+    if !host && !npc_clothing::garment_states(who, target).is_some_and(|s| s.contains(&state)){
+        return Err("No matching NPC wearing state.".into());
+    }
+    let (_, before) = inventory_rows(save, who)?;
+    let mut next = save.clone();
+    if !before.iter().any(|r| r.garment == target) {
+        if host { return Err("The Silver Sovereign Pendant must already be in this inventory.".into()); }
+        grant_npc(&mut next, who, target)?;
+    }
+    let (nth, rows) = inventory_rows(&next, who)?;
+    let mut copies = rows.iter().enumerate().filter(|(_, r)| r.garment == target);
+    let (index, row) = copies.next().ok_or(LAYOUT)?;
+    if copies.next().is_some() || row.slot != slot {
+        return Err("Ambiguous inventory entry for this piece.".into());
+    }
+    let mut active = rows.iter().enumerate().filter(|(_,r)| r.slot == slot && r.equipped);
+    let old = active.next();
+    if active.next().is_some() || old.is_some_and(|(_,r)| {
+        Some(r.garment) != prior && !(prior == Some(target)
+            && catalogue().get(&r.garment).is_some_and(|g| g.slot==slot && g.fits(who)))
+    }) {
+        return Err("This layer has a conflicting equipped item. Try an unedited outfit.".into());
+    }
+    let base = format!("{INV_PLAYERS}/{nth}/{WARD}");
+    let mut expected = next.section_json(INVENTORY)?;
+    let wardrobe = expected.pointer(&base).ok_or(LAYOUT)?;
+    if column(wardrobe,WEAR_STATE)?.len()!=rows.len() || wardrobe[WEAR_STATE]["$content"]!="int_array" {
+        return Err(LAYOUT.into());
+    }
+    if host && game_word(&column(wardrobe,WEAR_STATE)?[index]) != Some(state) {
+        return Err("This pendant has no matching wearing state. Equip it normally first.".into());
+    }
+    let mut edits=vec![(format!("{base}/{EQUIPPED}/{index}"),json!(true)),
+                       (format!("{base}/{WEAR_STATE}/$data/{index}"),json!(state))];
+    if let Some((other,_)) = old && other != index {
+        edits.push((format!("{base}/{EQUIPPED}/{other}"),json!(false)));
+    }
+    for (path, value) in &edits {
+        *expected.pointer_mut(path).ok_or(LAYOUT)?=value.clone();
+    }
+    next.patch_section(INVENTORY, &edits.iter().map(|(k,v)|(k.as_str(),v.clone())).collect::<Vec<_>>())?;
+    if next.section_json(INVENTORY)? != expected {
+        return Err("The linked wardrobe entry failed verification.".into());
+    }
+    *save=next;
+    Ok(())
+}
+
+pub(super) fn wearable(who: Owner, id: u32) -> Option<u32> {
+    catalogue()
+        .get(&id)
+        .filter(|g| g.ordinary && g.fits(who))
+        .map(|g| g.slot)
+        .or_else(|| npc_clothing::inventory_slot(who, id))
 }
 
 impl Wardrobe {
@@ -321,6 +576,7 @@ impl Wardrobe {
     ) -> Result<(), String> {
         let latest = Wardrobe::read(save, self.owner)?;
         if !self.active_changes_allowed()
+            || !latest.active_has_plain_kits
             || self.active != latest.active
             || self.active_record != latest.active_record
             || self.rows != latest.rows
@@ -331,17 +587,11 @@ impl Wardrobe {
             return Ok(());
         }
         let (index, look) = self.active_record.as_ref().unwrap();
-        if !catalogue()
-            .get(&old.garment)
-            .is_some_and(|e| e.ordinary && e.fits(self.owner))
-        {
+        if wearable(self.owner, old.garment).is_none() {
             return Err("This outfit piece is available for inspection.".into());
         }
-        let entry = catalogue()
-            .get(&new.garment)
-            .filter(|e| e.ordinary && e.fits(self.owner))
+        let slot = wearable(self.owner, new.garment)
             .ok_or("This garment is not supported for a current-look edit.")?;
-        let slot = entry.slot;
         if self.piece_slot(old.garment) != Some(slot)
             || self.piece_slot(new.garment) != Some(slot)
             || !self
@@ -373,8 +623,19 @@ impl Wardrobe {
         {
             return Err("The outfit and wardrobe equipment flags disagree for this slot.".into());
         }
+        let appearance=save.section_json(APPEARANCE)?;
+        let player_path=format!("{PLAYERS}/{}",self.player_index);
+        let secondary=format!("{player_path}/$0x8272bc03/$data");
+        if appearance.pointer(&secondary).and_then(|p|hash(p).ok())!=Some(self.active) {
+            return Err("The current outfit links disagree. Choose an unsaved outfit first.".into());
+        }
+        // Keep the original rendering payload when the same NPC piece is
+        // chosen from the general picker instead of the dedicated panel.
+        if super::npc_wear::direct_states(self.owner,new.garment).is_some_and(|s|s.contains(&new.state)) {
+            return super::npc_wear::wear_rendered(save,self.owner,new);
+        }
         let mut next = save.clone();
-        let kits = format!("{PLAYERS}/{}/{RECORDS}/{index}/{KITS}", self.player_index);
+        let kits = format!("{player_path}/{RECORDS}/{index}/{KITS}");
         let mut expected = look.clone();
         if old_row == new_row {
             next.patch_section(
@@ -392,20 +653,35 @@ impl Wardrobe {
                 (GARMENT):{"$data":format!("0x{:08x}",p.garment)},(STATE):{"$data":format!("0x{:08x}",p.state)}
             })).collect();
             next.patch_section(APPEARANCE, &[(&kits, Value::Array(list))])?;
-            let flags = format!("{INV_PLAYERS}/{}/{WARD}/{EQUIPPED}", self.inventory_index);
-            next.patch_section(
-                INVENTORY,
-                &[
-                    (&format!("{flags}/{old_row}"), json!(false)),
-                    (&format!("{flags}/{new_row}"), json!(true)),
-                ],
-            )?;
         }
+        // The game records a wearing state for the equipped row as well
+        // as the outfit. Leave the old item's last-used state intact.
+        let base = format!("{INV_PLAYERS}/{}/{WARD}", self.inventory_index);
+        let inv = save.section_json(INVENTORY)?;
+        let ward=inv.pointer(&base).ok_or(LAYOUT)?;
+        let states=column(ward,WEAR_STATE)?;
+        if ward[WEAR_STATE]["$content"]!="int_array" || states.len()!=self.rows.len()
+            || game_word(&states[new_row]).is_none() {
+            return Err(LAYOUT.into());
+        }
+        let old_flag=format!("{base}/{EQUIPPED}/{old_row}");
+        let new_flag=format!("{base}/{EQUIPPED}/{new_row}");
+        let new_state=format!("{base}/{WEAR_STATE}/$data/{new_row}");
+        let mut edits=Vec::<(&str,Value)>::new();
+        if old_row!=new_row{
+            edits.push((&old_flag,json!(false)));
+            edits.push((&new_flag,json!(true)));
+        }
+        if game_word(&states[new_row])!=Some(new.state) {
+            edits.push((&new_state,json!(new.state)));
+        }
+        if !edits.is_empty(){next.patch_section(INVENTORY,&edits)?;}
         let reread = Wardrobe::read(&next, self.owner)?;
         let mut wanted = self.rows.clone();
         wanted[old_row].equipped = false;
         wanted[new_row].equipped = true;
         if reread.active_record.as_ref().map(|(_, r)| r) != Some(&expected) || reread.rows != wanted
+            || !linked(&next,self.owner,new.garment,new.state)?
         {
             return Err("Current look failed read-back.".into());
         }

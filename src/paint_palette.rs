@@ -105,7 +105,7 @@ pub(crate) fn rgb(name: &str) -> Option<[u8; 3]> {
         | "bad_brush_gloss" | "bad_brush_matte" | "bad_brush_satin" => 0x979999,
         "ior_glits_05" | "ior_glitm_05" | "ior_glitl_05" | "ior_glits_10" | "ior_glitl_00" => 0xbdcbda,
         "raw" | "metal_leaf" | "metal_brushed_matte" => 0x979999,
-        "ior_00" | "ior_03" | "ior_05" | "ior_06" | "ior_07" | "ior_09" => 0xbdcbda,
+        _ if name.starts_with("ior_") => 0xbdcbda,
         _ => {
             return crate::respray_catalog::named(name).map(|p| {
                 if p.slot == crate::respray_catalog::FINISH {
@@ -123,16 +123,8 @@ pub(crate) fn rgb(name: &str) -> Option<[u8; 3]> {
 mod tests {
     #[test]
     fn all_named_swatches() {
-        for row in include_str!("../assets/garage-packed-paint.tsv").lines() {
-            let name = row
-                .split_once('\t')
-                .unwrap()
-                .1
-                .strip_prefix("cmn_paint")
-                .unwrap()
-                .splitn(3, '_')
-                .nth(2)
-                .unwrap();
+        for row in include_str!("../assets/channel-bindings.tsv").lines() {
+            let name = row.split('\t').nth(1).unwrap();
             assert!(super::rgb(name).is_some(), "missing {name}");
         }
     }

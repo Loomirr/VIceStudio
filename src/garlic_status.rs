@@ -26,6 +26,7 @@ const LOCAL_EVENTS: &[&str] = &[
 
 #[derive(Default)]
 pub(super) struct StatusConsole {
+    pub(super) position: Option<(u32, u32)>,
     feed: Option<(crate::upload_zip::VerifiedFeed, std::time::Instant)>,
     history: VecDeque<&'static str>,
     paste_feedback: Option<&'static str>,
@@ -37,6 +38,7 @@ impl StatusConsole {
         selection: Result<(String, crate::upload_zip::VerifiedFeed), String>,
     ) -> Result<String, String> {
         self.feed = None;
+        self.position = None;
         match selection {
             Ok((msg, feed)) => {
                 self.feed = Some((feed, std::time::Instant::now()));
@@ -55,9 +57,7 @@ impl StatusConsole {
             if std::time::Instant::now() >= next {
                 watching = feed
                     .read_new(|line| {
-                        if let Some(label) = classify(line) {
-                            self.push(label);
-                        }
+                        self.observe(line);
                     })
                     .is_ok();
                 next = std::time::Instant::now() + std::time::Duration::from_millis(900);
@@ -85,6 +85,7 @@ impl StatusConsole {
                     .clicked()
                 {
                     self.history.clear();
+                    self.position = None;
                     self.paste_feedback = None;
                 }
                 paste
@@ -134,7 +135,16 @@ impl StatusConsole {
     }
 
     pub(super) fn note(&mut self, label: &'static str) {
-        if label=="Library copy verified" || label=="Library copy failed"{self.feed=None;}
+        if label == "Library copy verified" || label == "Library copy failed" {
+            self.feed = None;
+            self.position = None;
+        }
+        if matches!(
+            label,
+            "Edited slot ready" | "Edited slot exported" | "Encrypted result selected"
+        ) {
+            self.position = None;
+        }
         if LOCAL_EVENTS.contains(&label) {
             self.push(label);
         }
@@ -150,11 +160,24 @@ impl StatusConsole {
         self.history.push_back(label);
     }
 
+    fn observe(&mut self, line: &str) -> bool {
+        let Some(label) = classify(line) else {
+            return false;
+        };
+        // Only keep the two bounded counters from the client's own activity format.
+        self.position = if label == "Waiting for a GarlicTransfer worker" {
+            queue_position(line)
+        } else {
+            None
+        };
+        self.push(label);
+        true
+    }
+
     fn ingest(&mut self, text: &str) {
         let mut matched = false;
-        for label in recent_lines(text).lines().filter_map(classify) {
-            self.push(label);
-            matched = true;
+        for line in recent_lines(text).lines() {
+            matched |= self.observe(line);
         }
         self.paste_feedback = if matched {
             None
@@ -162,6 +185,21 @@ impl StatusConsole {
             Some("No recognized GarlicTransfer status messages in the pasted text.")
         };
     }
+}
+
+fn queue_position(line: &str) -> Option<(u32, u32)> {
+    let text = line.trim().to_ascii_lowercase();
+    let (place, total) = text
+        .strip_prefix("[oracle] queue position ")?
+        .split_once(" of ")?;
+    let number = |s: &str| {
+        if s.len() > 6 || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse::<u32>().ok()
+    };
+    let (place, total) = (number(place)?, number(total)?);
+    (place > 0 && place <= total).then_some((place, total))
 }
 
 fn recent_lines(text: &str) -> &str {
@@ -314,6 +352,22 @@ fn classify(line: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn job_position_is_distinct_from_public_totals_and_clears_on_progress() {
+        let mut c = StatusConsole::default();
+        c.ingest("[oracle] Queue position 11 of 20\n[oracle] Queue position 3 of 9");
+        assert_eq!(c.position, Some((3, 9)));
+        c.ingest("[worker] running");
+        assert_eq!(c.position, None);
+        for bad in [
+            "[oracle] Queue position 3 of 1",
+            "[oracle] Queue position 0 of 9",
+            "[oracle] Queue position 2 of 3 token",
+            "[oracle] Queue position 12 of 123456789",
+        ] {
+            assert_eq!(queue_position(bad), None);
+        }
+    }
 
     #[test]
     fn garlic_status_classifies_supported_lines_without_using_their_details() {

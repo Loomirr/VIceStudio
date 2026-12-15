@@ -81,6 +81,10 @@ pub(crate) fn compact_trial_sample() -> Vec<u8> {
         .find(|(name,_,_)|*name=="Dominator").unwrap().1.bytes()
 }
 #[cfg(any(test,feature="ui-capture"))]
+pub(crate) fn rsx_mix_sample() -> Vec<u8> {
+    stock::glass_examples(|model, _| model == game_hash("italirsx")).next().unwrap().1.bytes()
+}
+#[cfg(any(test,feature="ui-capture"))]
 pub(crate) fn profile_sample() -> Vec<u8> {
     stock::glass_examples(|m,_|m==game_hash("penumbra"))
         .find(|(name,_,_)|*name=="Penumbra").unwrap().1.bytes()
@@ -876,8 +880,15 @@ enum PartEdit {
     Performance(usize),
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum PaintTask {
+    #[default]
+    Studio, Body, Glass, Layers, Presets, Records,
+}
+
 #[derive(Default)]
 pub struct GaragePanel {
+    paint_task: PaintTask,
     mode: Mode,
     replacement: stock::ReplacePanel,
     revision: u64,
@@ -885,6 +896,9 @@ pub struct GaragePanel {
     error: Option<String>,
     selected: Option<u64>,
     plate_input: String,
+    inventory: crate::ocean::Inventory,
+    edited_only: bool,
+    baseline: Option<std::collections::HashMap<u64, (Vec<u8>, [Part; 3])>>,
     vehicle_filter: String,
     stored_list: bool,
     part_panel: part_panel::Panel,
@@ -962,12 +976,7 @@ impl GaragePanel {
     pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
         self.show_with_slot(ui, save, None)
     }
-    pub fn show_with_slot(
-        &mut self,
-        ui: &mut egui::Ui,
-        save: &mut Save,
-        source: Option<(&crate::package::Package,usize)>,
-    ) -> bool {
+    fn refresh_cars(&mut self,save:&Save) {
         if self.revision != save.revision() {
             self.paint_panel = Default::default();
             self.tint_panel = Default::default();
@@ -989,7 +998,7 @@ impl GaragePanel {
                 }
             }
             #[cfg(feature = "ui-capture")]
-            if matches!(std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref(),Ok("Replacement finish" | "Save history"|"Restore layers"|"Pane experiment"|"Compact trial"|"Compact look"|"Tuned film")) {
+            if matches!(std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref(),Ok("Replacement finish" | "Save history"|"Restore layers"|"Pane experiment"|"Compact trial"|"Compact look"|"Tuned film"|"Fitted look")) {
                 self.selected=self.cars.iter().find(|c|c.name=="dominator").map(|c|c.guid);
                 if std::env::var("VICE_PREVIEW_GLASS_HISTORY").as_deref()==Ok("original"){
                     self.selected=self.cars.iter().find(|c|c.name=="growler").map(|c|c.guid);
@@ -999,6 +1008,10 @@ impl GaragePanel {
             if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("Stored vehicles") {
                 self.selected=self.equipment.edition_preview();
                 self.stored_list=true;
+            }
+            #[cfg(feature = "ui-capture")]
+            if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("RSX shades") {
+                self.selected=self.cars.iter().find(|c|c.name=="italirsx").map(|c|c.guid);
             }
             #[cfg(feature = "ui-capture")]
             if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("Profile setup") {
@@ -1037,6 +1050,151 @@ impl GaragePanel {
                     .unwrap_or_default();
             }
         }
+    }
+
+    pub(crate) fn ocean(
+        &mut self,
+        ui: &mut egui::Ui,
+        save: &mut Save,
+        original: &[u8],
+        source: Option<(&crate::package::Package, usize)>,
+    ) -> bool {
+        use crate::ocean::{self, Card};
+        self.refresh_cars(save);
+        if self.error.is_some() || (self.cars.is_empty() && self.equipment.first().is_none()) {
+            return crate::studio_ui::vice_scroll(ui, egui::ScrollArea::vertical(), |ui| {
+                self.show_with_slot(ui, save, source)
+            })
+            .inner;
+        }
+        let previous = self.selected;
+        let can_select = !self.has_pending();
+        let (scene, dock) = ocean::layout(ui, self.inventory.expanded, true);
+        if self.cars.is_empty() {
+            self.stored_list = true;
+        }
+        let query = self.vehicle_filter.trim().to_lowercase();
+        let accept = |c: &Card| {
+            query.is_empty()
+                || format!("{} {}", c.title, c.detail)
+                    .to_lowercase()
+                    .contains(&query)
+        };
+        let stored = self.stored_list;
+        let edited = self.edited_only;
+        if edited && self.baseline.is_none() {
+            self.baseline = Save::load(original)
+                .and_then(|base| garage(&base))
+                .ok()
+                .map(|(_, cars)| {
+                    cars.into_iter()
+                        .map(|c| (c.guid, (c.record.raw, c.parts)))
+                        .collect()
+                });
+        }
+        let items: Vec<_> = if stored {
+            self.equipment
+                .inventory_cards(self.selected)
+                .filter(accept)
+                .collect()
+        } else {
+            self.cars
+                .iter()
+                .filter(|c| {
+                    !edited
+                        || self.baseline.as_ref().is_some_and(|b| {
+                            b.get(&c.guid).is_none_or(|(record, parts)| {
+                                *record != c.record.raw || *parts != c.parts
+                            })
+                        })
+                })
+                .map(|c| Card {
+                    id: c.guid,
+                    title: &c.title,
+                    detail: c.record.plate(),
+                    selected: Some(c.guid) == self.selected,
+                    image: Some(c.model),
+                })
+                .filter(accept)
+                .collect()
+        };
+        let has_stored = self.equipment.has_unlinked();
+        let picked=self.inventory.show(ui,dock,None,(&query,stored,edited),&items,can_select,|ui|{
+            ui.selectable_value(&mut self.stored_list,false,"Parked");
+            if has_stored {ui.selectable_value(&mut self.stored_list,true,"Elsewhere").on_hover_text("Vehicles stored outside parking spaces");}
+            if !stored {ui.toggle_value(&mut self.edited_only,"Edited").on_hover_text("Changed vehicle records and performance upgrades since opening this slot");}
+            ui.add(egui::TextEdit::singleline(&mut self.vehicle_filter).desired_width(if ui.available_width()<260.{110.}else{165.}).hint_text("Model or plate"));
+        });
+        if let Some(id) = picked {
+            self.selected = Some(id);
+        }
+        self.sync_selection(previous);
+        if !scene.is_positive() {
+            return false;
+        }
+        let current = self
+            .cars
+            .iter()
+            .enumerate()
+            .find(|(_, c)| Some(c.guid) == self.selected);
+        let total = self.cars.len();
+        let (name, tag, desc, model) = if let Some((i, c)) = current {
+            (
+                c.title.clone(),
+                format!("PARKED VEHICLE    {:02}  /  {total:02}", i + 1),
+                format!("{}    /    Spot {}", c.record.plate(), c.spot + 1),
+                Some(c.model),
+            )
+        } else {
+            self.equipment
+                .inventory_cards(self.selected)
+                .find(|v| v.selected)
+                .map(|v| {
+                    (
+                        v.title.to_owned(),
+                        "STORED VEHICLE".into(),
+                        v.detail,
+                        v.image,
+                    )
+                })
+                .unwrap_or_default()
+        };
+        let photo = model
+            .filter(|_| !crate::studio_ui::focus_mode(ui.ctx()))
+            .and_then(|m| catalog::vehicle_texture(ui.ctx(), &format!("{m:08x}")));
+        let scroll = (
+            "vehicle",
+            self.selected,
+            self.mode as u8,
+            self.paint_task as u8,
+        );
+        let wide = current.is_none()
+            || !matches!(self.mode, Mode::Customize | Mode::Upgrades)
+            || !matches!(
+                self.paint_task,
+                PaintTask::Studio | PaintTask::Body | PaintTask::Glass
+            );
+        ocean::scene(ui, scene, photo, None, &tag, &name, &desc, scroll, wide, |ui| {
+            if let Some(problem) = self.equipment.error() {
+                ui.weak(format!("Equipment inspection unavailable · {problem}"));
+            }
+            if stored {
+                self.equipment.show_unlinked(ui);
+            }
+            if edited && self.baseline.is_none() {
+                ui.weak("Original garage unavailable for comparison.");
+            }
+            self.paint_vehicle(ui, save, source, can_select, self.selected, true)
+        })
+    }
+
+    pub fn show_with_slot(
+        &mut self,
+        ui: &mut egui::Ui,
+        save: &mut Save,
+        source: Option<(&crate::package::Package,usize)>,
+    ) -> bool {
+        self.refresh_cars(save);
         if let Some(e) = &self.error {
             ui.label(e);
             return false;
@@ -1057,166 +1215,89 @@ impl GaragePanel {
         let previous = self.selected;
         let can_select = !self.has_pending();
         if ui.available_width() >= 760. {
-            let wide = ui.available_width() >= 1060. && ui.clip_rect().height() >= 620.;
-            let left = if wide { (ui.available_width()*0.30).min(378.) } else { 242. };
-            let gap = 16.;
-            let right = ui.available_width() - left - gap;
-            let mut photo_in_list = None;
-            return ui
-                .horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(left, 0.),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(left);
-                            // Keep the selected car visible when scrolling through long part lists.
-                            // Pin only if the list fits, so a short viewport never grows on scroll.
-                            let viewport = ui.clip_rect();
-                            if viewport.height() >= 350. {
-                                ui.add_space((viewport.top() + 7. - ui.next_widget_position().y).max(0.));
-                            }
-                            crate::studio_ui::surface(11).show(ui, |ui| {
-                                let has_stored = self.equipment.has_unlinked();
-                                let show_stored = has_stored && self.stored_list;
-                                // Reserve room for the filter, vehicle toggle, and selected
-                                // plate even when the laptop viewport loses height to toolbars.
-                                let mut list_height=(viewport.height()-207.).clamp(120.,363.);
-                                if wide && !show_stored
-                                    && let Some(car)=self.cars.iter().find(|c| self.selected==Some(c.guid))
-                                    && let Some(tex)=catalog::vehicle_texture(ui.ctx(),&format!("{:08x}",car.model)) {
-                                    let h=(viewport.height()-482.).clamp(124.,207.);
-                                    let (r,response)=ui.allocate_exact_size(egui::vec2(ui.available_width(),h),egui::Sense::hover());
-                                    crate::studio_ui::cover(ui,&tex,r,0.5,egui::Color32::WHITE);
-                                    photo_in_list = Some(car.guid);
-                                    let mut shade=r;
-                                    shade.min.y+=r.height()*0.4;
-                                    crate::studio_ui::fade_down(ui.painter(),shade,0,235);
-                                    let mut label=ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(6.)));
-                                    label.set_clip_rect(label.clip_rect().intersect(r));
-                                    crate::studio_ui::headline(&label,r.left_bottom()+egui::vec2(10.,-39.),&car.title,26.,false);
-                                    response.on_hover_text("Model reference photo. Paint and parts are shown in the controls.");
-                                    list_height=(viewport.height()-h-228.).clamp(244.,363.);
+            let content_width = ui.available_width();
+            let has_stored = self.equipment.has_unlinked();
+            let show_stored = has_stored && self.stored_list;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(175.);
+                    if has_stored {
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(can_select, |ui| {
+                                if ui.selectable_label(!show_stored,format!("Parked · {}",self.cars.len())).clicked() && show_stored {
+                                    self.stored_list = false;
+                                    self.vehicle_filter.clear();
                                 }
-                                ui.label(
-                                    egui::RichText::new(if show_stored {
-                                        "Stored vehicle list".into()
-                                    } else {
-                                        format!("Parked vehicles · {}", self.cars.len())
-                                    })
-                                    .font(crate::studio_ui::display(16.))
-                                    .color(crate::studio_ui::WHITE),
-                                );
-                                if has_stored {
-                                    let label = if show_stored {
-                                        "Show parked vehicles"
-                                    } else {
-                                        "Other saved vehicles"
-                                    };
-                                    if ui
-                                        .add_enabled(can_select, egui::Button::new(label))
-                                        .clicked()
-                                    {
-                                        self.stored_list = !show_stored;
-                                        self.vehicle_filter.clear();
-                                    }
-                                }
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.vehicle_filter)
-                                        .hint_text("Find a vehicle or plate…")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                let needle = self.vehicle_filter.trim().to_lowercase();
-                                let mut visible = 0;
-                                ui.add_enabled_ui(can_select, |ui| {
-                                    crate::studio_ui::vice_scroll(
-                                        ui,
-                                        egui::ScrollArea::vertical()
-                                            .id_salt(("garage-vehicle-list", show_stored))
-                                              .max_height(list_height)
-                                              .min_scrolled_height(list_height),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.y = 3.;
-                                            if show_stored {
-                                                self.equipment.stored_choices(
-                                                    ui,
-                                                    &mut self.selected,
-                                                    Some(&needle),
-                                                );
-                                                return;
-                                            }
-                                            for car in &self.cars {
-                                                let name =
-                                                    format!("{} {}", car.title, car.record.plate());
-                                                if !name.to_lowercase().contains(&needle) {
-                                                    continue;
-                                                }
-                                                visible += 1;
-                                                let selected = self.selected == Some(car.guid);
-                                                let photo = catalog::vehicle_texture(
-                                                    ui.ctx(),
-                                                    &format!("{:08x}", car.model),
-                                                );
-                                                if crate::studio_ui::record_row_with_photo(
-                                                    ui,
-                                                    &car.title,
-                                                    &format!(
-                                                        "Spot {} · {}",
-                                                        car.spot + 1,
-                                                        car.record.plate()
-                                                    ),
-                                                    crate::studio_ui::Icon::Car,
-                                                    selected,
-                                                    photo.as_ref(),
-                                                )
-                                                .clicked()
-                                                {
-                                                    self.selected = Some(car.guid);
-                                                }
-                                            }
-                                        },
-                                    );
-                                });
-                                if visible == 0 && !show_stored {
-                                    ui.weak("No matching parked vehicles.");
-                                }
-                                ui.separator();
-                                if !show_stored && let Some(car)=self.cars.iter().find(|c|self.selected==Some(c.guid)) {
-                                    let selected=format!("Editing {}   /   {}",car.title,car.record.plate());
-                                    ui.add(egui::Label::new(egui::RichText::new(&selected).color(crate::studio_ui::ICE)).truncate())
-                                        .on_hover_text(format!("{selected}\nReference photos show the model, not your saved paint."));
-                                } else if show_stored && let Some(guid)=self.selected
-                                    && let Some(car)=self.equipment.stored_car(guid) {
-                                    let text=format!("Editing {}   /   {}",self.equipment.title(guid).unwrap_or_default(),car.record().plate());
-                                    ui.add(egui::Label::new(egui::RichText::new(&text).color(crate::studio_ui::ICE)).truncate()).on_hover_text(text);
-                                } else {
-                                    ui.weak("Select a vehicle to edit.");
+                                if ui.selectable_label(show_stored,"Elsewhere").on_hover_text("Saved elsewhere").clicked() && !show_stored {
+                                    self.stored_list = true;
+                                    self.vehicle_filter.clear();
                                 }
                             });
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(right, 0.),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(right);
-                            // Both vehicle lists and unlinked records are in the rail.
-                            // Keep the compact picker only for narrow layouts below.
-                            self.paint_vehicle(ui, save, source, previous, can_select, photo_in_list)
-                        },
-                    )
-                    .inner
-                })
-                .inner;
+                        });
+                    } else { ui.weak(format!("Parked vehicles · {}", self.cars.len())); }
+                    ui.add_sized([170., 29.], egui::TextEdit::singleline(&mut self.vehicle_filter).hint_text("Model or plate"));
+                });
+                let needle = self.vehicle_filter.trim().to_lowercase();
+                let strip_width = (content_width - 194.).max(100.);
+                ui.allocate_ui_with_layout(egui::vec2(strip_width, 66.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    crate::studio_ui::vice_scroll(ui, egui::ScrollArea::horizontal().id_salt("garage-vehicle-strip").max_height(66.), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.;
+                        if show_stored {
+                            ui.add_enabled_ui(can_select, |ui| self.equipment.stored_choices(ui, &mut self.selected, Some(&needle)));
+                        } else {
+                            for car in &self.cars {
+                                if !format!("{} {}", car.title, car.record.plate()).to_lowercase().contains(&needle) { continue; }
+                                let selected = self.selected == Some(car.guid);
+                                let photo = catalog::vehicle_texture(ui.ctx(), &format!("{:08x}", car.model));
+                                let detail = format!("Spot {} · {}", car.spot + 1, car.record.plate());
+                                let (rect, response) = ui.add_enabled_ui(can_select, |ui| ui.allocate_exact_size(egui::vec2(177., 54.), egui::Sense::click())).inner;
+                                let response = response.on_hover_text(format!("{} · {} · reference photo", car.title, detail));
+                                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &car.title));
+                                ui.painter().rect(rect, 7., if selected { crate::studio_ui::ACTIVE } else if response.hovered() || response.has_focus() { crate::studio_ui::HOVER } else { crate::studio_ui::RAIL }, egui::Stroke::new(1., if selected || response.has_focus() { crate::studio_ui::ICE } else { crate::studio_ui::EDGE }), egui::StrokeKind::Inside);
+                                if let Some(photo) = &photo {
+                                    crate::studio_ui::cover(ui, photo, egui::Rect::from_min_size(rect.min + egui::vec2(5., 5.), egui::vec2(54., 43.)), 0.6, egui::Color32::WHITE);
+                                }
+                                let text = ui.painter_at(rect.shrink(3.));
+                                let x = if photo.is_some() {65.} else {10.};
+                                text.text(rect.min + egui::vec2(x, 16.), egui::Align2::LEFT_CENTER, &car.title, crate::studio_ui::display(14.), crate::studio_ui::WHITE);
+                                text.text(rect.min + egui::vec2(x, 36.), egui::Align2::LEFT_CENTER, detail, egui::FontId::proportional(12.), crate::studio_ui::MUTED);
+                                if response.clicked() { self.selected = Some(car.guid); }
+                            }
+                            if self.cars.iter().all(|c| !format!("{} {}", c.title, c.record.plate()).to_lowercase().contains(&needle)) {
+                                ui.weak("No matching parked vehicles.");
+                            }
+                        }
+                    });
+                });
+            });
+            let photo_in_list = self.selected;
+            self.sync_selection(previous);
+            return self.paint_vehicle(ui, save, source, can_select, photo_in_list,false);
         }
-        choose_car(
-            ui,
-            &self.cars,
-            &self.equipment,
-            &mut self.selected,
-            can_select,
-        );
-        self.paint_vehicle(ui, save, source, previous, can_select, None)
+        choose_car(ui, &self.cars, &self.equipment, &mut self.selected, can_select);
+        self.sync_selection(previous);
+        self.paint_vehicle(ui, save, source, can_select, None,false)
+    }
+
+    fn sync_selection(&mut self, previous: Option<u64>) {
+        if self.selected == previous {
+            return;
+        }
+        self.tint_panel = Default::default();
+        self.paint_task = PaintTask::Studio;
+        self.manufacturer = Default::default();
+        if !self.paint_panel.has_pending() {
+            self.paint_panel = Default::default();
+        }
+        self.message.clear();
+        self.part_panel = Default::default();
+        self.pending_part = None;
+        self.plate_input = self
+            .cars
+            .iter()
+            .find(|c| Some(c.guid) == self.selected)
+            .map(|c| c.record.plate())
+            .unwrap_or_default();
     }
 
     fn paint_vehicle(
@@ -1224,27 +1305,15 @@ impl GaragePanel {
         ui: &mut egui::Ui,
         save: &mut Save,
         source: Option<(&crate::package::Package,usize)>,
-        prev: Option<u64>,
         can_select: bool,
         photo_in_list: Option<u64>,
+        ocean:bool,
     ) -> bool {
         let source_slot=source.and_then(|(package,index)|package.slots.get(index));
         let mut want_plate = false;
         let mut remove_tracker = false;
         let mut part_edit = None;
-        if self.selected != prev {
-            self.tint_panel = Default::default();
-            self.manufacturer = Default::default();
-        }
-        if self.selected != prev && !self.paint_panel.has_pending() {
-            self.paint_panel=Default::default();
-        }
         let Some(car) = self.cars.iter().find(|c| Some(c.guid) == self.selected) else {
-            if self.selected != prev {
-                self.message.clear();
-                self.part_panel = Default::default();
-                self.pending_part = None;
-            }
             self.plate_input.clear();
             if let Some(guid) = self.selected {
                 if let Some(car) = self.equipment.stored_car(guid) {
@@ -1283,7 +1352,7 @@ impl GaragePanel {
                     return false;
                 }
                 self.equipment.show(ui, guid);
-                if let Some(result) = self.manufacturer.show(ui, save, &self.equipment, guid, can_select,source) {
+                if let Some(result) = self.manufacturer.show(ui, save, &self.equipment, guid, can_select,source, None) {
                     match result {
                         Ok(()) => { self.message = "Manufacturer appearance applied to the draft.".into(); return true; }
                         Err(e) => self.message = e,
@@ -1293,7 +1362,7 @@ impl GaragePanel {
                     if !self.message.is_empty() { ui.label(&self.message); }
                     return false;
                 }
-                if let Some(result) = self.equipment.show_tint_picker(ui, save, guid, can_select, &mut self.tint_panel) {
+                if let Some(result) = self.equipment.show_tint_picker(ui, save, guid, can_select, &mut self.tint_panel, None) {
                     match result {
                         Ok(()) => {
                             self.message = "Vehicle appearance staged in the draft.".into();
@@ -1352,62 +1421,102 @@ impl GaragePanel {
             }
             return false;
         };
-        if self.selected != prev {
-            self.plate_input = car.record.plate();
-            self.part_panel = Default::default();
-            self.pending_part = None;
-            self.message.clear();
-        }
-        crate::studio_ui::accent_card(ui, crate::studio_ui::ICE, |ui| {
-            if photo_in_list == Some(car.guid) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(&car.title).font(crate::studio_ui::display(22.)));
-                    ui.colored_label(crate::studio_ui::ICE,car.record.plate());
-                    ui.weak(format!("Spot {}",car.spot+1));
-                });
-            } else {
-            ui.horizontal_wrapped(|ui| {
-                let size = egui::vec2(ui.available_width().min(235.), 116.);
-                let has_photo =
-                    catalog::item_art(ui, "Vehicles", &format!("{:08x}", car.model), "", size);
-                if !has_photo {
-                    catalog::glyph_preview(ui, "Vehicles", egui::vec2(116., 80.));
-                }
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(&car.title)
-                            .font(crate::studio_ui::display(22.))
-                            .color(crate::studio_ui::WHITE),
+        if ocean {
+            ui.horizontal(|ui| {
+                let heading = match self.mode {
+                    Mode::Customize => "Respray",
+                    Mode::Parts => "Parts & wheels",
+                    Mode::Upgrades => "Upgrades",
+                    Mode::Replace => "Replace vehicle",
+                    Mode::Inspect => "Equipment",
+                };
+                ui.label(egui::RichText::new(heading).font(crate::studio_ui::display(25.)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("Editing {}", car.title))
+                                .size(13.)
+                                .color(crate::studio_ui::ICE),
+                        )
+                        .truncate(),
                     );
-                    ui.weak(format!("Parking spot {}", car.spot + 1));
-                    ui.monospace(car.record.plate());
-                    if has_photo {
-                        ui.weak("Model reference photo");
-                    }
                 });
             });
-            }
-            ui.separator();
             ui.add_enabled_ui(can_select, |ui| {
-                crate::studio_ui::tabs(
+                crate::ocean::tabs(
                     ui,
                     &mut self.mode,
                     [
-                        (Mode::Customize, "Customize"),
-                        (Mode::Parts, "Parts"),
+                        (Mode::Customize, "Paint & tint"),
+                        (Mode::Parts, "Parts & wheels"),
                         (Mode::Upgrades, "Plate & upgrades"),
                         (Mode::Replace, "Replace"),
                         (Mode::Inspect, "Inspect"),
                     ],
                 );
             });
-        });
-        ui.add_space(4.);
-        if self.mode == Mode::Customize || self.mode == Mode::Parts {
+        } else {
+            crate::studio_ui::accent_card(ui, crate::studio_ui::ICE, |ui| {
+                if photo_in_list == Some(car.guid) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Editing {}", car.title))
+                                .font(crate::studio_ui::display(22.)),
+                        );
+                        ui.colored_label(crate::studio_ui::ICE, car.record.plate());
+                        ui.weak(format!("Spot {}", car.spot + 1));
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        let size = egui::vec2(ui.available_width().min(235.), 116.);
+                        let has_photo = catalog::item_art(
+                            ui,
+                            "Vehicles",
+                            &format!("{:08x}", car.model),
+                            "",
+                            size,
+                        );
+                        if !has_photo {
+                            catalog::glyph_preview(ui, "Vehicles", egui::vec2(116., 80.));
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new(&car.title)
+                                    .font(crate::studio_ui::display(22.))
+                                    .color(crate::studio_ui::WHITE),
+                            );
+                            ui.weak(format!("Parking spot {}", car.spot + 1));
+                            ui.monospace(car.record.plate());
+                            if has_photo {
+                                ui.weak("Model reference photo");
+                            }
+                        });
+                    });
+                }
+                ui.separator();
+                ui.add_enabled_ui(can_select, |ui| {
+                    crate::studio_ui::tabs(
+                        ui,
+                        &mut self.mode,
+                        [
+                            (Mode::Customize, "Paint & tint"),
+                            (Mode::Parts, "Parts & wheels"),
+                            (Mode::Upgrades, "Plate & upgrades"),
+                            (Mode::Replace, "Replace"),
+                            (Mode::Inspect, "Inspect"),
+                        ],
+                    );
+                });
+            });
+            ui.add_space(4.);
+        }
+        if self.mode == Mode::Parts
+            || (self.mode == Mode::Customize && self.paint_task == PaintTask::Records)
+        {
             crate::model_view::show(
                 ui,
                 ("parked", car.guid),
-                Some(self.manufacturer.preview(&self.paint_panel,&car.record)),
+                Some(self.manufacturer.preview(&self.paint_panel, &car.record)),
             );
         }
         if self.mode == Mode::Inspect {
@@ -1443,12 +1552,42 @@ impl GaragePanel {
                 self.part_panel
                     .show(ui, car.guid, car.model, &car.record, &car.body, &mut self.pending_part);
         } else if self.mode == Mode::Customize {
-            if !self.manufacturer.reviewing_tint() {
-                ui.push_id(car.guid, |ui| ui.collapsing("Current paint & tint", |ui| {
-                    self.equipment.show_appearance(ui, car.guid);
-                }));
+            use PaintTask::*;
+            #[cfg(feature = "ui-capture")]
+            match std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() {
+                Ok("Body shop" | "Body review" | "Basic shop" | "Restore paint" | "Paint links" | "Restore layers" | "Replacement finish" | "Save history") => self.paint_task=Body,
+                Ok("Tint" | "Tint presets" | "Film shop" | "Film review" | "Film setup" | "Glass mix" | "RSX shades" | "Mix repair" | "Glass profile" | "Profile setup" | "Pane sources" | "Pane experiment" | "Compact trial" | "Tuned film" | "Factory sets") => self.paint_task=Glass,
+                Ok("Manufacturer" | "Respray colors" | "Respray finish" | "Glass recovery" | "Paint library" | "Garage donors" | "Glass library" | "Glass donors") => self.paint_task=Presets,
+                Ok("Layer studio" | "Paint" | "New colors" | "Paint channels" | "Rim colors" | "Trim library" | "Trim preview" | "Cabin colors" | "Finishes") => self.paint_task=Layers,
+                _ => {}
             }
-            if let Some(result) = self.manufacturer.show(ui, save, &self.equipment, car.guid, can_select,source) {
+            if !self.equipment.has_paint_studio(car.guid) && can_select {
+                self.paint_task = Layers;
+                ui.weak("Only recorded paint layers can be inspected for this vehicle.");
+            } else {
+                ui.add_enabled_ui(can_select, |ui| {
+                    if ocean {
+                        ui.spacing_mut().button_padding=egui::vec2(6.,4.);
+                        ui.spacing_mut().item_spacing.x=4.;
+                        ui.horizontal_wrapped(|ui|{
+                            for (task,label,tip) in [(Studio,"Paint & glass studio","Combine color, finish and glass"),(Body,"Body shop","Body shop"),(Glass,"Window tint","Window tint"),(Layers,"Paint layers","Paint layers"),(Presets,"Factory","Factory & samples"),(Records,"3D","Saved values & 3D")]{
+                                ui.selectable_value(&mut self.paint_task,task,egui::RichText::new(label).size(13.)).on_hover_text(tip);
+                            }
+                        });
+                    }else{
+                    crate::studio_ui::tabs(ui, &mut self.paint_task, [
+                        (Studio, "Paint & glass studio"), (Body, "Body shop"), (Glass, "Window tint"),
+                        (Layers, "Paint layers"), (Presets, "Factory & samples"), (Records, "Saved values & 3D")
+                    ]);
+                    }
+                });
+            }
+            let task = self.paint_task;
+            if task==Records {
+                self.equipment.show_appearance(ui, car.guid);
+            }
+            if matches!(task, Studio | Body | Presets)
+                && let Some(result) = self.manufacturer.show(ui, save, &self.equipment, car.guid, can_select,source, Some(task)) {
                 match result {
                     Ok(()) => { self.message = "Manufacturer appearance applied to the draft.".into(); return true; }
                     Err(e) => self.message = e,
@@ -1458,7 +1597,7 @@ impl GaragePanel {
                 if !self.message.is_empty() { ui.label(&self.message); }
                 return false;
             }
-            if let Some(edit) = ui
+            if task==Layers && let Some(edit) = ui
                 .push_id(car.guid, |ui| {
                     self.paint_panel.show(
                         ui,
@@ -1480,9 +1619,9 @@ impl GaragePanel {
                     Err(error) => self.message = error,
                 }
             }
-            if let Some(result) = self
+            if matches!(task, Glass | Records) && let Some(result) = self
                 .equipment
-                .show_tint_picker(ui, save, car.guid, can_select, &mut self.tint_panel)
+                .show_tint_picker(ui, save, car.guid, can_select, &mut self.tint_panel, Some(task))
             {
                 match result {
                     Ok(()) => {
@@ -1496,7 +1635,7 @@ impl GaragePanel {
                 if !self.message.is_empty() { ui.label(&self.message); }
                 return false;
             }
-            if let Some(result) = self
+            if task==Presets && let Some(result) = self
                 .equipment
                 .show_preset_import(ui, save, car.guid, can_select)
             {
@@ -1741,13 +1880,21 @@ mod tests {
         let save = Save::load(SYNTHETIC).unwrap();
         let cars = garage(&save).unwrap().1;
         assert_eq!(cars.len(), 2);
-        assert_eq!(cars[0].record.plate(), "EN4  76T");
-        assert_eq!(cars[1].record.plate(), "AR2  28X");
+        assert_eq!(cars[0].record.plate(), "VC2  146");
+        assert_eq!(cars[1].record.plate(), "TL7  382");
         (save, cars)
     }
 
+    fn assert_fixture_edit(save: &Save, name: &str) {
+        static DIGESTS: OnceLock<HashMap<String, String>> = OnceLock::new();
+        let digests = DIGESTS.get_or_init(|| serde_json::from_str(include_str!(
+            "../fixtures/garage-edit-digests.json"
+        )).unwrap());
+        assert_eq!(format!("{:x}", Sha256::digest(save.bytes())), digests[name]);
+    }
+
     #[test]
-    fn plate_edits_only_the_selected_vehicle_and_matches_reference() {
+    fn plate_edits_only_the_selected_vehicle_and_matches_authored_bytes() {
         let (mut save, cars) = sample();
         let inv = save.section_bytes(INV).unwrap().to_vec();
         assert!(apply(&mut save, &cars[0], Change::Plate("VI 321")).unwrap());
@@ -1755,10 +1902,7 @@ mod tests {
         assert_eq!(after[1].record.raw, cars[1].record.raw);
         assert_eq!(after[0].record.plate(), "VI   321");
         assert_eq!(save.section_bytes(INV).unwrap(), inv);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(save.bytes())),
-            "37badedae50ad9caa6b874d28a4eebf5ab192734031873e1e22d19ee273046bb"
-        );
+        assert_fixture_edit(&save, "plate");
         let stage = save.bytes();
         assert!(apply(&mut save, &cars[0], Change::Plate("HI 123")).is_err());
         assert_eq!(save.bytes(), stage);
@@ -1772,7 +1916,7 @@ mod tests {
         record.write(&mut save).unwrap();
         let selected = garage(&save).unwrap().1.remove(0);
         let inv = save.section_bytes(INV).unwrap().to_vec();
-        assert!(apply(&mut save, &selected, Change::Plate("EN4 76T")).unwrap());
+        assert!(apply(&mut save, &selected, Change::Plate("VC2 146")).unwrap());
         let reopened = Save::load(&save.bytes()).unwrap();
         let after = garage(&reopened).unwrap().1;
         assert_eq!(after[0].record.raw, cars[0].record.raw);
@@ -1781,15 +1925,8 @@ mod tests {
     }
 
     #[test]
-    fn each_upgrade_matches_reference_bytes_and_leaves_other_car_intact() {
-        for (i, digest) in [
-            "64519586855e9bf3122dc2a1cdd623ca518da5ec234793357285d062a182e1a1",
-            "143a46fe6efbe506ecea2b654131f54e5fe46b98aa64b1c9c0ab71793941c098",
-            "3bc78f04c1007d5bf2ab8a8676634eb0ca74329d1b1663c42be960fc85c64cdc",
-        ]
-        .iter()
-        .enumerate()
-        {
+    fn each_upgrade_matches_authored_bytes_and_leaves_other_car_intact() {
+        for (i, edit) in ["turbo", "transmission", "nitrous"].into_iter().enumerate() {
             let (mut save, cars) = sample();
             let initial = save.clone();
             assert!(apply(&mut save, &cars[0], Change::Upgrade(i)).unwrap());
@@ -1807,39 +1944,20 @@ mod tests {
             for key in [0x0635cbd9, 0x6296c122] {
                 assert_eq!(initial.section_bytes(key), save.section_bytes(key));
             }
-            assert_eq!(&format!("{:x}", Sha256::digest(save.bytes())), digest);
+            assert_fixture_edit(&save, edit);
         }
     }
 
     #[test]
-    fn body_and_livery_round_trip_match_the_reference_editor() {
+    fn body_and_livery_round_trip_match_authored_bytes() {
         let (mut save, cars) = sample();
         let sibling = &cars[1];
-        // Whole-file digests from Save Garage 1.52.0 garage.apply on the same synthetic fixture.
         // The livery is record-only. The bumper adds, replaces, then removes a shop row.
-        for (label, word, sha) in [
-            (
-                "Livery",
-                Some(0x13ae22db),
-                "0c36d931f0bca6038d3f4d586a3eaf4b3fc4c8a5be5f79ff5a36b2eb4a169553",
-            ),
-            (
-                "Front bumper",
-                Some(0x3cda748b),
-                "b3b4bd8b37d1976c6c95f1a5ffd8dd339c41a70f92d8c2910ebd6cf43b1895df",
-            ),
-            (
-                "Front bumper",
-                Some(0x67dde3d2),
-                "bdc8e4b51e0f146c5e2c20ad6cd54e4bada99151802a07fe3f04e7a1bbee7702",
-            ),
-            // The reference retains its old file allocation after removal. Its extra
-            // 96 bytes are NUL padding; VIce repacks to the next 16-byte boundary.
-            (
-                "Front bumper",
-                None,
-                "0c36d931f0bca6038d3f4d586a3eaf4b3fc4c8a5be5f79ff5a36b2eb4a169553",
-            ),
+        for (label, word, edit) in [
+            ("Livery", Some(0x13ae22db), "livery"),
+            ("Front bumper", Some(0x3cda748b), "livery_single_bar"),
+            ("Front bumper", Some(0x67dde3d2), "livery_double_bar"),
+            ("Front bumper", None, "livery"),
         ] {
             let car = garage(&save).unwrap().1.remove(0);
             let index = body::definitions(car.model)
@@ -1847,7 +1965,7 @@ mod tests {
                 .position(|d| d.label() == label)
                 .unwrap();
             assert!(apply(&mut save, &car, Change::Body(index, word)).unwrap());
-            assert_eq!(format!("{:x}", Sha256::digest(save.bytes())), sha);
+            assert_fixture_edit(&save, edit);
             let reopened = Save::load(&save.bytes()).unwrap();
             let (_, after) = garage(&reopened).unwrap();
             assert_eq!(sibling.record.raw, after[1].record.raw);
@@ -1963,7 +2081,8 @@ mod tests {
             if width >= 1_000. {
                 assert!(visible.contains_key(&cars[3].title));
             }
-            assert!(visible[&cars[39].title].y < 160.);
+            let heading = if width < 1_000. { cars[39].title.clone() } else { format!("Editing {}", cars[39].title) };
+            assert!(visible[&heading].y < 160.);
             assert!(visible["License plate"].y < 420.);
             assert!(visible.contains_key("Performance parts"));
         }

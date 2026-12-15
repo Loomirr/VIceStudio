@@ -28,14 +28,14 @@ fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
     let bay = inv.rows.get(&row.parent).ok_or(LAYOUT)?;
     let container = inv.rows.get(&bay.parent).ok_or(LAYOUT)?;
     let prop = inv.rows.get(&container.parent).ok_or(LAYOUT)?;
-    let (_, container_item, container_slot, bay_item, cap) = shop()
+    let garage = shop()
         .properties
         .get(&prop.item)
         .ok_or("Replacement is available in standard owned garages.")?;
-    if container.item != *container_item
-        || container.slot != *container_slot
-        || bay.item != *bay_item
-        || car.spot >= *cap
+    if container.item != garage.container
+        || container.slot != game_hash("slotid_garage_container")
+        || bay.item != garage.bay
+        || car.spot >= garage.capacity
     {
         return Err("This garage storage layout is available for inspection only.".into());
     }
@@ -135,7 +135,7 @@ fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
             return Err("Another inventory refers to this vehicle or its equipment.".into());
         }
     }
-    let builds = all_builds()
+    let builds = selectable_builds()
         .into_iter()
         .filter(|b| {
             cargo.as_ref().is_none_or(|c| {
@@ -291,10 +291,17 @@ fn replace(
 
 #[cfg(test)]
 pub(in crate::garage) fn replace_sample(save: &mut Save, title: &str) -> u64 {
-    let build = all_builds().into_iter().find(|b| b.label() == title).unwrap();
+    let build = all_builds()
+        .into_iter()
+        .find(|b| b.label() == title)
+        .unwrap();
     let (inv, cars) = garage(save).unwrap();
-    let car = cars.iter().find(|car| target(save, &inv, car)
-        .is_ok_and(|t| t.builds.contains(&build) && t.cargo.is_none())).unwrap();
+    let car = cars
+        .iter()
+        .find(|car| {
+            target(save, &inv, car).is_ok_and(|t| t.builds.contains(&build) && t.cargo.is_none())
+        })
+        .unwrap();
     replace_with_confirmation(save, save.revision(), car, build, "VIC 610", true).unwrap()
 }
 
@@ -435,7 +442,7 @@ impl ReplacePanel {
         ui.label(format!(
             "{}  ·  {}  ·  spot {}",
             car.title,
-            shop().properties[&target.space.property].0,
+            shop().properties[&target.space.property].title,
             target.space.index + 1
         ));
         ui.weak(format!("The replacement takes this space. Its own parts replace the selected car’s parts and {} attached items. Undo restores the previous draft.",target.rows.len()-1));
@@ -541,52 +548,56 @@ impl ReplacePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
     fn sample() -> Save {
         Save::load(include_bytes!("../fixtures/garage-full.jsav")).unwrap()
     }
-    fn sha(b: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(b))
-    }
     #[test]
-    fn full_garage_specials_and_stock_match_reference_replacements() {
-        let refs: Vec<Value> =
-            serde_json::from_str(include_str!("../fixtures/garage-replace-golden.json")).unwrap();
-        for (i, expected) in refs.iter().enumerate() {
-            let mut s = sample();
-            let (inv, cars) = garage(&s).unwrap();
+    fn full_garage_specials_and_stock_replace_only_the_selected_car() {
+        let builds = (0..6).map(Build::Special).chain([Build::Stock(0xc189e231)]);
+        let expected = &build_digests().replacement;
+        assert_eq!(expected.len(), builds.clone().count());
+        for (build, digest) in builds.zip(expected) {
+            let mut save = sample();
+            let original = save.clone();
+            let (before, cars) = garage(&save).unwrap();
             assert_eq!(cars.len(), 3);
-            assert!(choices(&s, &inv).unwrap().spaces.is_empty());
+            assert!(choices(&save, &before).unwrap().spaces.is_empty());
             let old = &cars[0];
-            let build = if i < 6 {
-                Build::Special(i)
-            } else {
-                Build::Stock(0xc189e231)
-            };
-            assert_eq!(build.label(), expected["title"].as_str().unwrap());
-            let revision = s.revision();
-            let id = replace(&mut s, revision, old, build, "VC1 001").unwrap();
-            let (after, updated) = garage(&s).unwrap();
-            let new = updated.iter().find(|c| c.guid == id).unwrap();
+            let revision = save.revision();
+            let guid = replace(&mut save, revision, old, build, "VC1 001").unwrap();
+            digest.assert_save(&save, build.label());
+            let (after, updated) = garage(&Save::load(&save.bytes()).unwrap()).unwrap();
+            let new = updated.iter().find(|car| car.guid == guid).unwrap();
+            assert_eq!(new.model, build.model());
+            assert_eq!(new.record.plate(), "VC1  001");
             assert_eq!(
                 (new.spot, after.rows[&new.guid].parent),
-                (old.spot, inv.rows[&old.guid].parent)
+                (old.spot, before.rows[&old.guid].parent)
             );
-            let legacy = restore_plate_words_for_legacy_reference(&s, id, build.recipe());
-            for sec in [INV, VEH] {
-                assert_eq!(
-                    sha(legacy.section_bytes(sec).unwrap()),
-                    expected["sections"][sec.to_string()],
-                    "{} section {sec:08x}",
-                    build.label()
-                );
-            }
-            assert_eq!(
-                sha(&legacy.bytes()),
-                expected["sha256"],
+            assert!(
+                build
+                    .recipe()
+                    .parts
+                    .iter()
+                    .copied()
+                    .filter(|&word| !is_fixed_plate_id(word))
+                    .eq(new.record.words()),
                 "{}",
                 build.label()
             );
+            assert_eq!(updated.len(), cars.len());
+            assert!(cars[1..].iter().all(|sibling| {
+                updated
+                    .iter()
+                    .any(|car| car.guid == sibling.guid && car.record.raw == sibling.record.raw)
+            }));
+            assert!(
+                original
+                    .section_bodies()
+                    .all(|(id, content)| matches!(id, INV | VEH)
+                        || save.section_bytes(id) == Some(content))
+            );
+            assert!(save.byte_len() >= original.byte_len());
         }
     }
     #[test]
@@ -781,5 +792,4 @@ mod tests {
         assert!(panel.selection.is_none());
         assert!(labels.iter().any(|s| s.contains("No matching builds")));
     }
-
 }

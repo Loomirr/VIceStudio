@@ -296,9 +296,12 @@ impl Panel {
         let (owned, worn) = state.state(item);
         let total = state.population();
         if let Some((key, shop, zone)) = DESIGNS.get(&item).and_then(|d| d.location) {
-            let variant = key.rsplit('_').next().unwrap_or("");
             let parts: Vec<_> = [zone, shop].into_iter().filter(|s| !s.is_empty()).collect();
-            ui.label(format!("{} · variant {variant}", parts.join(" · ")));
+            let mut caption = parts.join(" · ");
+            if let Some((_, variant)) = key.rsplit_once('_') {
+                caption.push_str(&format!(" · variant {variant}"));
+            }
+            ui.label(caption);
         }
         let evidence = if owned {
             "Read from this character’s wardrobe"
@@ -308,7 +311,7 @@ impl Panel {
             match DESIGNS.get(&item).map(|d| d.evidence) {
                 Some("observed") => "Observed in a story save",
                 Some("shop") => "Matched to a shop variant",
-                Some("parlour") => "Matched to game item and parlour listing",
+                Some("native") => "Matched to a character-specific game kit",
                 _ => "Recorded in the edited-save catalogue",
             }
         };

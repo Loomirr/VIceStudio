@@ -4,6 +4,8 @@ use egui::{Color32, RichText, vec2};
 use studio_ui::{AMBER, EDGE, MUTED, WHITE, display};
 #[path = "garage_glass_profile.rs"]
 mod profile;
+#[path = "garage_tint_recipe.rs"]
+mod recipe;
 use profile::Profile;
 
 type Panes = [Option<u32>; 3];
@@ -258,6 +260,7 @@ pub(super) fn write_verified(save: &mut Save, view: &Vehicle, after: &[u32], cle
 pub(super) struct Controls {
     // 0 targets every available pane, 1..=3 address one glass channel.
     target: usize,
+    shelf: recipe::Shelf,
     consent: Option<Request>,
     expansion: Option<Request>,
     pair: Option<Pair>,
@@ -372,7 +375,7 @@ impl Controls {
         #[cfg(feature = "ui-capture")]
         if matches!(
             std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref(),
-            Ok("Glass mix" | "Mix repair")
+            Ok("Glass mix" | "RSX shades" | "Mix repair")
         ) {
             self.target = 2;
             *staged = staged_words(
@@ -386,9 +389,10 @@ impl Controls {
         }
         studio_ui::surface(10).show(ui,|ui|{
             ui.set_min_width(ui.available_width());
+            let compact_view = ui.ctx().screen_rect().height() < 720.;
             let baseline=ui.horizontal_wrapped(|ui|{
                 ui.label(RichText::new("Glass mix").font(display(18.)).color(WHITE));
-                ui.label("Choose a pane, then a shade.");
+                if !compact_view { ui.label("Choose a pane, then a shade."); }
                 ui.button("Hold to compare").on_hover_text("Hold to see the starting panes. For a conversion or repair, this shows the matching factory recipe.").is_pointer_button_down_on()
             }).inner;
             if self.target>0 && current[self.target-1].is_none(){self.target=0;}
@@ -401,6 +405,11 @@ impl Controls {
                     });
                 }
             });
+            if let Some(next) = ui.add_enabled_ui(enabled, |ui|
+                self.shelf.bar(ui, current, *staged, self.target)).inner {
+                *staged = next;
+                self.revoke();
+            }
             let focus=self.target.checked_sub(1).or_else(||current.iter().position(Option::is_some));
             ui.horizontal_top(|ui|{
                 if ui.available_width()>450. && let Some(i)=focus && let Some(word)=current[i] {
@@ -411,7 +420,8 @@ impl Controls {
                         ui.small(format!("{} preview", LABELS[i]));
                     });
                 }
-                egui::Grid::new("shade-changes").spacing(vec2(12.,6.)).show(ui, |ui|{
+                if compact_view { ui.spacing_mut().interact_size.y = 18.; }
+                egui::Grid::new("shade-changes").spacing(vec2(12.,if compact_view {2.} else {6.})).show(ui, |ui|{
                     for (ch,name) in LABELS.iter().enumerate(){
                         let Some(word)=current[ch] else {continue};
                         ui.colored_label(if self.target==0 || self.target==ch+1 {ICE}else{WHITE},format!("{name} now"));
@@ -467,6 +477,12 @@ impl Controls {
             row(ui,false);
             row(ui,true);
             ui.colored_label(MUTED,"Color films use 50%. * Unconfirmed shade. Previews are approximate.");
+            if let Some(next) = ui.add_enabled_ui(enabled, |ui|
+                self.shelf.import(ui, current, *staged, self.target)).inner {
+                *staged = next;
+                self.revoke();
+                ui.scroll_to_cursor(Some(egui::Align::Center));
+            }
             if self.target==0 || self.target==3 {ui.small("The extra shade is saved, but its window is unknown.");}
             ui.collapsing("Start from shop shades",|ui|{
                 ui.label("Replace the preview on all available panes. You can adjust each shade before applying.");

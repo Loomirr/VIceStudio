@@ -12,7 +12,7 @@ const LASHES: u32 = 0x73c1edb8;
 const DRAW: [u32; 7] = [HAIR, BROWS, KB, EYES, FEET, HANDS, LASHES];
 const WEAR: [u32; 7] = [HAIR, BROWS, FEET, HANDS, KB, EYES, LASHES];
 static RENDER: LazyLock<Vec<Box<RawValue>>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../assets/jason-kb-render.json"))
+    serde_json::from_str(include_str!("../assets/cast-kb.json"))
         .expect("KB game render data")
 });
 
@@ -159,12 +159,21 @@ pub(crate) fn show_jason(
     salon: &Result<Option<u32>, String>,
 ) -> bool {
     ui.separator();
-    ui.strong("Kodak Black  ·  Experimental");
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("Kodak Black");
+        studio_ui::Console::PlayStation.confirmed(ui, "Jason’s base appearance swap worked after loading the same slot twice. Alternate hair and outfit-triggered swaps are separate experiments.");
+    });
     if current.head == KB && current.name == "Kodak Black" {
         ui.colored_label(
             ICE,
-            "Kodak’s look is saved in this draft. His face may still look different on PS5.",
+            "Kodak’s look is staged. If the face looks wrong, reload the same manual save.",
         );
+        if let Some(action)=crate::wardrobe::npc_wear::panel(ui,save){
+            return match action {
+                Ok(text)=>{*msg=text;true}
+                Err(text)=>{*msg=text;false}
+            };
+        }
         match salon.as_ref().map(|item| *item) {
             Ok(None) => {
                 ui.label("Standard hair is selected. The optional dreads may reset or prevent loading. Use a spare manual save.");
@@ -192,7 +201,7 @@ pub(crate) fn show_jason(
             }
         }
     } else if current.head == 0x1ffa54dc {
-        ui.label("Replaces face, hair and body. Clears Jason’s salon hairstyle. Keeps clothes and named outfits. Fit and persistence need a console test.");
+        ui.label("Replaces face, hair and body. Clears Jason’s salon hairstyle. Keeps clothes and named outfits. Load the same manual save twice if needed.");
         if ui
             .add(studio_ui::primary("Try Kodak Black on Jason"))
             .clicked()
@@ -218,7 +227,7 @@ mod tests {
     fn kodak_mismatched_renderer_rejected() {
         let worn = format!("[{}]", WEAR.map(|k| part([k, BASE])).join(","));
         let mut render: Vec<Value> =
-            serde_json::from_str(include_str!("../assets/jason-kb-render.json")).unwrap();
+            serde_json::from_str(include_str!("../assets/cast-kb.json")).unwrap();
         check_kodak(&render, &worn).unwrap();
         for (row, k) in render.iter().zip(DRAW) {
             assert_eq!(hash(&row[KIT]["$data"]), Some(k));
@@ -235,3 +244,7 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "named_kodak.rs"]
+mod named_kodak;

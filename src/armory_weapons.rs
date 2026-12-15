@@ -25,12 +25,29 @@ struct Recipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collectible_menu_retains_all_supported_story_effects() {
+        use sha2::{Digest, Sha256};
+
+        let rows = legendary();
+        assert_eq!(rows.len(), 29);
+        assert!(rows.iter().all(|row| row.award.is_some()));
+        assert_eq!(rows.iter().filter(|row| row.ps5).count(), 1);
+        // Compare semantic fields and display order, independent of asset formatting.
+        let digest = Sha256::digest(serde_json::to_vec(rows).unwrap());
+        assert_eq!(
+            format!("{digest:x}"),
+            "2dd9b85ea5c1f4e6421caad38d36d24303639bdef89b6cfa04ca7a538c1cc6d8"
+        );
+    }
+
     const SAMPLE: &[u8] = include_bytes!("../fixtures/armory-story.jsav");
+    // The Python fixture generator independently assembles the expected inventory.
     const GOLD: &str = include_str!("../fixtures/armory-jason-civilian.json");
 
 
     #[test]
-    fn civilian_recipe_matches_vendor_inventory_then_individual_part_is_scoped() {
+    fn civilian_recipe_matches_expected_inventory_then_individual_part_is_scoped() {
         let mut save = Save::load(SAMPLE).unwrap();
         let data = save.section_json(INV).unwrap();
         let gun = game_hash("weaponspec_pistol_civilian_default");
@@ -442,6 +459,8 @@ fn add_history(inv: &mut Value, item: u32) -> Result<(), String> {
     Ok(())
 }
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
 struct Legendary {
     kit: u32,
     gun: u32,
@@ -453,7 +472,7 @@ struct Legendary {
 fn legendary() -> &'static [Legendary] {
     static KITS: OnceLock<Vec<Legendary>> = OnceLock::new();
     KITS.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/armory-legendary.json"))
+        serde_json::from_str(include_str!("../assets/story-finish-directory.json"))
             .expect("bundled legendary kits")
     })
 }
@@ -753,8 +772,12 @@ impl WeaponPicker {
     pub(super) fn has_pending(&self) -> bool {
         self.appearance.has_pending() || self.components.has_pending()
     }
+    #[cfg(feature = "ui-capture")]
+    pub(super) fn preview_finishes(&mut self) {
+        self.components.preview_finishes();
+    }
     pub(super) fn clear_staging(&mut self) {
-        self.appearance = Default::default();
+        self.appearance.clear_pending();
         self.components.clear_staging();
     }
     // Explicitly size each button; a long name can never widen a column or push another offscreen.
@@ -1112,7 +1135,8 @@ impl WeaponPicker {
             })
             .collect();
         if !choices.is_empty() {
-            ui.collapsing("Legendary story finishes", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Legendary story finishes");
                 for kit in choices {
                     ui.horizontal_wrapped(|ui| {
                         if ui
@@ -1126,7 +1150,9 @@ impl WeaponPicker {
                         }
                         ui.label(&kit.name);
                         if kit.ps5 {
-                            ui.weak("Upstream PS5 test");
+                            ui.weak("Community report").on_hover_text(
+                                "A PS5 player saw this item without the award entry. This VIce edit still needs a console test.",
+                            );
                         } else {
                             ui.weak("Experimental");
                         }

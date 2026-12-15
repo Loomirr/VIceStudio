@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 #[path = "wardrobe_browser.rs"]
 mod browser;
 
+#[path = "jewelry_ui.rs"]
+mod jewelry_ui;
 #[path = "npc_pieces_ui.rs"]
 mod npc_pieces_ui;
 
@@ -22,6 +24,45 @@ fn menu(ui: &egui::Ui, id: &str) -> egui::ComboBox {
 #[path = "wardrobe_clothing_ui.rs"]
 mod clothes_ui;
 
+// A mission script can reuse a variation from a different cutscene. Keep this
+// index out of the saved outfit label, item list and eligibility calculation.
+fn scene_title(id: &str) -> Option<&'static str> {
+    static TITLES: OnceLock<BTreeMap<&str, &str>> = OnceLock::new();
+    TITLES.get_or_init(|| {
+        include_str!("../assets/story-search.tsv")
+            .lines()
+            .map(|r| r.split_once('\t').expect("story search columns"))
+            .collect()
+    }).get(id).copied()
+}
+
+fn matches_look(p: &super::Preset, query: &str, item: Option<u32>) -> bool {
+    p.name.to_lowercase().contains(query)
+        || p.id.contains(query)
+        || scene_title(p.id).is_some_and(|title| title.to_lowercase().contains(query))
+        || item.is_some_and(|id| p.outfit.pieces.iter().any(|piece| piece.garment == id))
+}
+
+#[cfg(test)]
+#[test]
+fn script_titles_are_secondary_and_scoped_to_existing_story_looks() {
+    let mut count = 0;
+    for p in presets() {
+        if let Some(title) = scene_title(p.id) {
+            count += 1;
+            assert!(p.id.contains("-look-"));
+            assert!(!p.name.contains(title));
+            assert!(matches_look(p, &title.to_lowercase(), None));
+            assert!(matches_look(p, &p.name.to_lowercase(), None));
+            assert!(matches_look(p, "unused", Some(p.outfit.pieces[0].garment)));
+        }
+    }
+    assert_eq!(count, 12);
+    assert_eq!(scene_title("l-look-5d750263"), Some("What's in the Bag?"));
+    assert_eq!(scene_title("j-look-5d750263"), None);
+    assert_eq!(scene_title("l-get-the-chop-ps5"), None);
+}
+
 fn preset_preview(ui: &mut egui::Ui, preset: &super::Preset) {
     let pieces = &preset.outfit.pieces;
     let shown = pieces.len().min(5);
@@ -33,7 +74,10 @@ fn preset_preview(ui: &mut egui::Ui, preset: &super::Preset) {
                     .small()
                     .color(Color32::from_rgb(125, 219, 221)),
             );
-            ui.strong(preset.name);
+            ui.strong(preset.name.as_str());
+            if let Some(title) = scene_title(preset.id) {
+                ui.label(RichText::new(format!("Scene \u{b7} {title}")).color(Color32::from_rgb(154, 220, 241)));
+            }
             ui.weak(format!("{} pieces", pieces.len()));
             if pieces.len() > shown {
                 ui.label(format!("+{} more", pieces.len() - shown))
@@ -120,6 +164,7 @@ pub(super) fn outfit_name(key: u32) -> String {
     });
     names
         .get(&key)
+        .or_else(|| super::story_titles().get(&key))
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("Game label {key:08X}"))
 }
@@ -156,7 +201,18 @@ fn garment_entry(id: u32, owner: Owner) -> Option<&'static catalog::Item> {
     map.get(&(id, owner.name())).copied()
 }
 
-fn garment_name(id: u32, owner: Owner) -> String {
+fn outfit_piece_name(view:&Wardrobe,id:u32)->String {
+    view.recovered.get(&id).map(|a|format!("Stolen {} {}",a.name.to_lowercase(),a.number))
+        .unwrap_or_else(||garment_name(id,view.owner))
+}
+
+pub(super) fn garment_name(id: u32, owner: Owner) -> String {
+    if id == npc_clothing::KODAK_PENDANT {
+        return "Kodak’s chain".into();
+    }
+    if id == 0xc3eec7e4 {
+        return "Dook’s blue loose-fit jeans · Black cross patches".into();
+    }
     garment_entry(id, owner)
         .map(|entry| entry.title.clone())
         .or_else(|| npc_clothing::details(owner, id).map(|entry| entry.name.clone()))
@@ -261,59 +317,112 @@ impl Draft {
 #[derive(Default)]
 struct NpcBrowser {
     individual: bool,
+    printed_only: bool,
+    ready_only: bool,
     cast_id: Option<&'static str>,
     piece_category: Option<&'static str>,
     search: String,
     kind: Option<npc_clothing::Kind>,
     replace: Option<u32>,
+    confirm_wear: Option<Vec<super::Piece>>,
     pages: browser::Pager,
 }
 
 impl NpcBrowser {
-    fn piece_control(&mut self, ui: &mut egui::Ui, view: &Wardrobe, draft: &mut Draft, notice: &mut String, piece: super::Piece) {
+    fn piece_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &Wardrobe,
+        draft: &mut Draft,
+        notice: &mut String,
+        piece: super::Piece,
+    ) {
         let named = garment_name(piece.garment, view.owner);
         let slot_known = view.garment_slot(piece.garment).is_some();
+        let ready = super::npc_wear::named_visual(view.owner, piece);
         let entry = npc_clothing::details(view.owner, piece.garment);
         let mut preview = draft.edit.clone();
         let effect = view.stage_npc_piece(&mut preview, piece, self.replace);
-        ui.horizontal_wrapped(|ui| {
-            let action = if self.replace.is_some() || slot_known {
-                "Stage piece"
-            } else {
-                "Add experimental piece"
-            };
-            if ui.add_enabled(effect.is_ok(), egui::Button::new(action).small()).clicked() {
-                match view.stage_npc_piece(&mut draft.edit, piece, self.replace)
-                {
-                    Ok(replaced) => {
-                        if let Some(previous) = replaced {
-                            draft.grants.remove(&previous);
-                        }
-                        draft.template = None;
-                        self.replace = None;
-                        *notice = format!("Staged {named} in this outfit.");
-                    }
-                    Err(error) => *notice = error,
+        let ordinary = npc_clothing::player_item(view.owner, piece.garment);
+        let same = draft.edit.pieces.contains(&piece);
+        let details = format!(
+            "Garment {:08X} · Wearing state {:08X}",
+            piece.garment, piece.state
+        );
+        let status = match &effect {
+            Ok(Some(id)) if *id == piece.garment => {
+                if same {
+                    "Already in outfit".into()
+                } else {
+                    "Changes fit".into()
                 }
             }
-            ui.label(RichText::new(&named).strong());
+            Ok(Some(id)) => format!("Replaces {}", garment_name(*id, view.owner)),
+            Ok(None) if slot_known => "Adds a layer".into(),
+            Ok(None) => "Layer unknown".into(),
+            Err(msg) => msg.clone(),
+        };
+        ui.horizontal_wrapped(|ui| {
+            let action = if ordinary {
+                "Stage piece"
+            } else {
+                "Test piece"
+            };
+            if ui
+                .add_enabled(effect.is_ok() && !same, egui::Button::new(action))
+                .on_hover_text(if ordinary {
+                    "Use this player item and add it to inventory if needed."
+                } else {
+                    if ready { "Include this piece and its appearance when applying the outfit." }
+                    else { "Only the outfit entry is available. The game may skip this piece." }
+                })
+                .clicked()
+                && let Ok(previous) = effect
+            {
+                if let Some(id) = previous {
+                    draft.grants.remove(&id);
+                }
+                if ordinary && !view.owned.contains_key(&piece.garment) {
+                    draft.grants.insert(piece.garment);
+                }
+                draft.edit = preview;
+                draft.template = None;
+                self.replace = None;
+                *notice = if ordinary {
+                    format!("Staged {named}.")
+                } else {
+                    if ready { format!("Staged {named} with matching visuals.") }
+                    else { format!("Staged {named} without visuals.") }
+                };
+            }
+            ui.strong(&named).on_hover_text(&details);
             if let Some(entry) = entry {
                 Self::palette(ui, entry);
             }
-            ui.colored_label(crate::studio_ui::MUTED, state_name(piece.state))
-                .on_hover_text(format!("Garment {:08X} · Wearing state {:08X}", piece.garment, piece.state));
         });
-        if self.individual || entry.is_some_and(|e| e.category.is_some()) || effect.is_err() {
-            let (message, color) = match effect {
-                Ok(Some(id)) if id == piece.garment => ("Already in outfit · update state".to_owned(), Color32::LIGHT_GRAY),
-                Ok(Some(id)) => (format!("Replaces {}", garment_name(id, view.owner)), Color32::from_rgb(255, 166, 207)),
-                Ok(None) if slot_known => ("Adds a layer".to_owned(), Color32::from_rgb(129, 222, 250)),
-                Ok(None) => ("Adds a layer · slot unknown".to_owned(), Color32::LIGHT_GRAY),
-                Err(error) => (error, Color32::from_rgb(255, 192, 137)),
-            };
-            ui.label(RichText::new(format!("{}   /   {message}", garment_category(piece.garment, view.owner))).color(color).small());
-            ui.add_space(4.);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ordinary {
+                ui.colored_label(crate::studio_ui::ICE, "Player item");
+            } else {
+                let tested = view.owner == Owner::Jason && super::npc_wear::MALL_RATS.contains(&piece);
+                if tested && ready {
+                    crate::studio_ui::Console::PlayStation.confirmed(ui, "Seen on Jason in the saved Mall Rats outfit. Other combinations and wardrobe ownership are unverified.");
+                } else {
+                    let badge = if !ready { "Entry only" } else if !slot_known { "Visual only" } else { "NPC · matched" };
+                    ui.colored_label(if ready {crate::studio_ui::ICE} else {crate::studio_ui::AMBER}, badge);
+                }
+                if npc_clothing::archived(piece).is_some_and(|a| !a.prints.is_empty()) {
+                    ui.label("Decoration");
+                }
+            }
+            ui.label(status);
+            let state = state_name(piece.state);
+            if state != "Base" {
+                ui.colored_label(crate::studio_ui::ICE, state)
+                    .on_hover_text(details);
+            }
+        });
+        ui.add_space(5.);
     }
 
     fn palette(ui: &mut egui::Ui, garment: &npc_clothing::Garment) {
@@ -321,12 +430,17 @@ impl NpcBrowser {
             return;
         }
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(14. * garment.swatches.len() as f32, 16.), egui::Sense::hover(),
+            egui::vec2(14. * garment.swatches.len() as f32, 16.),
+            egui::Sense::hover(),
         );
         for (i, &[r, g, b]) in garment.swatches.iter().enumerate() {
             let center = egui::pos2(rect.left() + 7. + 14. * i as f32, rect.center().y);
-            ui.painter().circle(center, 5.5, Color32::from_rgb(r, g, b),
-                egui::Stroke::new(0.8, Color32::from_white_alpha(110)));
+            ui.painter().circle(
+                center,
+                5.5,
+                Color32::from_rgb(r, g, b),
+                egui::Stroke::new(0.8, Color32::from_white_alpha(110)),
+            );
         }
         response.on_hover_text("Reference colors from GTA VI Explorer. Lighting may vary in game.");
     }
@@ -335,33 +449,72 @@ impl NpcBrowser {
         use npc_clothing::Kind;
 
         ui.horizontal_wrapped(|ui| {
-            ui.strong(if view.owner == Owner::Jason { "Jason’s wardrobe" } else { "Lucia’s wardrobe" });
+            ui.strong(if view.owner == Owner::Jason {
+                "Jason’s wardrobe"
+            } else {
+                "Lucia’s wardrobe"
+            });
             ui.selectable_value(&mut self.individual, false, "By outfit");
             ui.selectable_value(&mut self.individual, true, "Individual pieces");
-            ui.separator();
+
             let cast: &[(&str, &str)] = match view.owner {
-                Owner::Jason => &[("Dook", "dook"), ("Boobie", "boobie_ike"), ("Cal", "cal"),
-                    ("Dre'Quan", "drequan"), ("Andrés", "andres_deleon"), ("Raul", "raul")],
-                Owner::Lucia => &[("Andrea", "andrea"), ("Camila", "camila_fuentes"), ("Kat", "kat"),
-                    ("Baelux", "nastydimez_baelux"), ("Roxy", "nastydimez_roxyrashad"), ("Vicki", "vicki")],
+                Owner::Jason => &[
+                    ("Dook", "dook"),
+                    ("Boobie", "boobie_ike"),
+                    ("Cal", "cal"),
+                    ("Dre'Quan", "drequan"),
+                    ("Andrés", "andres_deleon"),
+                    ("Raul", "raul"),
+                ],
+                Owner::Lucia => &[
+                    ("Andrea", "andrea"),
+                    ("Camila", "camila_fuentes"),
+                    ("Kat", "kat"),
+                    ("Baelux", "nastydimez_baelux"),
+                    ("Roxy", "nastydimez_roxyrashad"),
+                    ("Vicki", "vicki"),
+                ],
             };
-            if self.cast_id.is_some_and(|id| !cast.iter().any(|&(_, key)| key == id)) {
+            if self
+                .cast_id
+                .is_some_and(|id| !cast.iter().any(|&(_, key)| key == id))
+            {
                 self.cast_id = None;
                 self.replace = None;
             }
-            for &(name, id) in cast {
-                let selected = self.cast_id == Some(id);
-                if ui.selectable_label(selected, name).clicked() {
-                    self.cast_id = (!selected).then_some(id);
-                    self.kind = self.cast_id.map(|_| Kind::Cast);
-                    self.replace = None;
-                }
-            }
-            if (!self.search.is_empty() || self.cast_id.is_some() || self.piece_category.is_some())
-                && ui.small_button("Clear search").clicked() {
+            let selected = cast
+                .iter()
+                .find(|(_, id)| Some(*id) == self.cast_id)
+                .map(|(name, _)| *name)
+                .unwrap_or("Featured characters");
+            menu(ui, "npc-featured-cast")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_value(&mut self.cast_id, None, "All characters")
+                        .clicked()
+                    {
+                        self.kind = None;
+                        self.replace = None;
+                    }
+                    for &(name, id) in cast {
+                        if ui
+                            .selectable_value(&mut self.cast_id, Some(id), name)
+                            .clicked()
+                        {
+                            self.kind = Some(Kind::Cast);
+                            self.replace = None;
+                        }
+                    }
+                });
+            if (!self.search.is_empty() || self.cast_id.is_some() || self.piece_category.is_some() || self.printed_only || self.ready_only)
+                && ui.small_button("Clear search").clicked()
+            {
                 self.cast_id = None;
                 self.search.clear();
                 self.piece_category = None;
+                self.printed_only = false;
+                self.ready_only = false;
                 self.kind = None;
                 self.replace = None;
             }
@@ -405,7 +558,26 @@ impl NpcBrowser {
                     }
                 });
         });
-        ui.weak("NPC clothing is experimental. Check the suggested layer before applying. Colors are approximate.");
+        if view.owner == Owner::Jason {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Stage Mall Rats").on_hover_text("Replace this outfit draft with five pieces. Apply to confirm.").clicked() {
+                    match super::npc_wear::mall_rats(view) {
+                        Ok(edit) => {
+                            draft.edit = edit;
+                            draft.grants.clear();
+                            draft.template = None;
+                            self.replace = None;
+                            self.confirm_wear = None;
+                            *notice = "Five pieces staged. Apply to update just this outfit.".into();
+                        }
+                        Err(error) => *notice = error,
+                    }
+                }
+                crate::studio_ui::Console::PlayStation.confirmed(ui, "All five pieces appeared together on Jason in a saved outfit. This does not unlock them in the wardrobe.");
+                ui.weak("Tank, cross jeans, chain, bracelet and white shoes");
+            });
+        }
+        ui.label("NPC pieces layer over player clothes. They stay with this outfit and may clip. They don’t unlock in shops.");
         if self.individual {
             self.show_pieces(ui, view, draft, notice, &query);
             return;
@@ -451,10 +623,10 @@ impl NpcBrowser {
                     if outfit.outfit >= 100 && !outfit.pick_only {
                         ui.weak("Replaces all staged clothing in this outfit. Keeps your character’s face and hair.");
                     }
-                    if !outfit.pick_only && ui.button("Stage whole NPC outfit").clicked() {
+                    if !outfit.pick_only && ui.button("Test whole NPC outfit").clicked() {
                         draft.edit.pieces = outfit.pieces().collect();
                         draft.template = None;
-                        draft.grants.clear();
+                        draft.grants=draft.edit.pieces.iter().map(|p|p.garment).filter(|id|npc_clothing::player_item(view.owner,*id)&&!view.owned.contains_key(id)).collect();
                         self.replace = None;
                         *notice =
                             format!("Staged {}’s clothing for this saved outfit.", outfit.name);
@@ -511,8 +683,10 @@ pub struct WardrobePanel {
     notice: String,
     choices: Vec<(u32, String)>,
     additions: Vec<(u32, String)>,
+    outfit_task: usize,
     builder: browser::Builder,
     npc_clothes: NpcBrowser,
+    jewelry: jewelry_ui::Browser,
     remembered_slots: [Option<u32>; 2],
     preset_id: Option<&'static str>,
     browse_presets: bool,
@@ -525,11 +699,20 @@ pub struct WardrobePanel {
 
 impl WardrobePanel {
     #[cfg(feature = "ui-capture")]
-    pub fn preview_streetwear(&mut self) {
-        self.who = Owner::Lucia;
+    pub fn preview_npc_closet(&mut self) {
+        self.who = Owner::Jason;
+        self.view = 2;
+        self.clothes.npc_mode = true;
+    }
+
+    #[cfg(feature = "ui-capture")]
+    pub fn preview_streetwear(&mut self, mall_rats: bool) {
+        self.who = if mall_rats { Owner::Jason } else { Owner::Lucia };
+        self.outfit_task = 2;
         self.npc_clothes.individual = true;
-        self.npc_clothes.piece_category = Some("Jackets");
-        self.npc_clothes.cast_id = Some("andrea");
+        self.npc_clothes.piece_category = (!mall_rats).then_some("Jackets");
+        self.npc_clothes.cast_id = Some(if mall_rats { "dook" } else { "andrea" });
+        self.npc_clothes.search = if mall_rats { "jeans".into() } else { String::new() };
         self.npc_clothes.kind = Some(npc_clothing::Kind::Cast);
         self.browse_presets = false;
     }
@@ -570,34 +753,11 @@ impl WardrobePanel {
 
     /// Reset the panel when opening a different story slot. True signals a committed local edit.
     pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        self.contents(ui,save,false)
+    }
+
+    fn prepare(&mut self, save: &Save) {
         let dirty = self.has_pending();
-        let previous = self.who;
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!dirty, |ui| {
-                crate::studio_ui::tabs(
-                    ui,
-                    &mut self.who,
-                    [(Owner::Lucia, "Lucia"), (Owner::Jason, "Jason")],
-                );
-            });
-        });
-        if self.who != previous {
-            self.cached = None;
-            self.draft = None;
-            self.notice.clear();
-            self.clothes = clothes_ui::ClothesPanel::default();
-        }
-        ui.add_enabled_ui(!dirty, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.view, 0, "Saved outfits");
-                ui.selectable_value(&mut self.view, 1, "Current look");
-                ui.selectable_value(&mut self.view, 2, "Clothing inventory");
-                ui.selectable_value(&mut self.view, 3, "Body armour");
-            });
-        });
-        if self.view == 3 {
-            return self.vest.show(ui, save, self.who);
-        }
         if !dirty && self.revision != save.revision() {
             self.cached = None;
             self.draft = None;
@@ -628,6 +788,162 @@ impl WardrobePanel {
                     .sort_by_cached_key(|(id, name)| (name.to_lowercase(), *id));
             }
         }
+        if self.view == 0
+            && let Some(Ok(view)) = &self.cached
+        {
+            self.draft.get_or_insert_with(|| {
+                Draft::new(
+                    view.slots
+                        .iter()
+                        .find(|s| {
+                            Some(s.key)
+                                == self.remembered_slots
+                                    [if self.who == Owner::Lucia { 0 } else { 1 }]
+                        })
+                        .or_else(|| {
+                            view.slots
+                                .iter()
+                                .find(|s| s.record.empty() && s.key != view.active)
+                        })
+                        .or_else(|| view.slots.iter().find(|s| s.key != view.active))
+                        .unwrap_or(&view.slots[0]),
+                )
+            });
+        }
+    }
+
+    pub(crate) fn ocean(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        use crate::ocean;
+        if self.view != 3 {
+            self.prepare(save);
+        }
+        let builder = self.view == 0
+            && !self.browse_presets
+            && self.outfit_task == 0
+            && matches!((&self.cached,&self.draft),(Some(Ok(v)),Some(d)) if v.active!=d.key);
+        let (scene, dock) = ocean::layout(ui, self.builder.dock.expanded, builder);
+        if builder && let (Some(Ok(view)), Some(draft)) = (&self.cached, &mut self.draft) {
+            self.builder.inventory(
+                ui,
+                dock,
+                view,
+                draft,
+                &self.choices,
+                &self.additions,
+                &mut self.notice,
+            );
+        }
+        if !scene.is_positive() {
+            return false;
+        }
+        let (name, bytes) = match self.who {
+            Owner::Lucia => (
+                "Lucia",
+                include_bytes!("../assets/art/lucia-screenshot.jpg").as_slice(),
+            ),
+            Owner::Jason => (
+                "Jason",
+                include_bytes!("../assets/art/jason-screenshot.jpg").as_slice(),
+            ),
+        };
+        let photo = (!crate::studio_ui::focus_mode(ui.ctx()))
+            .then(|| catalog::texture(ui.ctx(), name, bytes))
+            .flatten();
+        let label = match self.view {
+            0 => self
+                .draft
+                .as_ref()
+                .and_then(|d| {
+                    self.cached
+                        .as_ref()?
+                        .as_ref()
+                        .ok()?
+                        .slots
+                        .iter()
+                        .find(|s| s.key == d.key)
+                        .map(|s| {
+                            format!(
+                                "Outfit {:02}    /    {} pieces",
+                                s.number,
+                                d.edit.pieces.len()
+                            )
+                        })
+                })
+                .unwrap_or_default(),
+            1 => "Current look".into(),
+            2 => "Clothing inventory".into(),
+            _ => "Body armour".into(),
+        };
+        let key = (
+            "outfit",
+            self.who.name(),
+            self.view,
+            self.outfit_task,
+            self.browse_presets,
+            self.draft.as_ref().map(|d| d.key),
+        );
+        ocean::scene(
+            ui,
+            scene,
+            photo,
+            Some(match self.who { Owner::Jason => 0.39, Owner::Lucia => 0.54 }),
+            "CHARACTER",
+            name,
+            &label,
+            key,
+            !builder,
+            |ui| self.contents(ui, save, true),
+        )
+    }
+
+    fn contents(&mut self, ui: &mut egui::Ui, save: &mut Save, ocean: bool) -> bool {
+        let dirty = self.has_pending();
+        let previous = self.who;
+        ui.horizontal(|ui| {
+            if ocean {
+                ui.label(RichText::new("Wardrobe").font(crate::studio_ui::display(25.)));
+                ui.add_space((ui.available_width() - 149.).max(0.));
+            }
+            ui.add_enabled_ui(!dirty, |ui| {
+                crate::studio_ui::tabs(
+                    ui,
+                    &mut self.who,
+                    [(Owner::Lucia, "Lucia"), (Owner::Jason, "Jason")],
+                );
+            });
+        });
+        if self.who != previous {
+            self.npc_clothes.confirm_wear = None;
+            self.cached = None;
+            self.draft = None;
+            self.notice.clear();
+            self.clothes = clothes_ui::ClothesPanel::default();
+        }
+        ui.add_enabled_ui(!dirty, |ui| {
+            if ocean {
+                crate::ocean::tabs(
+                    ui,
+                    &mut self.view,
+                    [
+                        (0, "Saved outfits"),
+                        (1, "Current look"),
+                        (2, "Clothing inventory"),
+                        (3, "Body armour"),
+                    ],
+                );
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.view, 0, "Saved outfits");
+                ui.selectable_value(&mut self.view, 1, "Current look");
+                ui.selectable_value(&mut self.view, 2, "Clothing inventory");
+                ui.selectable_value(&mut self.view, 3, "Body armour");
+            });
+        });
+        if self.view == 3 {
+            return self.vest.show(ui, save, self.who);
+        }
+        self.prepare(save);
         let view = match self.cached.as_ref().unwrap() {
             Ok(view) => view,
             Err(message) => {
@@ -656,52 +972,137 @@ impl WardrobePanel {
             }
             return false;
         }
-        let draft = self.draft.get_or_insert_with(|| {
-            Draft::new(
-                view.slots
-                    .iter()
-                    .find(|s| {
-                        Some(s.key)
-                            == self.remembered_slots[if self.who == Owner::Lucia { 0 } else { 1 }]
-                    })
-                    .or_else(|| {
-                        view.slots
-                            .iter()
-                            .find(|s| s.record.empty() && s.key != view.active)
-                    })
-                    .or_else(|| view.slots.iter().find(|s| s.key != view.active))
-                    .unwrap_or(&view.slots[0]),
-            )
-        });
+        let draft = self.draft.as_mut().unwrap();
         let old_key = draft.key;
         let mut key = old_key;
-        crate::studio_ui::surface(13).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Outfit slot");
-                ui.add_enabled_ui(!dirty, |ui| {
-                    menu(ui, "outfit-target")
-                        .selected_text(display_slot(
-                            view.slots.iter().find(|s| s.key == old_key).unwrap(),
-                        ))
-                        .show_ui(ui, |ui| {
-                            for slot in &view.slots {
-                                let label = if slot.key == view.active {
-                                    format!("{} · wearing", display_slot(slot))
-                                } else {
-                                    display_slot(slot)
-                                };
-                                ui.selectable_value(&mut key, slot.key, label);
-                            }
-                        });
+        if ocean {
+            ui.add_enabled_ui(!dirty, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.spacing_mut().button_padding.x = 9.;
+                    ui.strong("Outfit");
+                    for slot in &view.slots {
+                        let title = if slot.key == view.active {
+                            format!("{:02} •", slot.number)
+                        } else {
+                            format!("{:02}", slot.number)
+                        };
+                        ui.selectable_value(&mut key, slot.key, title)
+                            .on_hover_text(display_slot(slot));
+                    }
+                    if let Some(slot) = view.slots.iter().find(|s| s.key == key) {
+                        ui.colored_label(
+                            crate::studio_ui::ICE,
+                            if slot.record.empty() {
+                                "Empty".into()
+                            } else {
+                                outfit_name(slot.record.label)
+                            },
+                        );
+                    }
                 });
             });
-        });
+        } else {
+            crate::studio_ui::surface(13).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Outfit slot");
+                    ui.add_enabled_ui(!dirty, |ui| {
+                        menu(ui, "outfit-target")
+                            .selected_text(display_slot(
+                                view.slots.iter().find(|s| s.key == old_key).unwrap(),
+                            ))
+                            .show_ui(ui, |ui| {
+                                for slot in &view.slots {
+                                    let label = if slot.key == view.active {
+                                        format!("{} · wearing", display_slot(slot))
+                                    } else {
+                                        display_slot(slot)
+                                    };
+                                    ui.selectable_value(&mut key, slot.key, label);
+                                }
+                            });
+                    });
+                });
+            });
+        }
         if key != old_key {
+            self.npc_clothes.confirm_wear = None;
             *draft = Draft::new(view.slots.iter().find(|s| s.key == key).unwrap());
             self.notice.clear();
         }
         self.remembered_slots[if self.who == Owner::Lucia { 0 } else { 1 }] = Some(draft.key);
+        let missing = draft
+            .edit
+            .pieces
+            .iter()
+            .filter(|p| {
+                npc_clothing::contains(view.owner, **p)
+                    && !npc_clothing::player_item(view.owner, p.garment)
+            })
+            .count();
+        if missing > 0 {
+            ui.label(format!("NPC pieces · {missing}"));
+            let ready = draft.edit.pieces.iter().filter(|&&p| super::npc_wear::named_visual(view.owner,p)).count();
+            if !super::npc_wear::has_visual_cache(save,view) {
+                ui.weak("This file has no visual cache. Only outfit entries can be staged.");
+            } else if ready < missing {
+                ui.weak(format!("{ready} of {missing} NPC pieces have visuals. Remove entry-only pieces to include visuals."));
+            } else if draft.dirty() {
+                ui.weak("Apply with visuals to prepare this outfit without changing your current look.");
+            }
+            if !draft.dirty() && draft.key!=view.active {
+                let pieces:Vec<_>=draft.edit.pieces.iter().copied().filter(|piece|
+                    super::npc_wear::render_states(view.owner,piece.garment)
+                        .contains(&piece.state)).collect();
+                if ready == missing && super::npc_wear::has_visual_cache(save,view) {
+                        ui.strong(format!("Saved outfit · {}", outfit_name(draft.edit.label)));
+                        ui.label("Adds visuals and known clothing layers. Your current look stays the same.");
+                        if ui.button("Prepare NPC pieces for this outfit").clicked() {
+                            match super::npc_wear::prepare_named(save, view.owner, draft.key, &draft.edit) {
+                                Ok(n) => {
+                                    self.notice = format!("Prepared {n} NPC pieces for {}. Current look unchanged.", outfit_name(draft.edit.label));
+                                    self.cached = None;
+                                    self.draft = None;
+                                    self.npc_clothes.confirm_wear = None;
+                                    return true;
+                                }
+                                Err(reason) => self.notice = reason,
+                            }
+                        }
+                        ui.separator();
+                }
+                if !pieces.is_empty() {
+                    ui.strong("Wear on current look");
+                    ui.label("Applies to this character in this save. Your saved outfits stay the same.");
+                    if pieces.len() < missing {
+                        ui.weak(format!("{} of {missing} have matching appearance data. Only the pieces below can be applied.", pieces.len()));
+                    }
+                    ui.horizontal_wrapped(|ui|{
+                        if pieces.len() > 1 && ui.button(format!("Wear {} listed pieces", pieces.len())).clicked() {
+                            self.npc_clothes.confirm_wear = Some(pieces.clone());
+                        }
+                        for &piece in &pieces{
+                            let label = format!("{} · {}", garment_name(piece.garment,view.owner), state_name(piece.state));
+                            if ui.button(label).on_hover_text(format!("Garment {:08X} · State {:08X}", piece.garment, piece.state)).clicked(){self.npc_clothes.confirm_wear=Some(vec![piece]);}
+                        }
+                    });
+                    if let Some(selected) = self.npc_clothes.confirm_wear.as_deref()
+                        .filter(|list| list.iter().all(|p| pieces.contains(p))) {
+                        let names = selected.iter().map(|p| garment_name(p.garment, view.owner)).collect::<Vec<_>>().join(", ");
+                        ui.label(format!("Selected · {names}"));
+                        ui.colored_label(crate::studio_ui::AMBER, super::npc_wear::NPC_LAYER_NOTE);
+                        if ui.button("Apply to current look").clicked(){
+                            match super::npc_wear::wear_from_outfit(save,view.owner,draft.key,selected){
+                                Ok(())=>{self.notice=format!("Staged on the current look · {names}. Saved outfits unchanged.");self.cached=None;self.draft=None;self.npc_clothes.confirm_wear=None;return true;}
+                                Err(reason)=>self.notice=reason,
+                            }
+                        }
+                        if ui.small_button("Cancel").clicked(){self.npc_clothes.confirm_wear=None;}
+                    }
+                }
+            }
+        }
         let worn = draft.key == view.active;
         if worn {
             ui.label("This outfit is currently worn. Choose another slot to edit.");
@@ -711,11 +1112,18 @@ impl WardrobePanel {
             }
             return false;
         }
+        if ocean {
+            let mut tab=if self.browse_presets{4}else{self.outfit_task};
+            crate::ocean::tabs(ui,&mut tab,[(0,"Build outfit"),(4,"Browse presets"),(1,"NPC jewelry"),(2,"NPC clothing"),(3,"Copy & recipes")]);
+            self.browse_presets=tab==4;
+            if !self.browse_presets{self.outfit_task=tab;}
+        }else{
         crate::studio_ui::tabs(
             ui,
             &mut self.browse_presets,
             [(false, "Build outfit"), (true, "Browse presets")],
         );
+        }
         if self.browse_presets {
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.story_presets, false, "Costume presets");
@@ -727,12 +1135,13 @@ impl WardrobePanel {
                     .hint_text("Find a mission or look…"),
             );
             let query = self.preset_query.trim().to_lowercase();
+            let search_item = u32::from_str_radix(query.trim_start_matches("0x"), 16).ok();
             let offered: Vec<_> = presets()
                 .iter()
                 .filter(|p| {
                     p.owner == view.owner
                         && (self.story_presets == p.id.contains("-look-"))
-                        && p.name.to_lowercase().contains(&query)
+                        && matches_look(p, &query, search_item)
                 })
                 .collect();
             if offered.is_empty() {
@@ -751,10 +1160,10 @@ impl WardrobePanel {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Preset");
                     menu(ui, "costume-preset")
-                        .selected_text(offered.iter().find(|p| p.id == chosen).unwrap().name)
+                        .selected_text(offered.iter().find(|p| p.id == chosen).unwrap().name.as_str())
                         .show_ui(ui, |ui| {
                             for p in &offered {
-                                ui.selectable_value(&mut chosen, p.id, p.name);
+                                ui.selectable_value(&mut chosen, p.id, p.name.as_str());
                             }
                         });
                     self.preset_id = Some(chosen);
@@ -809,7 +1218,50 @@ impl WardrobePanel {
         if !self.notice.is_empty() {
             ui.label(RichText::new(&self.notice).color(crate::studio_ui::ICE));
         }
-        ui.collapsing("Outfit templates and recipe files", |ui| {
+        if !ocean {
+            crate::studio_ui::tabs(ui, &mut self.outfit_task, [
+                (0, "Player clothing"), (1, "NPC jewelry"), (2, "NPC clothing"), (3, "Copy & recipes")
+            ]);
+        }
+        if self.outfit_task == 3 {
+            if !view.recovered.is_empty() {
+                ui.strong("Stolen hats & glasses");
+                ui.weak("From this character’s save. Pick a piece to replace just that layer in this outfit.");
+                ui.horizontal_wrapped(|ui| {
+                    let mut options=view.recovered.iter().collect::<Vec<_>>();
+                    options.sort_by_key(|(_,e)|(e.slot,e.number));
+                    for (&id,entry) in options {
+                        let current=draft.edit.pieces.iter().any(|p|p.garment==id);
+                        let label=format!("{} {}",entry.name,entry.number);
+                        if ui.add_enabled(!current,egui::Button::new(&label).selected(current))
+                            .on_hover_text(format!("Item {id:08X} · {} recorded styles",entry.states.len())).clicked(){
+                            match view.stage_recovered(&mut draft.edit,id) {
+                                Ok(old)=>{
+                                    if let Some(prior)=old {draft.grants.remove(&prior);}
+                                    draft.template=None;
+                                    self.notice=format!("{label} staged. Your inventory stays unchanged.");
+                                }
+                                Err(msg)=>self.notice=msg,
+                            }
+                        }
+                    }
+                });
+                for p in &mut draft.edit.pieces {
+                    if let Some(entry)=view.recovered.get(&p.garment){
+                        ui.horizontal_wrapped(|ui|{
+                            ui.label(format!("{} {} · Style",entry.name,entry.number));
+                            for (index,&value) in entry.states.iter().enumerate(){
+                                let name=if value==0x44e21c90 {"Base".to_owned()}else{format!("{}",index+1)};
+                                if ui.selectable_value(&mut p.state,value,name).on_hover_text(state_name(value)).changed(){
+                                    draft.template=None;
+                                    self.notice="Style staged for this outfit.".into();
+                                }
+                            }
+                        });
+                    }
+                }
+                ui.separator();
+            }
             recipe_buttons(ui, save, view, draft, &mut self.notice);
             let old_template = draft.template;
             ui.horizontal_wrapped(|ui| {
@@ -863,7 +1315,7 @@ impl WardrobePanel {
                     draft.grants.clear();
                 }
             });
-        });
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("In-game name");
             menu(ui, "outfit-name")
@@ -881,12 +1333,6 @@ impl WardrobePanel {
                 });
         });
         ui.add_space(8.0);
-        let npc_header = egui::CollapsingHeader::new("NPC clothing");
-        #[cfg(feature = "ui-capture")]
-        let npc_header = npc_header.default_open(std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() == Ok("Streetwear"));
-        npc_header.show(ui, |ui| {
-            self.npc_clothes.show(ui, view, draft, &mut self.notice);
-        });
         let owner = view.owner;
         let additions: Vec<_> = draft
             .edit
@@ -928,7 +1374,7 @@ impl WardrobePanel {
                         .iter()
                         .filter(|p| !new.iter().any(|other| other.garment == p.garment))
                     {
-                        ui.label(format!("Remove {}", garment_name(piece.garment, owner)));
+                        ui.label(format!("Remove {}", outfit_piece_name(view,piece.garment)));
                     }
                     for piece in new {
                         let prior = old.iter().find(|prior| prior.garment == piece.garment);
@@ -936,7 +1382,7 @@ impl WardrobePanel {
                             None => {
                                 ui.label(format!(
                                     "Add {} · {}",
-                                    garment_name(piece.garment, owner),
+                                    outfit_piece_name(view,piece.garment),
                                     state_name(piece.state)
                                 ));
                             }
@@ -954,10 +1400,12 @@ impl WardrobePanel {
                 });
                 ui.horizontal_wrapped(|ui| {
                     let changed = draft.dirty();
+                    let prepare = missing > 0 && super::npc_wear::has_visual_cache(save,view) && draft.edit.pieces.iter()
+                        .filter(|&&p| super::npc_wear::named_visual(view.owner,p)).count() == missing;
                     if ui
                         .add_enabled(
                             changed && !draft.edit.pieces.is_empty(),
-                            crate::studio_ui::primary("Apply outfit to draft"),
+                            crate::studio_ui::primary(if prepare { "Apply outfit with visuals" } else { "Apply outfit to draft" }),
                         )
                         .clicked()
                     {
@@ -969,7 +1417,8 @@ impl WardrobePanel {
                         {
                             edit.flag = 0;
                         }
-                        match Wardrobe::apply_composition(
+                        let apply = if prepare { super::npc_wear::apply_prepared } else { Wardrobe::apply_composition };
+                        match apply(
                             save,
                             self.who,
                             draft.key,
@@ -978,7 +1427,7 @@ impl WardrobePanel {
                             &draft.grants,
                         ) {
                             Ok(()) => {
-                                self.notice = "Outfit applied to this save draft.".into();
+                                self.notice = if prepare { "Outfit and NPC visuals applied. Current look unchanged." } else { "Outfit applied to this save draft." }.into();
                                 applied = Some(edit);
                             }
                             Err(e) => self.notice = e,
@@ -1004,14 +1453,15 @@ impl WardrobePanel {
             self.revision = save.revision();
             return true;
         }
-        self.builder.show(
-            ui,
-            view,
-            draft,
-            &self.choices,
-            &self.additions,
-            &mut self.notice,
-        );
+        match self.outfit_task {
+            1 => {self.jewelry.show(ui, view, draft, &mut self.notice);}
+            2 => {self.npc_clothes.show(ui, view, draft, &mut self.notice);}
+            0 if ocean => {
+                self.builder.pieces(ui,view,draft);
+                crate::model_view::show(ui, ("outfit-mesh", view.owner.name(), draft.key), None);
+            }
+            _ => self.builder.show(ui, view, draft, &self.choices, &self.additions, &mut self.notice),
+        }
         false
     }
 }

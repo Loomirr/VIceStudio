@@ -10,6 +10,8 @@ pub struct Source {
     pub package: Package,
     pub name: String,
     pub sample: bool,
+    #[cfg(windows)]
+    pub xbox: Option<crate::xbox_conversion::ReturnSlot>,
     _temp: Option<TempDir>,
 }
 
@@ -29,9 +31,26 @@ impl Source {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
+            #[cfg(windows)]
+            xbox: None,
             _temp: None,
         })
     }
+    #[cfg(windows)]
+    pub fn xbox(slot: crate::xbox_conversion::ReturnSlot) -> Result<Self, String> {
+        let story = slot.decode().map_err(|e| e.to_string())?;
+        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = temp.path().join(&story.slot.name);
+        fs::write(&path, &story.story).map_err(|e| e.to_string())?;
+        let mut source = Self::open(&path)?;
+        source.name = format!("Xbox · {}", story.slot.name);
+        source.package.slots[0].mission = Some(story.slot.mission);
+        source.package.slots[0].timestamp = story.slot.when.try_into().ok();
+        source.xbox = Some(slot);
+        source._temp = Some(temp);
+        Ok(source)
+    }
+
     pub fn sample(name: &str, data: &[u8]) -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
         let ext = if data.starts_with(b"PK") {
@@ -45,6 +64,8 @@ impl Source {
             package: Package::open(&path)?,
             name: name.to_owned(),
             sample: true,
+            #[cfg(windows)]
+            xbox: None,
             _temp: Some(temp),
         })
     }

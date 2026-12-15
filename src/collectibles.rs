@@ -323,6 +323,30 @@ impl State {
     }
 }
 
+pub(crate) fn checklist(save: &Save, stats: &Table) -> Result<Vec<crate::checklist::Row>, String> {
+    ITEMS
+        .iter()
+        .zip(inspect(save, stats)?)
+        .map(|(item, state)| {
+            let category = KINDS
+                .iter()
+                .find(|k| k.0 == item.kind)
+                .ok_or("Unknown category.")?
+                .1;
+            let (status, done) = match state.entry {
+                None => ("Absent from save", None),
+                Some(entry) if entry.found() => ("Found", Some(true)),
+                Some(entry) if !entry.empty() => ("Unrecognized state", None),
+                Some(_) if !state.taken => ("Hideout loot not taken", Some(false)),
+                Some(_) => ("Undiscovered", Some(false)),
+            };
+            Ok(crate::checklist::Row::new(
+                category, item.id, &item.name, status, done,
+            ))
+        })
+        .collect()
+}
+
 fn inspect(save: &Save, stats: &Table) -> Result<Vec<State>, String> {
     let table = Unique::read(save)?;
     ITEMS

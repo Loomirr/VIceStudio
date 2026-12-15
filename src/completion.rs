@@ -1,4 +1,4 @@
-// Field mappings and cheat catalogue from Save Garage 1.55.0. See CREDITS.md.
+// Field mappings reference Save Garage 1.55.0. The menu catalog uses native progress text and flags.
 use crate::save::Save;
 use eframe::egui;
 use serde::Deserialize;
@@ -443,6 +443,7 @@ fn unlock_radio(save: &mut Save, rows: &[Track], include_talk: bool) -> Result<b
 
 #[derive(Default)]
 pub struct CompletionPanel {
+    report: crate::checklist::Panel,
     category: u8,
     grotti: Option<(u64, Result<GrottiCollab, String>)>,
     activities: Option<(u64, Result<BTreeMap<u32, Location>, String>)>,
@@ -466,13 +467,24 @@ pub struct CompletionPanel {
 impl CompletionPanel {
     pub(crate) fn find_category(&mut self, query: &str) {
         if let Some(index) = [
-            &["1010","grotti","hoop","gym","meditation","stunt","activit"][..],
-            &["card","collect","kenton","treasure","compendium"],
-            &["crime","robb","bank","fenc"],
-            &["phone","contact"],
-            &["radio","music"],
+            &[
+                "1010",
+                "grotti",
+                "hoop",
+                "gym",
+                "meditation",
+                "stunt",
+                "activit",
+            ][..],
+            &["card", "collect", "kenton", "treasure", "compendium"],
+            &["crime", "robb", "bank", "fenc"],
+            &["phone", "contact"],
+            &["radio", "music"],
             &["cheat"],
-        ].iter().position(|terms| terms.iter().any(|t| query.contains(*t))) {
+        ]
+        .iter()
+        .position(|terms| terms.iter().any(|t| query.contains(*t)))
+        {
             self.category = index as u8;
             self.feedback.clear();
         }
@@ -484,17 +496,46 @@ impl CompletionPanel {
         let (_, table, tracks) = self.cache.as_ref().unwrap();
         let mut result = Ok(false);
         let previous = self.category;
-        crate::studio_ui::tabs(ui, &mut self.category, [
-            (0, "Activities"), (1, "Collections"), (2, "Crime"),
-            (3, "Phone"), (4, "Radio"), (5, "Cheats"),
-        ]);
+        crate::studio_ui::tabs(
+            ui,
+            &mut self.category,
+            [
+                (0, "Activities"),
+                (1, "Collections"),
+                (2, "Crime"),
+                (3, "Phone"),
+                (4, "Radio"),
+                (5, "Cheats"),
+            ],
+        );
         ui.separator();
-        if self.category != previous { self.feedback.clear(); }
+        if self.category != previous {
+            self.feedback.clear();
+        }
+        self.report.show(ui, save);
         match self.category {
             0 => {
-                if ui.collapsing("Stunts", |ui| self.stunts.show(ui, save)).body_returned == Some(true) { return true; }
-                if ui.collapsing("Gyms & meditation", |ui| self.fitness.show(ui, save)).body_returned == Some(true) { return true; }
-                if ui.collapsing("Basketball hoops", |ui| self.hoops.show(ui, save)).body_returned == Some(true) { return true; }
+                if ui
+                    .collapsing("Stunts", |ui| self.stunts.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
+                if ui
+                    .collapsing("Gyms & meditation", |ui| self.fitness.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
+                if ui
+                    .collapsing("Basketball hoops", |ui| self.hoops.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
                 if self.grotti.as_ref().map(|(revision, _)| *revision) != Some(save.revision()) {
                     self.grotti = Some((save.revision(), GrottiCollab::read(save)));
                 }
@@ -541,22 +582,75 @@ impl CompletionPanel {
                 });
             }
             1 => {
-                if ui.collapsing("Collectibles & styles", |ui| self.collectibles.show(ui, save)).body_returned == Some(true) { return true; }
-                if ui.collapsing("Collectible cards", |ui| self.cards.show(ui, save)).body_returned == Some(true) { return true; }
-                if ui.collapsing("Kenton’s treasures", |ui| self.kenton.show(ui, save)).body_returned == Some(true) { return true; }
-                if ui.collapsing("Vehicle compendium", |ui| self.vehicles.show(ui, save)).body_returned == Some(true) { return true; }
-                if ui.collapsing("Animals & weapons compendium", |ui| self.discoveries.show(ui, save)).body_returned == Some(true) { return true; }
+                if ui
+                    .collapsing("Collectibles & styles", |ui| {
+                        self.collectibles.show(ui, save)
+                    })
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
+                if ui
+                    .collapsing("Collectible cards", |ui| self.cards.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
+                if ui
+                    .collapsing("Kenton’s treasures", |ui| self.kenton.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
+                if ui
+                    .collapsing("Vehicle compendium", |ui| self.vehicles.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
+                if ui
+                    .collapsing("Animals & weapons compendium", |ui| {
+                        self.discoveries.show(ui, save)
+                    })
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
             }
             2 => {
-                if ui.collapsing("Robbery progress", |ui| self.robberies.show(ui, save)).body_returned == Some(true) { return true; }
-                if ui.collapsing("Fencing progress", |ui| self.fencing.show(ui, save)).body_returned == Some(true) { return true; }
+                if ui
+                    .collapsing("Robbery progress", |ui| self.robberies.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
+                if ui
+                    .collapsing("Fencing progress", |ui| self.fencing.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
             }
             3 => {
-                if self.contacts.show(ui, save) { return true; }
-                if ui.collapsing("Phone customization", |ui| self.phone.show(ui, save)).body_returned == Some(true) { return true; }
+                if self.contacts.show(ui, save) {
+                    return true;
+                }
+                if ui
+                    .collapsing("Phone customization", |ui| self.phone.show(ui, save))
+                    .body_returned
+                    == Some(true)
+                {
+                    return true;
+                }
             }
             4 => {
-
                 if let Ok(rows) = tracks {
                     let music = rows
                         .iter()
@@ -577,7 +671,10 @@ impl CompletionPanel {
                             result = unlock_radio(save, rows, false)
                         }
                         if ui
-                            .add_enabled(music + talk > 0, egui::Button::new("Unlock music and talk"))
+                            .add_enabled(
+                                music + talk > 0,
+                                egui::Button::new("Unlock music and talk"),
+                            )
                             .clicked()
                         {
                             result = unlock_radio(save, rows, true)
@@ -589,9 +686,9 @@ impl CompletionPanel {
                 ui.separator();
             }
             _ => {
-
                 if let Ok(table) = table {
-                    let complete = |c: &Cheat| table.states[&c.1].state & 2 != 0 && table.trackers[&c.2].1;
+                    let complete =
+                        |c: &Cheat| table.states[&c.1].state & 2 != 0 && table.trackers[&c.2].1;
                     let count = CATALOGUE.iter().filter(|c| complete(c)).count();
                     ui.label(format!(
                         "{count} of {} unlocked with a completed tracker",
@@ -776,6 +873,4 @@ mod tests {
         draft.undo().unwrap();
         assert_eq!(draft.save.bytes(), before);
     }
-
-
 }

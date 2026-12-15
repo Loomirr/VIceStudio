@@ -280,7 +280,7 @@ pub(super) fn palette(
                 );
                 let (detail, ink) = match evidence {
                     Evidence::Recorded => ("Recorded", ICE),
-                    Evidence::Parallel => ("Other channels", MUTED),
+                    Evidence::Parallel => ("Game data", MUTED),
                     Evidence::ShopOnly if part.is_some() => ("Derived", PINK),
                     Evidence::ShopOnly => ("Shop ID only", PINK),
                 };

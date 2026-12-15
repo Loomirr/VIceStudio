@@ -573,7 +573,7 @@ impl Save {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
-    const SAMPLE: &[u8] = include_bytes!("../fixtures/wallet-story.jsav");
+    const SAMPLE: &[u8] = include_bytes!("../fixtures/studio-wallet.jsav");
 
     #[test]
     fn opens_four_existing_fixture_formats_without_changing_a_byte() {
@@ -593,12 +593,12 @@ mod tests {
             (
                 "lucia",
                 1250,
-                "be9953a1eeec453e7d66f7d3bc1eeddf0b8458c7e3787698cd24e42255d6914d",
+                "9fe9becaad8f96125711623571fb5379e1823b407bf1e81e77704b9a55e186ee",
             ),
             (
                 "jason",
                 0,
-                "ae11f0eabf4aa82b8fc675ffd23d37f48f330ef34d5245a8f64a70ae14adfaba",
+                "e45d01d9d688dea7542c35b22812dc96af0e5524d8914173acd06c85576c32f0",
             ),
         ] {
             let mut save = Save::load(SAMPLE).unwrap();
@@ -641,7 +641,7 @@ mod tests {
     fn stash_cash_and_unregistered_cash_are_not_wallets() {
         let mut save = Save::load(SAMPLE).unwrap();
         let root_item = format!("{INVENTORIES}/0/{MAIN}/$0xbe8e255c/$data/0");
-        let index = format!("{INVENTORIES}/1/$0xabb1e011/$data/4");
+        let index = format!("{INVENTORIES}/1/$0xabb1e011/$data/1");
         save.patch_section(
             INVENTORY,
             &[

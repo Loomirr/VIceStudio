@@ -392,6 +392,35 @@ pub(crate) fn to_xbox(
     Ok((output, sidecar, slot))
 }
 
+/// Preserve the authenticated compressed story verbatim and change only the slot envelope.
+pub(crate) fn manual_copy(
+    parameters: &Parameters, native: &[u8], header: &[u8], index: u32,
+) -> Result<(Vec<u8>, [u8; super::SIDECAR_SIZE], StorySlot), String> {
+    let source = super::xbox_slot(native, header)?;
+    if !source.autosave || index >= 15 { return Err("Choose an autosave and a free manual slot.".into()); }
+    let original = decode(parameters, native, 2)?;
+    let mut output = native[..native.len()-TAG_SIZE].to_vec();
+    let name = format!("SARC{index:04}");
+    output[0x128..0x154].fill(0);
+    output[0x128..0x130].copy_from_slice(name.as_bytes());
+    output[0x15c..0x160].copy_from_slice(&index.to_le_bytes());
+    let title = source.mission.strip_prefix("(Autosave) ").unwrap_or(&source.mission);
+    output[0x28..0x128].fill(0);
+    for (dst,ch) in output[0x28..0x128].chunks_exact_mut(2).zip(title.encode_utf16()) {
+        dst.copy_from_slice(&ch.to_le_bytes());
+    }
+    let sum = header_checksum(&output[..HEADER_SIZE]);
+    output[HEADER_CHECKSUM..HEADER_CHECKSUM+4].copy_from_slice(&sum.to_le_bytes());
+    output.extend(tag(parameters,&output));
+    let header = xbox_sidecar(&output);
+    let slot = super::xbox_slot(&output,&header)?;
+    if slot.autosave || slot.name!=name || slot.mission!=title || slot.percent!=source.percent
+        || slot.when!=source.when || decode(parameters,&output,2)?.story != original.story {
+        return Err("Manual copy failed story verification.".into());
+    }
+    Ok((output,header,slot))
+}
+
 pub(crate) fn replace_xbox_story(
     parameters: &Parameters,
     native: &[u8],

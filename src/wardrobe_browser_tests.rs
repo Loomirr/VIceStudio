@@ -182,7 +182,7 @@ fn inventory_pager_keyboard_search_and_wheel_use_only_the_intended_region() {
     for _ in 0..3 {
         sc.draw(vec![]);
     }
-    sc.click("Add clothing");
+    sc.click("Add clothes");
     assert_eq!(sc.page().0, 1);
     sc.click("Next");
     assert_eq!(sc.page().0, 2);
@@ -192,7 +192,7 @@ fn inventory_pager_keyboard_search_and_wheel_use_only_the_intended_region() {
     assert_eq!(sc.page().0, sc.page().1);
     sc.key(Key::Home);
     assert_eq!(sc.page().0, 1);
-    sc.click("Search garments or item IDs");
+    sc.click("Search clothes or item ID");
     sc.key(Key::End);
     assert_eq!(sc.page().0, 1, "typing focus owns End");
     sc.draw(vec![Event::Text("jeans".into())]);
@@ -248,7 +248,7 @@ fn category_popup_scrolls_inside_its_visible_height_and_keeps_filter_after_close
     for _ in 0..3 {
         sc.draw(vec![]);
     }
-    sc.click("Add clothing");
+    sc.click("Add clothes");
     sc.click("All categories");
     assert!(sc.ctx.memory(|m| m.any_popup_open()));
     assert!(sc.labels.iter().any(|(s, _)| s == "Bottoms"));

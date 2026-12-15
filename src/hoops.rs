@@ -108,6 +108,29 @@ fn load(save: &Save, stats: &Table) -> Result<[Hoop; COUNT], String> {
     Ok(hoops)
 }
 
+pub(crate) fn checklist(save: &Save, stats: &Table) -> Result<Vec<crate::checklist::Row>, String> {
+    Ok(load(save, stats)?
+        .into_iter()
+        .enumerate()
+        .map(|(n, h)| {
+            let status = if h.scored {
+                "Scored"
+            } else if h.found {
+                "Found"
+            } else {
+                "Undiscovered"
+            };
+            crate::checklist::Row::new(
+                "Basketball",
+                key(n),
+                &format!("Hoop ID {n}"),
+                status,
+                Some(h.scored),
+            )
+        })
+        .collect())
+}
+
 fn queue_counters(
     stats: &Table,
     changes: &mut BTreeMap<usize, Scalar>,
@@ -453,6 +476,4 @@ mod tests {
         assert_eq!(ids, (0..COUNT).collect::<Vec<_>>());
         assert_eq!(COUNTIES.map(|c| c.hoops.len()), [49, 18, 14, 14, 5]);
     }
-
-
 }
