@@ -4,13 +4,19 @@
 
 <h1 align="center">A GTA 6 Story Save Editor for Xbox, PlayStation 5, and PC</h1>
 
+Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
+
+VIce Studio is an unofficial modified version of Save Garage by Loomirr. NotHGM doesn’t maintain, review or support VIce Studio.
+
+**Moving away from Save Garage — 77%** · I’ve replaced **40 of 52** tracked inputs in the main editor. The last 12 still include data or editing rules for vehicles, outfits, phone contacts and inventory. I’m checking that each replacement keeps the same options and save edits before I count it. This tracks the rewrite only. Xbox cloud transfers are separate.
+
 <p align="center">
   <a href="https://github.com/Loomirr/VIceStudio/releases/latest">Windows download</a> ·
   <a href="#getting-started">Setup</a> ·
   <a href="https://github.com/Loomirr/VIceStudio/issues">Report a bug</a>
 </p>
 
-I made VIce Studio so I could mess around with my story saves without starting over. Pick a slot, make your changes and export a copy. The editor runs locally on Windows.
+I made VIce Studio so I could mess around with my story saves without starting over. Pick a slot, make your changes and export a copy. I rewrote the editor in Rust. It runs locally on Windows.
 
 My favorite thing so far is getting Dook’s cross-patch jeans and Kodak’s 1800 chain working together on a saved outfit for regular Jason. I tested that combo on PS5. You can keep the fit without swapping characters.
 
@@ -70,11 +76,7 @@ cargo build --locked --release
 
 Open `target/release/vice-studio.exe`. The [practice files](fixtures/README.md) are synthetic. Keep real saves, account details, logs and private paths out of bug reports. Privacy mode hides paths in VIce, but file pickers and other apps can still show them.
 
-## Credits and license
-
-Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
-
-VIce Studio is an unofficial modified version of Save Garage by Loomirr. The editor and interface are written in Rust. Some data and editing rules still come from the original project. NotHGM does not maintain, review or support VIce Studio.
+## Artwork and license
 
 The neon logo and intro capture are by Loomirr. Some artwork is temporary and comes from VIce Capture. GTA VI belongs to Rockstar Games and Take-Two Interactive.
 
