@@ -88,12 +88,7 @@ impl Outfit {
 
     #[cfg(test)]
     fn jason_mascot() -> Self {
-        presets()
-            .iter()
-            .find(|p| p.id == "j-9dc7a0b3")
-            .unwrap()
-            .outfit
-            .clone()
+        mascot::preset().unwrap().outfit.clone()
     }
 }
 
@@ -125,105 +120,28 @@ fn costume_requirements(owner: Owner, pieces: &[Piece], roster: &[u32]) -> Vec<u
         .collect()
 }
 
+#[path = "story_looks.rs"]
+mod story_looks;
+#[path = "mascot.rs"]
+pub(crate) mod mascot;
+
+#[path = "costume_picker.rs"]
+mod costume_picker;
+#[path = "costume_gallery.rs"]
+mod costume_gallery;
+
+// Story looks are complete records. Costumes are selected separately from
+// native garment combinations, names and supported edition settings.
 fn presets() -> &'static [Preset] {
-    static PRESETS: OnceLock<Vec<Preset>> = OnceLock::new();
-    PRESETS.get_or_init(|| {
-        fn hash(text: &str) -> u32 {
-            u32::from_str_radix(text, 16).expect("bundled wardrobe hash")
-        }
-        fn columns<const N: usize>(line: &'static str) -> [&'static str; N] {
-            line.split('\t')
-                .collect::<Vec<_>>()
-                .try_into()
-                .expect("bundled wardrobe columns")
-        }
-        // Keep compatibility IDs and display order separate from native appearance records.
-        let mut native = BTreeMap::new();
-        for line in include_str!("../assets/mission-looks.tsv").lines() {
-            let [key, who, label, flag, pieces, required] = columns(line);
-            assert!(native.insert(key, [who, label, flag, pieces, required]).is_none());
-        }
-        // Special looks use game text. Number repeated titles independently for each
-        // character, in menu order. Story variations have their own full captions.
-        let mut captions = BTreeMap::new();
-        for line in include_str!("../assets/mission-captions.tsv").lines() {
-            let [label, title] = columns(line);
-            assert!(!title.is_empty() && captions.insert(label, title).is_none());
-        }
-        let mut totals = BTreeMap::new();
-        let specials: Vec<_> = include_str!("../assets/outfit-presets.tsv")
-            .lines()
-            .filter(|s| !s.is_empty() && !s.starts_with('#'))
-            .map(|line| {
-                let [key, id, title, override_flag] =
-                    columns(line.strip_prefix('@').expect("special look reference"));
-                let [who, label, flag, parts, requirements] =
-                    native.remove(key).expect("unique special look");
-                let label = if title == "=" { label } else { title };
-                // The registered game profiles have no nonzero flag. Keep
-                // this single compatibility value bound to the exact look.
-                let flag = match (override_flag, key, who, title, flag) {
-                    ("=", _, _, _, value) => value,
-                    ("1", "f641074e8091916b", "lucia", "=", "0") => "1",
-                    _ => panic!("invalid special outfit flag override"),
-                };
-                let name = captions[label];
-                *totals.entry((who, name)).or_insert(0usize) += 1;
-                [who, id, name, label, flag, parts, requirements]
-            })
-            .collect();
-        assert!(native.is_empty(), "unreferenced special look");
-        let mut seen = BTreeMap::new();
-        specials.into_iter().map(|row| (row, true))
-            .chain(include_str!("../assets/outfit-story.tsv").lines()
-                .filter(|line| !line.starts_with('#') && !line.is_empty())
-                .map(|line| (columns(line), false)))
-            .map(|([who, id, name, label, flag, parts, requirements], special)| {
-                let name = if special && totals[&(who, name)] > 1 {
-                    let index = seen.entry((who, name)).or_insert(0usize);
-                    *index += 1;
-                    format!("{name} · {index}")
-                } else {
-                    name.to_owned()
-                };
-                let owner = match who {
-                    "jason" => Owner::Jason,
-                    "lucia" => Owner::Lucia,
-                    _ => unreachable!("bundled wardrobe character"),
-                };
-                let pieces: Vec<Piece> = parts
-                    .split(',')
-                    .map(|part| {
-                        let (garment, state) =
-                            part.split_once(':').expect("bundled wardrobe piece");
-                        Piece {
-                            garment: hash(garment),
-                            state: hash(state),
-                        }
-                    })
-                    .collect();
-                let mut required: Vec<u32> = requirements
-                    .split(',')
-                    .filter(|s| !s.is_empty())
-                    .map(hash)
-                    .collect();
-                if special {
-                    required = costume_requirements(owner, &pieces, &required);
-                }
-                Preset {
-                    id,
-                    owner,
-                    name,
-                    outfit: Outfit {
-                        pieces,
-                        label: hash(label),
-                        flag: flag.parse().expect("bundled wardrobe flag"),
-                    },
-                    required,
-                }
-            })
-            .collect()
-    })
+    static STORY: OnceLock<Vec<Preset>> = OnceLock::new();
+    STORY.get_or_init(story_looks::records)
+}
+
+#[cfg(test)]
+fn gallery_costumes() -> impl Iterator<Item = Preset> {
+    crate::catalog::items().iter()
+        .filter(|item| item.group == "Outfits")
+        .filter_map(|item| costume_gallery::resolve(&item.id))
 }
 
 #[derive(Clone)]
@@ -414,6 +332,7 @@ impl Wardrobe {
             .filter(|p| p.owner == owner)
             .map(|p| p.outfit.label)
             .chain(story_titles().keys().copied())
+            .chain(costume_picker::labels(owner))
             .chain([GENERIC])
             .collect();
         for (index, row) in records.iter().enumerate() {
@@ -635,10 +554,11 @@ impl Wardrobe {
                     return None;
                 }
                 presets().iter().find(|p| {
-                    p.owner == self.owner && p.id.contains("-look-")
+                    p.owner == self.owner
                         && p.outfit.flag == 0 && p.outfit.pieces == outfit.pieces
                 })
             })
+            .or_else(|| costume_picker::find(self.owner, outfit))
     }
 }
 
@@ -690,64 +610,37 @@ mod tests {
     }
 
     #[test]
-    fn special_looks_resolve_from_unique_profiles_with_one_legacy_flag() {
-        let menu = &presets()[..49];
-        let flags: Vec<_> = menu.iter().filter(|p| p.outfit.flag != 0).collect();
-        assert_eq!(flags.len(), 1);
-        assert_eq!(flags[0].outfit.flag, 1);
-        assert_eq!(flags[0].id, "l-fd375f91");
-        assert!(flags[0].required.is_empty());
-        let profile_keys: BTreeSet<_> = include_str!("../assets/mission-looks.tsv")
-            .lines().map(|row| row.split_once('\t').unwrap().0).collect();
-        assert_eq!(profile_keys.len(), menu.len());
-        assert!(include_str!("../assets/outfit-presets.tsv").lines()
-            .filter(|row| !row.starts_with('#'))
-            .all(|row| row.starts_with('@') && row.split('\t').count() == 4));
+    fn gallery_shortcuts_only_authorize_complete_native_profiles() {
+        let mut unique = BTreeSet::new();
+        for p in gallery_costumes() {
+            assert!(unique.insert((p.owner, p.outfit.pieces.clone())));
+            let v = costume_picker::find(p.owner, &p.outfit).unwrap();
+            assert_eq!(p.required, v.required);
+            let mut invalid = p.outfit.clone();
+            invalid.flag = 999;
+            assert!(costume_picker::find(p.owner, &invalid).is_none());
+            invalid = p.outfit.clone();
+            invalid.pieces[0].state = 0;
+            assert!(costume_picker::find(p.owner, &invalid).is_none());
+            invalid = p.outfit.clone();
+            invalid.label = 0;
+            assert!(costume_picker::find(p.owner, &invalid).is_none());
+        }
+        assert_eq!(unique.len(), 49);
     }
 
     #[test]
-    fn all_special_presets_retain_their_order_and_edit_effects() {
-        use sha2::{Digest, Sha256};
-
-        let mut digest = Sha256::new();
-        let count = include_str!("../assets/outfit-presets.tsv")
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .count();
-        assert_eq!(count, 49);
-        for preset in &presets()[..count] {
-            let pieces = preset.outfit.pieces.iter()
-                .map(|piece| format!("{:08x}:{:08x}", piece.garment, piece.state))
-                .collect::<Vec<_>>().join(",");
-            let required = preset.required.iter()
-                .map(|key| format!("{key:08x}"))
-                .collect::<Vec<_>>().join(",");
-            digest.update(format!(
-                "{}\t{}\t{}\t{:08x}\t{}\t{pieces}\t{required}\n",
-                preset.owner.name(), preset.id, preset.name, preset.outfit.label, preset.outfit.flag
-            ));
+    fn picker_focus_and_names_are_scoped_by_character() {
+        let original = Save::load(STORY).unwrap();
+        for owner in [Owner::Jason, Owner::Lucia] {
+            let view = Wardrobe::read(&original, owner).unwrap();
+            let mut picker = costume_picker::Browser::default();
+            for choice in gallery_costumes().filter(|p| p.owner == owner) {
+                picker.focus(&choice);
+                assert!(view.labels.contains(&choice.outfit.label));
+                assert!(view.preset_for(&choice.outfit).is_some());
+            }
         }
-        assert_eq!(
-            format!("{:x}", digest.finalize()),
-            "2ef02b2673a380815f6657aab611e06c943dd2e85d44ee8427d8e56d613e8663"
-        );
-    }
-
-    #[test]
-    fn costume_numbers_are_local_to_each_character_and_preserve_ownership() {
-        let specials = &presets()[..49];
-        let get = |id: &str| specials.iter().find(|p| p.id == id).unwrap();
-        assert_eq!(get("j-563e915a").name, "Dirt Bike");
-        assert_eq!(get("l-563e915a").name, "Dirt Bike · 1");
-        assert_eq!(get("l-dirt-bike-ps5").name, "Dirt Bike · 2");
-        for id in ["l-ca6379ea-ps5", "l-fd375f91-ps5", "l-e251a9c6-ps5"] {
-            let p = get(id);
-            assert!(p.outfit.pieces.iter().any(|x| x.garment == 0xaa9decef));
-            assert!(!p.required.contains(&0xaa9decef));
-        }
-        assert_eq!(get("j-9c0b9d3b-ps5").required, [0xc7d1eb4a]);
-        assert_eq!(get("j-fd375f91").required, [0xc8d69f59, 0x24323a74]);
-        assert_eq!(get("j-ca6379ea-ps5").required, [0x44977cef, 0xac6b0b9b]);
     }
 
     #[test]
@@ -756,7 +649,7 @@ mod tests {
         let mut seen = BTreeSet::new();
         for owner in [Owner::Jason, Owner::Lucia] {
             let view = Wardrobe::read(&save, owner).unwrap();
-            for p in presets().iter().filter(|p| p.owner == owner && p.id.contains("-look-")) {
+            for p in presets().iter().filter(|p| p.owner == owner) {
                 assert!(seen.insert(p.id));
                 assert!(story_titles().contains_key(&p.outfit.label));
                 assert!(!p.outfit.pieces.is_empty() && p.outfit.pieces.len() <= 60);
@@ -781,7 +674,7 @@ mod tests {
             let view = Wardrobe::read(&original, owner).unwrap();
             let target = view.slots.iter().find(|s| s.key != view.active && !s.record.empty())
                 .or_else(|| view.slots.iter().find(|s| s.key != view.active)).unwrap();
-            for preset in presets().iter().take(49).filter(|p| p.owner == owner) {
+            for preset in gallery_costumes().filter(|p| p.owner == owner) {
                 assert!(checked.insert(preset.id));
                 let mut edit = original.clone();
                 let outcome = view.apply(&mut edit, target.key, &target.record, &preset.outfit);
@@ -797,7 +690,7 @@ mod tests {
             }
         }
         assert_eq!(checked.len(), 49);
-        assert!((1..49).contains(&written));
+        assert_eq!(written, 23);
         eprintln!("Special looks {written} reopened, {} missing ownership", 49 - written);
     }
 
@@ -810,7 +703,7 @@ mod tests {
                 .or_else(|| view.slots.iter().find(|s| s.key != view.active)).unwrap();
             let mut written = 0;
             let mut refused = 0;
-            for p in presets().iter().filter(|p| p.owner == owner && p.id.contains("-look-")) {
+            for p in presets().iter().filter(|p| p.owner == owner) {
                 let mut edit = original.clone();
                 let result = view.apply(&mut edit, target.key, &target.record, &p.outfit);
                 if p.required.iter().any(|id| !view.owned.contains_key(id)) {
@@ -934,7 +827,8 @@ mod tests {
     fn costume_requirements_fail_without_touching_inventory_or_outfits() {
         let mut save = Save::load(STORY).unwrap();
         let jason = Wardrobe::read(&save, Owner::Jason).unwrap();
-        let incomplete = presets().iter().find(|p| p.id == "j-880274e1").unwrap();
+        let incomplete = gallery_costumes().find(|p| p.owner == Owner::Jason
+            && p.required.iter().find(|id| !jason.owned.contains_key(id)) == Some(&0xfe635241)).unwrap();
         let error = jason
             .apply(
                 &mut save,

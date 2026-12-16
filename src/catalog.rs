@@ -429,7 +429,8 @@ mod tests {
     #[test]
     fn item_catalogue_still_has_editable_identifiers_after_art_swap() {
         assert!(items().len() > 5000);
-        assert!(lookup("Outfits", "j-9dc7a0b3", "Jason").is_some());
+        let mascot = crate::wardrobe::mascot::gallery_id().expect("wearable Mascot");
+        assert!(lookup("Outfits", mascot, "Jason").is_some());
         assert!(lookup("Vehicles", "462fe277", "").is_some());
     }
 

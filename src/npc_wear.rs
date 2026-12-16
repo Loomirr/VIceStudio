@@ -4,6 +4,10 @@ use super::*;
 use crate::save::raw_at;
 use npc_clothing::KODAK_PENDANT as PENDANT;
 use serde_json::value::RawValue;
+#[path = "garment_layers.rs"]
+mod garment_layers;
+#[path = "outfit_layers.rs"]
+pub(crate) mod layers;
 const NECK: u32 = 0xa94cdcc3;
 const BOTTOMS: u32 = 0x7b3af719;
 const DOOK: [(u32, &str); 3] = [
@@ -283,7 +287,7 @@ fn layer_plan(
             || render_record(owner, piece).is_some_and(|expected| {
                 save.section_bytes(APPEARANCE).and_then(|bytes|
                     raw_at(bytes, &format!("{PLAYERS}/{player}/{CACHE}/{at}")).ok()
-                ) == Some(expected)
+                ).is_some_and(|row| layers::disabled(expected, row).is_ok())
             }));
         if (at < 23 && !reusable) || render_at.replace(at).is_some()
             || (!canonical.is_null() && row != &canonical)
@@ -545,15 +549,29 @@ pub(super) fn mall_rats(view: &Wardrobe) -> Result<Outfit, String> {
 }
 
 pub(super) fn wear_rendered(save: &mut Save, owner: Owner, piece: Piece) -> Result<(), String> {
-    let record = render_record(owner, piece).ok_or("No matching appearance record for this piece.")?;
+    let view = Wardrobe::read(save,owner)?;
+    let hidden = layers::read(save,&view,&Outfit {label:GENERIC,flag:0,pieces:vec![piece]});
+    wear_with_layers(save,owner,piece,&hidden)
+}
+
+pub(super) fn wear_with_layers(save:&mut Save,owner:Owner,piece:Piece,hidden:&layers::Hidden) -> Result<(),String> {
+    let outfit = Outfit {label:GENERIC,flag:0,pieces:vec![piece]};
+    layers::validate(owner,&outfit,hidden)?;
+    let record = layers::row(owner,piece,hidden)?;
+    let before = Wardrobe::read(save,owner)?;
     let mut draft = save.clone();
-    if piece.garment != PENDANT || !clothing::linked(&draft, owner, PENDANT, piece.state)? {
+    let worn = before.active == WORN
+        && before.active_record.as_ref().is_some_and(|(_, look)| look.pieces.contains(&piece))
+        && clothing::linked(&draft, owner, piece.garment, piece.state)?;
+    if !worn && (piece.garment != PENDANT || !clothing::linked(&draft, owner, PENDANT, piece.state)?) {
         wear_piece(&mut draft, owner, piece)?;
     }
-    if jeans(piece.garment) && jeans_reference(&draft).is_ok() {
+    if !worn && jeans(piece.garment) && jeans_reference(&draft).is_ok() {
         sync_jeans(&mut draft)?;
     }
-    place_render_record(&mut draft, owner, piece.garment, record)?;
+    if !layers::replace(&mut draft,&before,WORN,piece,&record)? {
+        place_render_record(&mut draft, owner, piece.garment, &record)?;
+    }
     *save = draft;
     Ok(())
 }
@@ -581,6 +599,13 @@ pub(super) fn apply_prepared(
 pub(super) fn prepare_named(
     save: &mut Save, owner: Owner, key: u32, expected: &Outfit,
 ) -> Result<usize, String> {
+    let view = Wardrobe::read(save,owner)?;
+    let hidden = layers::read(save,&view,expected);
+    prepare_with_layers(save,owner,key,expected,&hidden)
+}
+
+fn prepare_with_layers(save:&mut Save,owner:Owner,key:u32,expected:&Outfit,hidden:&layers::Hidden) -> Result<usize,String> {
+    layers::validate(owner,expected,hidden)?;
     let before = Wardrobe::read(save, owner)?;
     if key == before.active || !before.slots.iter().any(|s| s.key == key && &s.record == expected) {
         return Err("Reopen the saved outfit before preparing its clothes.".into());
@@ -602,22 +627,9 @@ pub(super) fn prepare_named(
         if slot.is_some_and(|s| !layers.insert(s)) {
             return Err("Choose only one NPC piece per layer.".into());
         }
-        let record = render_record(owner, piece).ok_or("Missing appearance record.")?;
-        let raw = draft.section_bytes(APPEARANCE).ok_or("Missing appearance.")?;
-        let rows = original_rows(raw_at(raw, &path)?)?;
-        let id = format!("\"0x{:08x}\"", piece.garment);
-        let garment_path = format!("/{GARMENT}/$data");
-        let mut found = false;
-        for row in rows {
-            if raw_at(row.as_bytes(), &garment_path)? == id {
-                if found || row != record {
-                    return Err(format!("Another look uses different visuals for {:08X}. Keep that piece out of this test. Nothing changed.", piece.garment));
-                }
-                found = true;
-            }
-        }
-        if !found {
-            place_render_record(&mut draft, owner, piece.garment, record)?;
+        let record = layers::row(owner,piece,hidden)?;
+        if !layers::replace(&mut draft,&before,key,piece,&record)? {
+            place_render_record(&mut draft, owner, piece.garment, &record)?;
         }
         let Some(slot) = slot else { continue };
         let mut inventory = before.rows.iter().filter(|r| r.garment == piece.garment);
@@ -637,7 +649,7 @@ pub(super) fn prepare_named(
         || after.rows[before.rows.len()..].iter().any(|r| r.equipped)
         || !before.slots.iter().map(|s| (s.key, &s.record)).eq(after.slots.iter().map(|s| (s.key, &s.record)))
         || !pieces.iter().all(|&p| (npc_clothing::inventory_slot(owner, p.garment).is_none() || after.owned.contains_key(&p.garment))
-            && render_record(owner, p).is_some_and(|r| rows.contains(&r))) {
+            && layers::row(owner, p,hidden).is_ok_and(|r| rows.contains(&r.as_ref()))) {
         return Err("The saved layers failed verification. Nothing changed.".into());
     }
     *save = draft;
@@ -655,6 +667,7 @@ pub(super) fn wear_from_outfit(
     if pieces.is_empty() {
         return Err("Choose an NPC piece first.".into());
     }
+    let hidden = layers::read(save,&before,&source.record);
     let mut layers = BTreeSet::new();
     for &piece in pieces {
         if !source.record.pieces.contains(&piece)
@@ -675,10 +688,9 @@ pub(super) fn wear_from_outfit(
             .is_some_and(|(_, look)| look.pieces.contains(&piece))
             && clothing::linked(&draft, owner, piece.garment, piece.state)?;
         if already_worn {
-            let record = render_record(owner, piece).ok_or("Missing appearance data.")?;
-            let raw = draft.section_bytes(APPEARANCE).ok_or("Missing appearance.")?;
-            if !original_rows(raw_at(raw, &cache_path)?)?.contains(&record) {
-                place_render_record(&mut draft, owner, piece.garment, record)?;
+            let record = layers::row(owner,piece,&hidden)?;
+            if !layers::replace(&mut draft, &before, WORN, piece, &record)? {
+                place_render_record(&mut draft, owner, piece.garment, &record)?;
             }
         } else {
             wear_rendered(&mut draft, owner, piece)?;
@@ -694,7 +706,7 @@ pub(super) fn wear_from_outfit(
     for &piece in pieces {
         if !after.active_record.as_ref().is_some_and(|(_, look)| look.pieces.contains(&piece))
             || !clothing::linked(&draft, owner, piece.garment, piece.state)?
-            || !render_record(owner, piece).is_some_and(|record| rows.contains(&record))
+            || !layers::row(owner,piece,&hidden).is_ok_and(|record| rows.contains(&record.as_ref()))
         {
             return Err("Could not verify every worn piece. Nothing applied.".into());
         }
@@ -729,10 +741,8 @@ fn place_render_record(save: &mut Save, owner: Owner, garment: u32, record: &str
     let reserved = (12..=22).rev().map(|i| rows[i]).find(|row| {
         serde_json::from_str::<Value>(row).is_ok_and(|v| is_reserved_blank(&v))
     });
-    let garment_path = format!("/{GARMENT}/$data");
-    let id = format!("\"0x{garment:08x}\"");
     let mut existing = rows.iter().enumerate().filter_map(|(index, row)|
-        (raw_at(row.as_bytes(), &garment_path).ok() == Some(id.as_str())).then_some(index));
+        (layers::row_garment(row) == Ok(garment)).then_some(index));
     let previous = existing.next();
     if existing.next().is_some() || previous.is_some_and(|index| index < 12 || index == 22) {
         return Err("Conflicting appearance records for this garment.".into());
@@ -1552,6 +1562,23 @@ mod tests {
         let mut combined = source.clone();
         let preset = mall_rats(&before).unwrap();
         assert_eq!(preset, edit);
+        // A recipient opens the code in another clean draft, independently of the sender.
+        let shared = recipe::encode(&source, &before, slot.key, &slot.record, &preset, &BTreeSet::new()).unwrap();
+        let code = recipe::share_code(&shared, owner).unwrap();
+        assert!(code.len() < 150);
+        for input in [code.as_bytes(), shared.as_slice()] {
+            let review=recipe::review(&source,&before,slot.key,input).unwrap();
+            assert_eq!(review.visuals,5);
+            let mut received=source.clone();
+            review.apply(&mut received).unwrap();
+            assert!(received.bytes()==draft.bytes());
+            let reopened=Save::load(&received.bytes()).unwrap();
+            let view=Wardrobe::read(&reopened, owner).unwrap();
+            assert_eq!(view.active_record,before.active_record);
+            let record=&view.slots.iter().find(|s| s.key == slot.key).unwrap().record;
+            let again=recipe::encode(&reopened,&view,slot.key,record,record,&BTreeSet::new()).unwrap();
+            assert_eq!(recipe::share_code(&again,owner).unwrap(),code);
+        }
         apply_prepared(&mut combined, owner, slot.key, &slot.record, &preset, &BTreeSet::new()).unwrap();
         assert!(combined.bytes() == draft.bytes());
         if let Some(reference) = std::env::var_os("VICE_NAMED_REFERENCE") {
@@ -2012,5 +2039,183 @@ mod tests {
             std::io::copy(&mut std::fs::File::open(out).unwrap(), &mut f).unwrap();
             f.sync_all().unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod current_look_decoration_regressions {
+    use super::*;
+
+    const OWNER: Owner = Owner::Jason;
+    const JEANS: Piece = Piece {
+        garment: DOOK[0].0,
+        state: BASE,
+    };
+    const CROSS: u32 = 0x6d48fc16;
+    const CACHE_INDEX: usize = 19;
+
+    fn stock_blank() -> Value {
+        let zero = json!({"$data": "0x00000000"});
+        let row = json!({
+            (GARMENT): zero,
+            "$0x080eec39": zero,
+            "$0xb53667be": zero,
+            "$0x5ecf9331": zero,
+            "$0xe13ebaf8": zero,
+            "$0xebacf18c": [],
+            "$0x12f85293": [],
+            "$0x9a289423": [],
+            "$0xc4d75d79": 255,
+            "$0xf4fb3dec": 255,
+            "$0xab5d2a85": 255,
+            "$0xa41d353b": 15
+        });
+        assert!(is_reserved_blank(&row));
+        row
+    }
+
+    fn source() -> Save {
+        let mut save =
+            Save::load(include_bytes!("../fixtures/wardrobe-equipped-story.jsav")).unwrap();
+        let view = Wardrobe::read(&save, OWNER).unwrap();
+        assert_eq!(view.active, WORN);
+        let cache = format!("{PLAYERS}/{}/{CACHE}", view.player_index);
+        let worn = view.active_record.as_ref().unwrap().0;
+        let kits = format!("{PLAYERS}/{}/{RECORDS}/{worn}/{KITS}", view.player_index);
+        let shirt = MALL_RATS[1];
+        let stock_kits = json!([{
+            (GARMENT): {"$data": format!("0x{:08x}", shirt.garment)},
+            (STATE): {"$data": format!("0x{:08x}", shirt.state)}
+        }]);
+        save.patch_section(
+            APPEARANCE,
+            &[
+                (&cache, Value::Array(vec![stock_blank(); 23])),
+                (&kits, stock_kits),
+            ],
+        )
+        .unwrap();
+        save
+    }
+
+    fn off() -> layers::Hidden {
+        layers::Hidden::from([(JEANS.garment, BTreeSet::from([CROSS]))])
+    }
+
+    fn row_path(view: &Wardrobe) -> String {
+        format!("{PLAYERS}/{}/{CACHE}/{CACHE_INDEX}", view.player_index)
+    }
+
+    fn cache_row<'a>(save: &'a Save, path: &str) -> &'a str {
+        raw_at(save.section_bytes(APPEARANCE).unwrap(), path).unwrap()
+    }
+
+    fn assert_only_selected_cache_row_changed(
+        before: &Save,
+        after: &Save,
+        pointer: &str,
+        requested: &str,
+    ) {
+        let before_appearance = before.section_bytes(APPEARANCE).unwrap();
+        let old = cache_row(before, pointer);
+        let start = old.as_ptr() as usize - before_appearance.as_ptr() as usize;
+        let mut expected_appearance = before_appearance.to_vec();
+        expected_appearance.splice(start..start + old.len(), requested.bytes());
+        assert_eq!(
+            after.section_bytes(APPEARANCE),
+            Some(expected_appearance.as_slice())
+        );
+        for (id, body) in before.section_bodies().filter(|(id, _)| *id != APPEARANCE) {
+            assert_eq!(after.section_bytes(id), Some(body), "section {id:08x}");
+        }
+    }
+
+    #[test]
+    fn current_look_decoration_toggle_on_linked_jeans_is_cache_only() {
+        let mut save = source();
+        wear_with_layers(&mut save, OWNER, JEANS, &layers::Hidden::new()).unwrap();
+        let original = save.clone();
+        let view = Wardrobe::read(&save, OWNER).unwrap();
+        let pointer = row_path(&view);
+        assert_eq!(
+            cache_row(&save, &pointer),
+            render_record(OWNER, JEANS).unwrap()
+        );
+        assert!(
+            view.active_record
+                .as_ref()
+                .unwrap()
+                .1
+                .pieces
+                .contains(&JEANS)
+        );
+        assert!(clothing::linked(&save, OWNER, JEANS.garment, JEANS.state).unwrap());
+
+        let hidden = off();
+        let expected = layers::row(OWNER, JEANS, &hidden).unwrap();
+        wear_with_layers(&mut save, OWNER, JEANS, &hidden).unwrap();
+        assert_only_selected_cache_row_changed(&original, &save, &pointer, &expected);
+
+        let reopened = Save::load(&save.bytes()).unwrap();
+        let reopened_view = Wardrobe::read(&reopened, OWNER).unwrap();
+        let (_, worn) = reopened_view.active_record.as_ref().unwrap();
+        assert_eq!(layers::read(&reopened, &reopened_view, worn), hidden);
+        assert!(clothing::linked(&reopened, OWNER, JEANS.garment, JEANS.state).unwrap());
+
+        wear_with_layers(&mut save, OWNER, JEANS, &layers::Hidden::new()).unwrap();
+        assert_eq!(save.bytes(), original.bytes());
+    }
+
+    #[test]
+    fn previously_suppressed_saved_jeans_are_wearable_and_keep_the_sibling_safe() {
+        let mut save = source();
+        let before = Wardrobe::read(&save, OWNER).unwrap();
+        let slot = before
+            .slots
+            .iter()
+            .find(|s| s.key != before.active && s.record.empty())
+            .unwrap();
+        let mut saved_look = Outfit::blank();
+        before
+            .stage_npc_piece(&mut saved_look, JEANS, None)
+            .unwrap();
+        let hidden = off();
+        layers::apply(
+            &mut save,
+            OWNER,
+            slot.key,
+            &slot.record,
+            &saved_look,
+            &BTreeSet::new(),
+            &hidden,
+        )
+        .unwrap();
+        let pointer = row_path(&before);
+        let suppressed = layers::row(OWNER, JEANS, &hidden).unwrap();
+        assert_eq!(cache_row(&save, &pointer), suppressed.as_ref());
+        assert!((12..22).contains(&CACHE_INDEX));
+        assert!(!clothing::linked(&save, OWNER, JEANS.garment, JEANS.state).unwrap());
+
+        let source = save.clone();
+        wear_from_outfit(&mut save, OWNER, slot.key, &[JEANS]).unwrap();
+        let reopened = Save::load(&save.bytes()).unwrap();
+        let view = Wardrobe::read(&reopened, OWNER).unwrap();
+        let (_, worn) = view.active_record.as_ref().unwrap();
+        assert!(worn.pieces.contains(&JEANS));
+        assert!(worn.pieces.contains(&MALL_RATS[1]));
+        assert!(clothing::linked(&reopened, OWNER, JEANS.garment, JEANS.state).unwrap());
+        assert_eq!(layers::read(&reopened, &view, worn), hidden);
+        let cache = format!("{PLAYERS}/{}/{CACHE}", view.player_index);
+        let sibling = format!("{PLAYERS}/{}/{RECORDS}/{}", view.player_index, slot.index);
+        for pointer in [&cache, &sibling] {
+            assert_eq!(cache_row(&source, pointer), cache_row(&reopened, pointer));
+        }
+
+        let linked = save.bytes();
+        wear_with_layers(&mut save, OWNER, JEANS, &hidden).unwrap();
+        assert_eq!(save.bytes(), linked);
+        let err = wear_with_layers(&mut save, OWNER, JEANS, &layers::Hidden::new()).unwrap_err();
+        assert!(err.contains("decorations are shared"), "{err}");
+        assert_eq!(save.bytes(), linked);
     }
 }

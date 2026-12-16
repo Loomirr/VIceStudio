@@ -1,6 +1,6 @@
 //! Apply the normal Wardrobe edit to one confirmed, readable GarlicTransfer slot.
 use super::{
-    APPEARANCE, FLAG, KITS, LABEL, Owner, PLAYERS, RECORDS, Wardrobe, parse_record, presets,
+    APPEARANCE, FLAG, KITS, LABEL, Owner, PLAYERS, RECORDS, Wardrobe, parse_record,
 };
 use crate::{
     package::{Package, SlotInfo},
@@ -68,10 +68,7 @@ fn add_mascot(original: &Save) -> Result<(usize, Vec<u8>), String> {
         .filter(|s| s.key != wardrobe.active && s.record.empty())
         .min_by_key(|s| s.number)
         .ok_or("Jason has no available empty outfit slot.")?;
-    let mascot = presets()
-        .iter()
-        .find(|p| p.id == "j-9dc7a0b3" && p.owner == Owner::Jason)
-        .ok_or("The Jason Mascot preset is missing.")?;
+    let mascot = super::mascot::preset().ok_or("Could not identify a unique Jason Mascot kit.")?;
     let mut staged = original.clone();
     wardrobe.apply(&mut staged, slot.key, &slot.record, &mascot.outfit)?;
     let bytes = staged.bytes();

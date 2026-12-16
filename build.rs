@@ -107,9 +107,11 @@ fn main() {
             let version = env!("CARGO_PKG_VERSION");
             let numeric = format!("{},{},{},0", env!("CARGO_PKG_VERSION_MAJOR"),
                 env!("CARGO_PKG_VERSION_MINOR"), env!("CARGO_PKG_VERSION_PATCH"));
+            let flags = if env!("CARGO_PKG_VERSION_PRE").is_empty() { "0x0L" } else { "0x2L" };
             let template = fs::read_to_string("assets/studio.rc").unwrap();
             fs::write(&resource, template.replace("VICE_VERSION_NUM", &numeric)
-                .replace("VICE_VERSION_TEXT", &format!("{version:?}"))).unwrap();
+                .replace("VICE_VERSION_TEXT", &format!("{version:?}"))
+                .replace("VICE_VERSION_FLAGS", flags)).unwrap();
             let status = std::process::Command::new(rc)
                 .arg("/nologo")
                 .arg("/fo")

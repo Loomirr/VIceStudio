@@ -1752,6 +1752,12 @@ impl Studio {
             }
         });
         let needle = self.query.trim().to_lowercase();
+        let furry = matches!(needle.as_str(), "furry" | "fursuit" | "fur suit");
+        let mascot = if furry && self.category == "Outfits" {
+            crate::wardrobe::mascot::gallery_id()
+        } else {
+            None
+        };
         let results: Vec<_> = catalog::items()
             .iter()
             .enumerate()
@@ -1766,8 +1772,7 @@ impl Studio {
                 {
                     return false;
                 }
-                let alias = matches!(needle.as_str(), "furry" | "fursuit" | "fur suit")
-                    && (r.id == "j-9dc7a0b3" || r.id == "6df7e091");
+                let alias = furry && (r.id == "6df7e091" || mascot == Some(r.id.as_str()));
                 alias
                     || r.title.to_lowercase().contains(&needle)
                     || r.id.to_lowercase().contains(&needle)

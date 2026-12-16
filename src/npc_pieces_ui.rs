@@ -62,9 +62,11 @@ fn index() -> &'static Index {
                 ""
             };
             let archive = npc_clothing::archived(piece);
-            let printed = archive.is_some_and(|a| !a.prints.is_empty());
+            let marks = super::super::npc_wear::layers::ids(owner,piece);
+            let printed = !marks.is_empty();
             let ready = super::super::npc_wear::named_visual(owner,piece);
-            let extra = archive.map(|a| format!("{} {}",a.model,a.prints)).unwrap_or_default();
+            let extra = format!("{} {}",archive.map(|a|a.model).unwrap_or_default(),
+                marks.iter().map(|m|format!("{m:08x}")).collect::<Vec<_>>().join(" "));
             let terms = format!(
                 "{name} {category} {alias} {extra} {:08X} {:08X} {}",
                 piece.garment,

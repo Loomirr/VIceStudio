@@ -8,7 +8,7 @@ Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
 
 VIce Studio is an unofficial modified version of Save Garage by Loomirr. NotHGM doesn’t maintain, review or support VIce Studio.
 
-**Moving away from Save Garage — 79%** · I’ve replaced **41 of 52** tracked inputs in the main editor. The last 11 cover vehicles, outfits and inventory. The new phone picker keeps every previous contact edit available through explicit choices. This count tracks inputs only. Code review and Xbox cloud transfers are separate.
+**Moving away from Save Garage — 81%** · I’ve replaced **42 of 52** tracked inputs in the main editor. The new costume browser reproduces all 49 previous outfits. The last 10 inputs cover inventory (5), vehicles (4) and wardrobe permissions (1). This tracks editor inputs only. The code review and Xbox cloud transfers are separate.
 
 <p align="center">
   <a href="https://github.com/Loomirr/VIceStudio/releases/latest">Windows download</a> ·
@@ -20,12 +20,25 @@ I made VIce Studio so I could mess around with my story saves without starting o
 
 My favorite thing so far is getting Dook’s cross-patch jeans and Kodak’s 1800 chain working together on a saved outfit for regular Jason. I tested that combo on PS5. You can keep the fit without swapping characters.
 
-**This page covers the 0.16.128 source build.** The Windows download is the last published release. Some of the features below are only on `main` for now.
+**On GitHub now · `0.17.0-dev`** · The [Windows download](https://github.com/Loomirr/VIceStudio/releases/latest) is still the last published build. Some features below are only on `main`.
+
+### Road to 1.0.0
+
+| Milestone | What it means |
+| --- | --- |
+| `0.17.0-dev` · In progress | Costume browser, NPC decorations and shareable outfits. The version stays put between milestones. |
+| `1.0.0-rc.1` · Planned | All 52 replacements checked, credits and assets reviewed, and a clean Windows package ready for testing. |
+| `1.0.0` · Planned | Editing, exporting, restoring backups and the supported console workflows pass final testing. |
+
+See [what changed](CHANGELOG.md) or [the commit history](https://github.com/Loomirr/VIceStudio/commits/main/) for individual fixes.
 
 ## What you can edit
 
 - **Garage** — Replace a parked car, change its plate, browse model-specific parts and wheels, and customize paint, finishes, liveries and tint. Copy a fitted look between cars or share a look code.
 - **Wardrobe** — Build outfits, mix NPC pieces with player clothes, and add jewelry to a specific saved outfit. NPC pieces can clip through the clothes underneath. Saving a piece on an outfit doesn't unlock it in shops.
+- **Costumes** — Open **Wardrobe → Browse presets**. Choose a title and a combination, preview the pieces and stage the outfit. Jason has a quick pick for the five-piece Mascot. Story looks have their own tab.
+- **NPC decorations** — Switch individual prints on or off where the garment data supports it. Try the black crosses on Dook’s jeans. The game shares a garment’s appearance across looks, so VIce blocks changes that would alter another outfit.
+- **Share outfits** — Choose **Copy outfit code**. Your friend can pick the same character and an unworn slot, then choose **Import recipe → Preview**. Check the clothing and any inventory additions before applying. JSON files work too. Both installations need matching NPC visuals. Character swaps, story progress and account details stay out of the recipe.
 - **Characters** — Try NPC looks, hairstyles, tattoos and cosmetics. If a swap only partly loads, load the same slot again. That worked for me with Mandy and Kodak.
 - **Inventory and stats** — Edit loadouts, finishes, cash, savings, fitness, relationship and criminal profile.
 - **Phone contacts** — Open Completion > Phone > Phone contacts. Search 368 game IDs, pick the phones and add or restore a number. Use Both for Jason and Lucia. Reverse order puts Lucia first. Some contacts may never answer or may disappear as the story progresses.

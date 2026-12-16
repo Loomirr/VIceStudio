@@ -1,6 +1,6 @@
 [package]
 name = "vice-studio"
-version = "0.16.128"
+version = "0.17.0-dev"
 edition = "2024"
 publish = false
 license-file = "LICENSE"

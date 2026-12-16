@@ -64,6 +64,7 @@ pub(super) struct Picker {
     group: Option<&'static str>,
     cross: bool,
     confirm_wear: Option<(u32, u32)>,
+    hidden: wardrobe::npc_wear::layers::Hidden,
     confirm_record: Option<u32>,
     body: Option<wardrobe::Owner>,
     matches_only: bool,
@@ -161,6 +162,7 @@ impl Picker {
             self.reviewing = None;
             self.confirm_record = None;
             self.confirm_wear = None;
+            self.hidden.clear();
         }
         if let Some(links) = self.reviewing.and_then(|index| self.links.get(index)) {
             if ui.button("← NPC pieces").clicked() {
@@ -418,16 +420,23 @@ impl Picker {
                         if !states.is_empty() {
                             for &state in &states {
                                 let confirming = self.confirm_wear == Some((r.id, state));
+                                let piece = Piece {garment:r.id, state};
+                                if confirming {
+                                    wardrobe::npc_wear::layers::toggles(ui, view.owner, piece, &mut self.hidden);
+                                }
                                 let label=if confirming { format!("Confirm wear · {}",state_name(state)) } else if states.len()==1 {"Wear now".to_string()} else {format!("Wear · {}",state_name(state))};
                                 let action=ui.add_enabled(result.is_none(),egui::Button::new(label))
                                     .on_hover_text("Experimental: changes the current look and stores the item. Saved outfits stay unchanged; the game may hide it.");
                                 if action.clicked(){
                                     if confirming {
-                                        result=Some(wardrobe::npc_wear::wear_rendered(save,view.owner,Piece{garment:r.id,state})
+                                        result=Some(wardrobe::npc_wear::wear_with_layers(save,view.owner,piece,&self.hidden)
                                             .map(|_|format!("{} staged on the current look. In-game visibility is unverified.",r.label)));
                                         self.confirm_wear=None;
                                     } else {
                                         self.confirm_wear=Some((r.id,state));
+                                        self.hidden=wardrobe::npc_wear::layers::read(save,view,&wardrobe::Outfit{
+                                            label:wardrobe::GENERIC,flag:0,pieces:vec![piece]
+                                        });
                                     }
                                 }
                                 if confirming { ui.colored_label(AMBER,wardrobe::npc_wear::NPC_LAYER_NOTE); if ui.small_button("Cancel wear test").clicked(){self.confirm_wear=None;} }
