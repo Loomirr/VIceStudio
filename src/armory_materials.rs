@@ -679,11 +679,49 @@ fn editable_channels(w: &WeaponInstance, kit: &Component, saved: &SavedChoices) 
     slots
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppearanceScope {
+    Part,
+    SharedKit,
+    Channel,
+}
+
+impl AppearanceScope {
+    const ORDER: [Self; 3] = [Self::Part, Self::SharedKit, Self::Channel];
+
+    fn of(slot: u32) -> Self {
+        match slot {
+            METAL | CAMO => Self::SharedKit,
+            _ => match surfaces().slots[&slot].kind {
+                SurfaceKind::Construction => Self::Part,
+                SurfaceKind::Coating | SurfaceKind::Pigment => Self::Channel,
+            },
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Part => "Fitted parts",
+            Self::SharedKit => "Shared kit",
+            Self::Channel => "Finish channels",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Part => "Choose a fitted part. Some material variants also change its shape.",
+            Self::SharedKit => "Metal finish and camouflage apply to the selected kit.",
+            Self::Channel => "Coatings and colors use separate saved channels. Their rendered locations are unverified.",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::armory) struct Materials {
     pending: Option<(MaterialChange, String)>,
     source: Option<u64>,
     choice: Option<KitChoice>,
+    scope: Option<AppearanceScope>,
     selected_channel: Option<u32>,
     query: String,
     page: usize,
@@ -745,6 +783,7 @@ impl Materials {
         if self.source != Some(w.guid) {
             self.source = Some(w.guid);
             self.choice = None;
+            self.scope = None;
             self.selected_channel = None;
             self.query.clear();
             self.page = 0;
@@ -762,6 +801,7 @@ impl Materials {
                 let text = format!("Kit {:08X} · {} · row {}", c.id, c.state(), c.index + 1);
                 if ui.add_enabled(!pending, egui::Button::new(text).selected(self.choice == Some(key))).clicked() {
                     self.choice = Some(key);
+                    self.scope = None;
                     self.selected_channel = None;
                     self.query.clear();
                     self.page = 0;
@@ -791,6 +831,25 @@ impl Materials {
             ui.weak("No separate finish options found for this copy.");
             return None;
         }
+        let scopes = AppearanceScope::ORDER.map(|scope| {
+            (scope, channels.iter().any(|&slot| AppearanceScope::of(slot) == scope))
+        });
+        let mut scope = self.scope.filter(|&current| scopes.contains(&(current, true)))
+            .unwrap_or_else(|| scopes.iter().find(|(_, available)| *available).unwrap().0);
+        ui.horizontal_wrapped(|ui| {
+            for (choice, available) in scopes {
+                let button = egui::Button::new(choice.title()).selected(choice == scope);
+                if ui.add_enabled(available && !pending, button).clicked() && scope != choice {
+                    scope = choice;
+                    self.selected_channel = None;
+                    self.query.clear();
+                    self.page = 0;
+                }
+            }
+        });
+        self.scope = Some(scope);
+        ui.weak(scope.description());
+        let channels: Vec<_> = channels.into_iter().filter(|&slot| AppearanceScope::of(slot) == scope).collect();
         let mut slot = self.selected_channel.filter(|s| channels.contains(s)).unwrap_or(channels[0]);
         let columns = ((ui.available_width() / 178.).floor() as usize).clamp(1, 4);
         for group in channels.chunks(columns) {
@@ -806,7 +865,8 @@ impl Materials {
                     let button = egui::Button::new(egui::RichText::new(label)
                         .color(if active {crate::studio_ui::SKY} else {crate::studio_ui::WHITE}))
                         .selected(active).truncate();
-                    if col.add_sized([col.available_width(),30.],button).on_hover_text(label).clicked() {
+                    if col.add_enabled_ui(!pending, |col| col.add_sized([col.available_width(), 30.], button))
+                        .inner.on_hover_text(label).clicked() {
                         slot = id;
                         self.query.clear();
                         self.page = 0;
@@ -820,7 +880,6 @@ impl Materials {
         crate::studio_ui::surface(10).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.strong(channel(slot));
                 if ui.add(egui::TextEdit::singleline(&mut self.query)
                     .desired_width(155.).hint_text("Name, ID or #RGB")).changed() {
                     self.page = 0;
@@ -829,11 +888,6 @@ impl Materials {
                     self.query.clear();
                     self.page = 0;
                 }
-            });
-            ui.weak(match surfaces().slots.get(&slot).map(|d|d.kind) {
-                Some(SurfaceKind::Construction) => "A material variant can also change the shape of this part.",
-                Some(_) => "Separate saved color or coating. Its exact location is unverified.",
-                None => "Shared across this kit. Other copies stay unchanged.",
             });
             self.show_options(ui, w, kit, slot, &saved, pending);
         });
@@ -951,15 +1005,19 @@ impl Materials {
                     && let Ok(change) = plan_for_kit(w, self.choice, slot, id, saved)
                 {
                     let note = if id.is_some() && change.owned.is_none() {
-                        " Adds the preset to this kit."
+                        match AppearanceScope::of(slot) {
+                            AppearanceScope::Part => " Adds the replacement in this part slot.",
+                            _ => " Adds the preset to this kit.",
+                        }
                     } else {
                         ""
                     };
                     self.pending = Some((
                         change,
                         format!(
-                            "{} · {}{}\n{current} → {label}.{note}",
+                            "{} · {} · {}{}\n{current} → {label}.{note}",
                             name(w.id),
+                            AppearanceScope::of(slot).title(),
                             channel(slot),
                             change.choice.map(|c| format!(" · kit {:08X}", c.item)).unwrap_or_default()
                         ),
@@ -975,6 +1033,41 @@ impl Materials {
 mod tests {
     use super::*;
     use crate::session::{Draft, Source};
+    #[test]
+    fn finish_scopes_cover_each_native_slot_once() {
+        assert_eq!(AppearanceScope::of(METAL), AppearanceScope::SharedKit);
+        assert_eq!(AppearanceScope::of(CAMO), AppearanceScope::SharedKit);
+        assert!(surfaces().presets.iter().all(|row| AppearanceScope::of(row.slot) == AppearanceScope::Part));
+        assert!(channel_groups().iter().all(|row| AppearanceScope::of(row.slot) == AppearanceScope::Channel));
+        let counts = AppearanceScope::ORDER.map(|scope| [METAL, CAMO].into_iter()
+            .chain(surfaces().slots.keys().copied())
+            .filter(|&slot| AppearanceScope::of(slot) == scope)
+            .count());
+        assert_eq!(counts, [34, 2, 12]);
+    }
+
+    #[test]
+    fn changing_one_fitted_part_preserves_siblings_and_shared_metal() {
+        let (mut draft, first, _, _, _) = super::super::tests::two_copies();
+        let change = selection(&draft, 1, first, METAL, Some(METAL_ID));
+        apply(&mut draft, 1, Action::Material(change)).unwrap();
+        let before = draft.clone();
+        let grip = 0xc771068f;
+        let change = selection(&draft, 1, first, grip, Some(0xb389ba23));
+        assert_eq!(AppearanceScope::of(grip), AppearanceScope::Part);
+        apply(&mut draft, 1, Action::Material(change)).unwrap();
+        let reopened = Save::load(&draft.bytes()).unwrap();
+        assert_scoped(&before, &reopened, 1, change);
+        let sibling_rows = |save: &Save| view(save, 1).into_iter().flat_map(|w| {
+            w.components.into_iter().filter(move |c| w.guid != first || c.slot != grip)
+                .map(|c| (c.guid, c.parent, c.id, c.slot, c.quantity, c.equipped, c.inherited))
+        }).collect::<BTreeSet<_>>();
+        let siblings = sibling_rows(&before);
+        assert!(siblings.iter().any(|row| row.2 == METAL_ID && row.3 == METAL && row.5));
+        assert!(siblings.len() > 2);
+        assert_eq!(siblings, sibling_rows(&reopened));
+    }
+
     const CAMO_ID: u32 = 0x043dedd7; // Pink Topo Map: civilian pistol.
     const METAL_ID: u32 = 0x5076dd80; // Extra Dark: civilian pistol and two other models.
     fn view(s: &Save, owner: usize) -> Vec<WeaponInstance> {
@@ -1132,24 +1225,18 @@ mod tests {
         }).collect::<Vec<_>>();
         for entry in catalog().values().flatten().chain(&surfaces().presets).chain(&native) {
             let mut w = WeaponInstance { id:entry.model, guid:1000, equipped:true, components:Vec::new() };
-            let recipe = models().recipes.iter().find(|r| r.id == w.id);
-            if let Some(recipe) = recipe.filter(|r| !r.tree.is_empty()) {
-                for (i, &(parent, id, slot, qty, equipped)) in recipe.tree.iter().enumerate() {
-                    w.components.push(Component {
-                        id, slot, guid: i as u64 + 1, parent: if parent < 0 { w.guid } else { parent as u64 + 1 },
-                        depth: if parent < 0 {1} else {2}, quantity:u64::from(qty), equipped, inherited:true, index:i
-                    });
-                }
-            } else {
-                // A profile can exist on an imported save even when the creation tree is empty.
-                if recipe.is_some() {
-                    assert_eq!((entry.model, entry.kit), (2625071102, 2523146967));
-                    assert!(base_kit(&w).is_none());
-                    assert!(plan(&w, entry.slot, Some(entry.id)).is_err());
-                }
-                assert!(matches!(entry.slot, METAL | CAMO) || channel_menus().contains_key(&entry.slot));
-                w.components.push(Component { id:entry.kit, slot:0, guid:1, parent:w.guid,
-                    depth:1, quantity:1, equipped:true, inherited:true, index:0 });
+            // Each observed model/kit/channel is valid on an imported weapon with only its root.
+            assert!(base_kit(&w).is_none());
+            assert!(plan(&w, entry.slot, Some(entry.id)).is_err());
+            w.components.push(Component { id:entry.kit, slot:0, guid:1, parent:w.guid,
+                depth:1, quantity:1, equipped:true, inherited:true, index:0 });
+            if surfaces().slots.get(&entry.slot).is_some_and(|s| s.kind == SurfaceKind::Construction) {
+                assert!(plan(&w, entry.slot, Some(entry.id)).is_err());
+                let fitted = surfaces().presets.iter().find(|p| p.model == entry.model
+                    && p.kit == entry.kit && p.slot == entry.slot && p.id != entry.id)
+                    .map_or(u32::MAX, |p| p.id);
+                w.components.push(Component { id:fitted, slot:entry.slot, guid:2, parent:1,
+                    depth:2, quantity:1, equipped:true, inherited:true, index:1 });
             }
             let kit = base_kit(&w).unwrap();
             assert_eq!(kit.id,entry.kit);
@@ -1430,6 +1517,7 @@ mod tests {
             let root = chosen_kit(gun, Some(key)).unwrap();
             assert!(!rows_for(gun, root, METAL).unwrap()[0].equipped);
         }
+        click(&ctx, &mut panel, &mut s, "Shared kit");
         click(&ctx, &mut panel, &mut s, &format!("Extra Dark \u{b7} {METAL_ID:08X}"));
         assert!(panel.has_pending());
         assert_eq!(s.bytes(), before);
@@ -1445,8 +1533,10 @@ mod tests {
         let metal = rows_for(gun, base_kit(gun).unwrap(), METAL).unwrap();
         assert_eq!(metal.iter().find(|c| c.equipped).unwrap().id, METAL_ID);
         let before_grip = s.clone();
+        click(&ctx, &mut panel, &mut s, "Finish channels");
         click(&ctx, &mut panel, &mut s, "Coating channel 1");
         assert_eq!(s.bytes(), before_grip.bytes());
+        click(&ctx, &mut panel, &mut s, "Fitted parts");
         click(&ctx, &mut panel, &mut s, "Pistol grip");
         click(&ctx, &mut panel, &mut s, "Standard Wood");
         assert!(panel.has_pending());

@@ -313,18 +313,13 @@ mod tests {
 
     #[test]
     fn switching_one_owned_slide_is_reversible_and_preserves_the_second_copy_and_character() {
-        let (mut s, first, second, _, model) = super::super::tests::two_copies();
+        let (mut s, first, second, _, _) = super::super::tests::two_copies();
         let slide = 1109760519;
-        apply(
-            &mut s,
-            1,
-            Action::AddPart {
-                instance: first,
-                gun: model,
-                part: slide,
-            },
-        )
-        .unwrap();
+        let initial = loadouts(&s, 1);
+        let weapon = initial.iter().find(|w| w.guid == first).unwrap();
+        let part = super::super::tests::stock_choices(weapon).into_iter()
+            .find(|part| part.item == slide).unwrap();
+        apply(&mut s, 1, Action::Spare(super::super::tests::stock_request(weapon, part))).unwrap();
         let all = loadouts(&s, 1);
         let weapon = all.iter().find(|w| w.guid == first).unwrap();
         let dest = weapon.components.iter().find(|c| c.id == slide).unwrap();
@@ -355,16 +350,9 @@ mod tests {
         assert_eq!(unsupported.bytes(), before);
         let mut ambiguous = s.clone();
         let other_slide = 2648297842;
-        apply(
-            &mut ambiguous,
-            1,
-            Action::AddPart {
-                instance: first,
-                gun: model,
-                part: other_slide,
-            },
-        )
-        .unwrap();
+        let part = super::super::tests::stock_choices(weapon).into_iter()
+            .find(|part| part.item == other_slide).unwrap();
+        apply(&mut ambiguous, 1, Action::Spare(super::super::tests::stock_request(weapon, part))).unwrap();
         let owned = loadouts(&ambiguous, 1);
         let w = owned.iter().find(|w| w.guid == first).unwrap();
         let idx = w

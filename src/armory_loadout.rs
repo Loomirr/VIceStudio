@@ -175,6 +175,17 @@ impl WeaponInstance {
         }
         Some(result)
     }
+    // A matching ID alone does not establish the stock kit's position.
+    pub(super) fn spare_base(&self, kit: u32) -> Option<&Component> {
+        let scope = super::spares::menu().ok()?.stock_scope(self.id)?;
+        self.base(kit).filter(|c| kit == scope.kit && c.slot == scope.root_slot && c.quantity == 1)
+    }
+    pub(super) fn has_spare_row(&self, guid: u64, kit: u64, item: u32, slot: u32) -> bool {
+        self.components.iter().any(|row| {
+            row.guid == guid && row.parent == kit && row.id == item && row.slot == slot
+                && row.quantity == 1 && !row.equipped
+        })
+    }
     pub(super) fn owns_part(&self, kit: u64, part: u32) -> bool {
         self.components
             .iter()
@@ -384,7 +395,7 @@ impl Browser {
     }
 
     pub(super) fn confirm(&mut self, ui: &mut egui::Ui, blocked: bool) -> Option<Action> {
-        if let Some(preview) = &self.staged_copy {
+        if let Some(preview) = &mut self.staged_copy {
             let (action, discard) = preview.confirm(ui, blocked);
             if discard { self.clear_staging(); }
             return action;
@@ -433,7 +444,7 @@ pub(super) fn show(
             format!("Other owned · {}", weapon.components.len() - installed),
         );
         ui.selectable_value(filter, Filter::All, "All components");
-        ui.selectable_value(filter, Filter::Customize, "Attachments");
+        ui.selectable_value(filter, Filter::Customize, "Parts & attachments");
         ui.selectable_value(filter, Filter::Appearance, "Finishes");
     });
     if *filter == Filter::Appearance {
@@ -574,23 +585,82 @@ mod tests {
     use super::*;
     const SAMPLE: &[u8] = include_bytes!("../fixtures/armory-story.jsav");
     const FINISH: u32 = 980139260; // Recorded alternate civilian pistol kit in gunvariants.VARIANTS.
+    pub(super) fn create_stock(save: &mut Save, model: u32) -> Recipe {
+        let kinds = assembly::kinds(model);
+        let kind = u8::try_from(kinds.iter().position(|&kind| kind == "stock").unwrap()).unwrap();
+        let mounts = [0; 16];
+        let expected = assembly::chosen(model, kind, 0, mounts).unwrap();
+        apply(save, 1, Action::Assemble(model, kind, 0, mounts).confirmed(1)).unwrap();
+        expected
+    }
+
+    pub(super) fn stock_scope(model: u32) -> spare_menu::StockScope {
+        spares::menu().unwrap().stock_scope(model).unwrap()
+    }
+
+    pub(super) fn menu_choices(
+        scope: spare_menu::StockScope,
+        owned: &std::collections::BTreeSet<u32>,
+        access: spare_menu::PaletteAccess,
+        include: impl Fn(spare_menu::SectionKey) -> bool,
+    ) -> Vec<&'static spare_menu::Choice> {
+        let menu = spares::menu().unwrap();
+        let mut choices = Vec::new();
+        for section in menu.sections(scope, owned, access).unwrap() {
+            if !include(section.key) {
+                continue;
+            }
+            let mut page = 0;
+            loop {
+                let entries = menu.page(scope, section.key, owned, access, "", page).unwrap();
+                choices.extend(entries.choices);
+                if !entries.more {
+                    break;
+                }
+                page += 1;
+            }
+        }
+        choices
+    }
+
+    pub(super) fn stock_choices(weapon: &WeaponInstance) -> Vec<&'static spare_menu::Choice> {
+        let scope = stock_scope(weapon.id);
+        let root = weapon.spare_base(scope.kit).unwrap();
+        let owned = weapon.components.iter().filter(|row| row.parent == root.guid)
+            .map(|row| row.id).collect();
+        menu_choices(scope, &owned, spare_menu::PaletteAccess::Hidden, |_| true)
+    }
+
+    pub(super) fn stock_request(weapon: &WeaponInstance, part: &spare_menu::Choice) -> spares::Request {
+        let root = weapon.spare_base(stock_scope(weapon.id).kit).unwrap();
+        spares::Request {
+            owner: 1,
+            instance: weapon.guid,
+            root: root.guid,
+            gun: weapon.id,
+            item: part.item,
+            slot: part.slot,
+            route: spares::Route::Stock,
+        }
+    }
+
     pub(super) fn two_copies() -> (Save, u64, u64, u64, u32) {
         let mut save = Save::load(SAMPLE).unwrap();
         let pistol = game_hash("weaponspec_pistol_civilian_default");
         let donor = game_hash("weaponspec_pistol_service_default");
-        apply(&mut save, 1, Action::Create(pistol)).unwrap();
-        apply(&mut save, 1, Action::Create(donor)).unwrap();
+        create_stock(&mut save, pistol);
+        create_stock(&mut save, donor);
         let parsed = save.section_json(INV).unwrap();
         let mut inv = parsed.pointer(&format!("{PLAYERS}/1")).unwrap().clone();
         let view = Armory::read(&parsed, 1).unwrap();
         let first = view.instances.as_ref().unwrap()[0].guid;
         let second = view.instances.as_ref().unwrap()[1].guid;
-        let lookup = models().mods.iter().find(|m| m.gun == pistol).unwrap();
+        let scope = stock_scope(pistol);
         let roots = rows(&inv, 0).unwrap();
         let base_row = roots.iter().position(|r| r.parent == second).unwrap();
-        let kit_slot = roots.iter().find(|r| r.parent == first).unwrap().slot;
+        let kit_slot = scope.root_slot;
         array_mut(&mut inv[LISTS[2]], ITEM).unwrap()[1] = json!(pistol);
-        array_mut(&mut inv[LISTS[0]], ITEM).unwrap()[base_row] = json!(lookup.kit);
+        array_mut(&mut inv[LISTS[0]], ITEM).unwrap()[base_row] = json!(scope.kit);
         array_mut(&mut inv[LISTS[0]], SLOT).unwrap()[base_row] = json!(kit_slot);
         array_mut(&mut inv[LISTS[0]], FLAG).unwrap()[base_row] = json!(false);
         let (finish_guid, _) = view.next_guid(&parsed).unwrap();
@@ -724,21 +794,25 @@ mod tests {
     #[test]
     fn synthetic_experimental_rows_reopen_without_enabling_an_override() {
         let (original, recipient, donor, variant, gun) = two_copies();
-        let models = models();
-        let target = models.mods.iter().find(|m| m.gun == gun).unwrap();
-        let foreign = models.mods.iter().filter(|m| m.gun != gun)
-            .flat_map(|m| &m.items)
-            .find(|part| !target.items.iter().any(|allowed| allowed.id == part.id))
-            .unwrap();
-        let target_part = &target.items[0];
+        use spare_menu::PaletteAccess;
         let original_data = original.section_json(INV).unwrap();
         let view = Armory::read(&original_data, 1).unwrap();
-        let target_kit = view.instances.as_ref().unwrap().iter()
-            .find(|w| w.guid == recipient).unwrap().base(target.kit).unwrap().guid;
+        let target = view.instances.as_ref().unwrap().iter().find(|w| w.guid == recipient).unwrap();
+        let scope = stock_scope(gun);
+        let owned = Default::default();
+        let foreign_scope = stock_scope(game_hash("weaponspec_pistol_service_default"));
+        let catalogue = spares::menu().unwrap();
+        let foreign = menu_choices(foreign_scope, &owned, PaletteAccess::Hidden, |_| true)
+            .into_iter()
+            .find(|part| catalogue.lookup_exact(scope, part.item, &owned, PaletteAccess::Hidden)
+                .unwrap().is_none())
+            .unwrap();
+        let target_part = stock_choices(target)[0];
+        let target_kit = target.spare_base(scope.kit).unwrap().guid;
         for (parent, instance, item, slot) in [
-            (target_kit, recipient, foreign.id, foreign.slot),
+            (target_kit, recipient, foreign.item, foreign.slot),
             (target_kit, recipient, 0x043DEDD7, target_part.slot),
-            (variant, donor, target_part.id, target_part.slot),
+            (variant, donor, target_part.item, target_part.slot),
         ] {
             let (row_guid, _) = view.next_guid(&original_data).unwrap();
             let owner_path = format!("{PLAYERS}/1");
@@ -764,32 +838,33 @@ mod tests {
                 .any(|row| row.guid == row_guid));
         }
         let mut safe = original.clone();
-        let result = apply(&mut safe, 1, Action::AddPart { instance: recipient, gun, part: foreign.id });
-        assert_eq!(result.unwrap_err(), "This part is incompatible with the selected weapon.");
+        let result = apply(&mut safe, 1, Action::Spare(stock_request(target, foreign)));
+        assert_eq!(result.unwrap_err(), "Choose a verified spare mount on this stock kit.");
         assert_eq!(safe.bytes(), original.bytes());
     }
 
     #[test]
     fn a_compatible_donor_part_can_be_added_to_the_standard_kit_only() {
         let (mut save, recipient, donor, variant, gun) = two_copies();
-        let target = models().mods.iter().find(|m| m.gun == gun).unwrap();
-        let part = &target.items[0];
         let original = save.section_json(INV).unwrap();
         let view = Armory::read(&original, 1).unwrap();
+        let target = view.instances.as_ref().unwrap().iter().find(|w| w.guid == recipient).unwrap();
+        let part = stock_choices(target)[0];
+        let request = stock_request(target, part);
         let (donor_row, _) = view.next_guid(&original).unwrap();
         let path = format!("{PLAYERS}/1");
         let mut inv = original.pointer(&path).unwrap().clone();
-        add_child(&mut inv, donor_row, variant, part.id, part.slot, 1, true).unwrap();
+        add_child(&mut inv, donor_row, variant, part.item, part.slot, 1, true).unwrap();
         save.patch_section(INV, &[(&path, inv)]).unwrap();
         let before = save.clone();
-        apply(&mut save, 1, Action::AddPart { instance: recipient, gun, part: part.id }).unwrap();
+        apply(&mut save, 1, Action::Spare(request)).unwrap();
         let reopened = Save::load(&save.bytes()).unwrap();
         let data = reopened.section_json(INV).unwrap();
         let view = Armory::read(&data, 1).unwrap();
         let weapons = view.instances.unwrap();
         let standard = weapons.iter().find(|w| w.guid == recipient).unwrap();
-        let child = standard.components.iter().find(|r| r.id == part.id).unwrap();
-        assert_eq!(child.parent, standard.base(target.kit).unwrap().guid);
+        let child = standard.components.iter().find(|r| r.id == part.item).unwrap();
+        assert_eq!(child.parent, request.root);
         assert_ne!(child.guid, donor_row);
         assert!(!child.equipped, "Add Part grants an owned spare, not an automatic fit");
         let named = weapons.iter().find(|w| w.guid == donor).unwrap();
@@ -804,14 +879,15 @@ mod tests {
     #[test]
     fn duplicate_copies_keep_separate_active_kits_spares_and_new_parts() {
         let (mut s, first, second, finish, gun) = two_copies();
-        let m = models().mods.iter().find(|m| m.gun == gun).unwrap();
-        let part = &m.items[0];
+        let scope = stock_scope(gun);
         let view = Armory::read(&s.section_json(INV).unwrap(), 1).unwrap();
         let copies = view.instances.unwrap();
+        let part = stock_choices(&copies[1])[0];
+        let request = stock_request(&copies[1], part);
         assert_eq!(copies.iter().filter(|r| r.id == gun).count(), 2);
-        assert!(copies[0].base(m.kit).unwrap().installed());
+        assert!(copies[0].base(scope.kit).unwrap().installed());
         assert!(copies[0].components.iter().all(Component::installed));
-        assert!(!copies[1].base(m.kit).unwrap().installed());
+        assert!(!copies[1].base(scope.kit).unwrap().installed());
         assert_eq!(
             copies[1]
                 .components
@@ -827,37 +903,27 @@ mod tests {
                 .iter()
                 .any(|c| c.depth == 2 && c.equipped && !c.installed())
         );
-        let wrong = Action::AddPart {
-            instance: second,
+        let wrong = Action::Spare(spares::Request {
             gun: game_hash("weaponspec_pistol_service_default"),
-            part: part.id,
-        };
+            ..request
+        });
         let initial = s.bytes();
         assert!(apply(&mut s, 1, wrong).is_err());
         assert_eq!(initial, s.bytes());
-        apply(
-            &mut s,
-            1,
-            Action::AddPart {
-                instance: second,
-                gun,
-                part: part.id,
-            },
-        )
-        .unwrap();
+        apply(&mut s, 1, Action::Spare(request)).unwrap();
         let reloaded = Save::load(&s.bytes()).unwrap();
         let after = Armory::read(&reloaded.section_json(INV).unwrap(), 1)
             .unwrap()
             .instances
             .unwrap();
         assert_eq!((after[0].guid, after[1].guid), (first, second));
-        assert!(!after[0].owns_part(after[0].base(m.kit).unwrap().guid, part.id));
+        assert!(!after[0].owns_part(after[0].base(scope.kit).unwrap().guid, part.item));
         let child = after[1]
             .components
             .iter()
-            .find(|p| p.id == part.id)
+            .find(|p| p.id == part.item)
             .unwrap();
-        assert_eq!(child.parent, after[1].base(m.kit).unwrap().guid);
+        assert_eq!(child.parent, after[1].base(scope.kit).unwrap().guid);
         assert!(!child.installed());
         assert_eq!(child.state(), "Owned");
     }

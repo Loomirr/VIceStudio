@@ -550,3 +550,73 @@ fn local_wardrobe_pair_probe() {
         .expect("Selected observations did not have a recognizable wardrobe layout.");
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }
+
+#[test]
+fn npc_inventory_always_preserves_visibility() {
+    let id = npc_clothing::KODAK_PENDANT;
+    for state in [None, Some(0u8), Some(14), Some(15)] {
+        let mut save = Save::load(STORY).unwrap();
+        if let Some(value) = state {
+            let table = json!({"$0x7a47cb05":{"$0x6296c122":{
+                (IDS):{"$content":"int_array","$data":[id,11]},
+                (STATES):{"$content":"char_array","$data":[value,0]}
+            }}});
+            save.replace_section(0x6296c122,serde_json::to_vec(&table).unwrap()).unwrap();
+            assert_eq!(item_unlock(&save,id).unwrap().unwrap().2,value);
+        }
+        let before=save.clone();
+        grant_npc(&mut save,Owner::Jason,id).unwrap();
+        let mut reopened=Save::load(&save.bytes()).unwrap();
+        assert_eq!(Wardrobe::read(&reopened,Owner::Jason).unwrap().owned.get(&id),
+            npc_clothing::inventory_slot(Owner::Jason,id).as_ref());
+        assert!(before.section_bodies().filter(|(key,_)|*key!=INVENTORY)
+            .eq(reopened.section_bodies().filter(|(key,_)|*key!=INVENTORY)));
+        let bytes=reopened.bytes();
+        assert!(grant_npc(&mut reopened,Owner::Jason,id).is_err());
+        assert_eq!(reopened.bytes(),bytes);
+    }
+}
+// Place in wardrobe_clothing_tests.rs. The existing STORY fixture is synthetic.
+#[test]
+fn supported_npc_inventory_record_preserves_visibility_in_all_four_cases() {
+    let item = npc_clothing::KODAK_PENDANT;
+    const UNRELATED: u32 = 11;
+    const VISIBILITY_SECTION: u32 = 0x6296c122;
+
+    for owner in [Owner::Jason, Owner::Lucia] {
+        let slot = npc_clothing::inventory_slot(owner, item).unwrap();
+        let other = match owner {
+            Owner::Jason => Owner::Lucia,
+            Owner::Lucia => Owner::Jason,
+        };
+        for state in [Some(0_u8), None, Some(14), Some(15)] {
+            let mut save = Save::load(STORY).unwrap();
+            let mut ids = vec![UNRELATED];
+            let mut states = vec![7_u8];
+            if let Some(value) = state {
+                ids.push(item);
+                states.push(value);
+            }
+            let table = json!({"$0x7a47cb05":{"$0x6296c122":{
+                (IDS):{"$content":"int_array","$data":ids},
+                (STATES):{"$content":"char_array","$data":states}
+            }}});
+            save.replace_section(VISIBILITY_SECTION, serde_json::to_vec(&table).unwrap())
+                .unwrap();
+            let before = save.clone();
+            let (_, before_rows) = inventory_rows(&before, owner).unwrap();
+            let before_other = inventory_rows(&before, other).unwrap();
+            assert_eq!(item_unlock(&before, item).unwrap().map(|(_, _, value)| value), state);
+
+            grant_npc(&mut save, owner, item).unwrap();
+            let reopened = Save::load(&save.bytes()).unwrap();
+            let (_, after_rows) = inventory_rows(&reopened, owner).unwrap();
+            assert!(after_rows.strip_suffix(&[WearRow { garment: item, slot, equipped: false }])
+                == Some(before_rows.as_slice()));
+            assert!(inventory_rows(&reopened, other).unwrap() == before_other);
+            assert_eq!(item_unlock(&reopened, item).unwrap().map(|(_, _, value)| value), state);
+            assert!(before.section_bodies().filter(|(id, _)| *id != INVENTORY)
+                .eq(reopened.section_bodies().filter(|(id, _)| *id != INVENTORY)));
+        }
+    }
+}

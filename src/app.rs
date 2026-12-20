@@ -375,6 +375,7 @@ impl Studio {
         if let Some(arg) = initial {
             match arg.to_str() {
                 Some("--catalogue") => app.page = Page::Catalogue,
+                Some("--sample-appearance") => app.run_action(Action::Sample(Example::Appearance)),
                 Some("--sample-wallet") => app.run_action(Action::Sample(Example::Wallet)),
                 Some("--sample-wardrobe") => app.run_action(Action::Sample(Example::Wardrobe)),
                 Some("--sample-mascot") => {

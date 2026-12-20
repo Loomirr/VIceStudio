@@ -90,7 +90,7 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([width_hint, height_hint])
         .with_min_inner_size([640.0, 500.0]);
     #[cfg(feature = "ui-capture")]
-    let viewport = if std::env::var_os("VICE_INTRO_FRAMES")
+    let viewport = if std::env::var_os("VICE_STUDIO_SCREENSHOT").is_some() || std::env::var_os("VICE_INTRO_FRAMES")
         .is_some_and(|p| std::path::Path::new(&p).is_dir())
     {
         viewport

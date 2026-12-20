@@ -315,13 +315,7 @@ impl Browser {
         // Page by selected index so resizing keeps the current choice in view.
         let columns = ((width + 8.) / 198.).floor().clamp(1., 4.) as usize;
         let height = ui.ctx().screen_rect().height();
-        let rows = if height < 630. {
-            3
-        } else if height < 790. {
-            4
-        } else {
-            5
-        };
+        let rows = if height < 630. { 2 } else if height < 790. { 3 } else { 4 };
         let per_page = columns * rows;
         let pages = matches.len().div_ceil(per_page);
         let mut page = matches
@@ -378,9 +372,12 @@ impl Browser {
                     } else {
                         studio_ui::WHITE
                     };
-                    let mut button =
-                        egui::Button::new(egui::RichText::new(&p.name).size(14.).color(color))
-                            .stroke(egui::Stroke::new(1., studio_ui::EDGE))
+                    let image = crate::catalog::stills::character(ui.ctx(), &p.model);
+                    let label = egui::RichText::new(&p.name).size(14.).color(color);
+                    let mut button = match &image {
+                        Some(tex) => egui::Button::image_and_text(egui::Image::new((tex.id(),egui::Vec2::splat(44.))).max_size(egui::Vec2::splat(44.)),label),
+                        None => egui::Button::new(label),
+                    }.stroke(egui::Stroke::new(1., studio_ui::EDGE))
                             .corner_radius(7)
                             .truncate();
                     if selected {
@@ -389,8 +386,11 @@ impl Browser {
                             .stroke(egui::Stroke::new(1., studio_ui::ICE));
                     }
                     let response =
-                        ui.add_sized([cell, if height < 630. { 30. } else { 35. }], button);
-                    if response.on_hover_text(&p.name).clicked() {
+                        ui.add_sized([cell, 60.], button);
+                    if response.on_hover_ui(|ui| {
+                        if let Some(tex) = image { ui.image((tex.id(),egui::Vec2::splat(252.))); }
+                        ui.label(&p.name);
+                    }).clicked() {
                         self.chosen = Some(i);
                         self.error.clear();
                     }
@@ -399,6 +399,12 @@ impl Browser {
         }
         let p = &DATA.choices[self.chosen.unwrap()];
         ui.separator();
+        if let Some(tex)=crate::catalog::stills::character(ui.ctx(),&p.model) {
+            ui.horizontal(|ui|{
+                ui.image((tex.id(),egui::Vec2::splat(146.)));
+                ui.vertical(|ui|{ui.strong(&p.name);ui.weak("Character reference · keeps your outfit");});
+            });
+        }
         if p.owner() != body {
             ui.colored_label(
                 PINK,

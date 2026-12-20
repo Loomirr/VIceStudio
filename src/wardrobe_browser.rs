@@ -403,11 +403,12 @@ impl Builder {
                     let detail = if included { "In outfit" } else { category };
                     let response = ui
                         .add_enabled_ui(!included, |ui| {
-                            let photo = catalog::garment_texture(ui.ctx(), *id, view.owner.name());
+                            let (photo,shape) = catalog::garment_row(ui.ctx(), *id, view.owner.name());
+                            let caption = if shape {format!("{detail} · Model only")} else {detail.to_string()};
                             crate::studio_ui::record_row_with_photo(
                                 ui,
                                 name,
-                                detail,
+                                &caption,
                                 crate::studio_ui::Icon::Shirt,
                                 included,
                                 photo.as_ref(),

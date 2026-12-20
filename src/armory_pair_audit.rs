@@ -236,14 +236,14 @@ fn local_pair_probe_requires_same_ordered_weapon_for_reload() {
     let before = Save::load(include_bytes!("../fixtures/armory-story.jsav")).unwrap();
     let model = game_hash("weaponspec_pistol_civilian_default");
     let mut after = before.clone();
-    apply(&mut after, 1, Action::Create(model)).unwrap();
+    super::tests::create_stock(&mut after, model);
     let reopened = Save::load(&after.bytes()).unwrap();
     assert!(selected_weapon_survived(&after, &reopened, 1, model).unwrap());
     assert!(!selected_weapon_survived(&after, &before, 1, model).unwrap());
     let view = target(&after, 1, model).unwrap().unwrap();
     let mut changed = after.clone();
-    let part = &models().mods.iter().find(|m| m.gun == model).unwrap().items[0];
-    apply(&mut changed, 1, Action::AddPart { instance: view.guid, gun: model, part: part.id }).unwrap();
+    let part = super::tests::stock_choices(&view)[0];
+    apply(&mut changed, 1, Action::Spare(super::tests::stock_request(&view, part))).unwrap();
     assert!(!selected_weapon_survived(&after, &changed, 1, model).unwrap());
     let (ambiguous, _, _, _, _) = super::tests::two_copies();
     assert!(selected_weapon_survived(&after, &ambiguous, 1, model).is_err());
@@ -253,19 +253,19 @@ fn local_pair_probe_requires_same_ordered_weapon_for_reload() {
 fn local_pair_probe_add_part_reports_catalogue_ids_but_no_saved_identity() {
     let mut a = Save::load(include_bytes!("../fixtures/armory-story.jsav")).unwrap();
     let gun = game_hash("weaponspec_pistol_civilian_default");
-    apply(&mut a, 1, Action::Create(gun)).unwrap();
+    super::tests::create_stock(&mut a, gun);
     let native = a.section_json(INV).unwrap();
     let view = Armory::read(&native, 1).unwrap();
     let instance = &view.instances.as_ref().unwrap()[0];
-    let row = &models().mods.iter().find(|m| m.gun == gun).unwrap().items[0];
+    let row = super::tests::stock_choices(instance)[0];
     let mut b = a.clone();
-    apply(&mut b, 1, Action::AddPart { instance: instance.guid, gun, part: row.id }).unwrap();
+    apply(&mut b, 1, Action::Spare(super::tests::stock_request(instance, row))).unwrap();
     let reopened = Save::load(&b.bytes()).unwrap();
     let report = armory_evidence(&a, &reopened, 1, gun).unwrap();
     let changes = report["row_changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["before"], Value::Null);
-    assert_eq!(changes[0]["after"]["item"], format!("{:08X}", row.id));
+    assert_eq!(changes[0]["after"]["item"], format!("{:08X}", row.item));
     assert_eq!(changes[0]["after"]["slot"], format!("{:08X}", row.slot));
     assert_eq!(changes[0]["after"]["equipped_flag"], false);
     assert_eq!(report["other_section_payloads_identical"], true);
@@ -325,12 +325,18 @@ fn local_pair_probe_refuses_duplicate_owned_copies() {
 fn local_pair_probe_distinguishes_a_clean_swap_from_an_unrelated_inventory_edit() {
     let mut save = Save::load(include_bytes!("../fixtures/armory-story.jsav")).unwrap();
     let model = game_hash("weaponspec_pistol_civilian_default");
-    apply(&mut save, 1, Action::Create(model)).unwrap();
+    super::tests::create_stock(&mut save, model);
     let inv = save.section_json(INV).unwrap();
     let view = Armory::read(&inv, 1).unwrap();
-    let gun = view.instances.as_ref().unwrap()[0].guid;
-    let slide = 1109760519;
-    apply(&mut save, 1, Action::AddPart { instance: gun, gun: model, part: slide }).unwrap();
+    let weapon = &view.instances.as_ref().unwrap()[0];
+    let scope = super::tests::stock_scope(model);
+    let root = weapon.spare_base(scope.kit).unwrap();
+    let part = super::tests::stock_choices(weapon).into_iter().find(|candidate|
+        weapon.components.iter().any(|part|
+            part.parent == root.guid && part.equipped && part.slot == candidate.slot)
+    ).unwrap();
+    let slide = part.item;
+    apply(&mut save, 1, Action::Spare(super::tests::stock_request(weapon, part))).unwrap();
     let inv = save.section_json(INV).unwrap();
     let view = Armory::read(&inv, 1).unwrap();
     let player = view.player;
@@ -361,11 +367,11 @@ fn local_pair_probe_acquisition_preserves_recipe_sequence_and_refuses_repeat() {
     let before = Save::load(include_bytes!("../fixtures/armory-story.jsav")).unwrap();
     let model = game_hash("weaponspec_pistol_civilian_default");
     let mut after = before.clone();
-    apply(&mut after, 1, Action::Create(model)).unwrap();
+    let expected = super::tests::create_stock(&mut after, model);
     let after = Save::load(&after.bytes()).unwrap();
     let report = acquired_recipe(&before, &after, 1, model).unwrap();
     let rows = report["newly_owned_recipe"].as_array().unwrap();
-    let baseline = &models().recipes.iter().find(|r| r.id == model).unwrap().tree;
+    let baseline = &expected.tree;
     assert_eq!(rows.len(), baseline.len());
     for (row, &(parent, item, slot, quantity, equipped)) in rows.iter().zip(baseline) {
         assert_eq!(row["parent_row"], if parent < 0 { Value::Null } else { json!(parent) });

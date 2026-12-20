@@ -5,182 +5,37 @@ use serde::Deserialize;
 use std::sync::OnceLock;
 #[path = "armory_loadout.rs"]
 mod loadout;
+#[path="armory_spare_menu.rs"]
+mod spare_menu;
+#[path="armory_spares.rs"]
+mod spares;
 #[path = "armory_throwables.rs"]
 pub(super) mod throwables;
 pub(super) use loadout::{LockerState, WeaponInstance, instances, locker_states};
 
 const HISTORY: &str = "$0x62edb0ef";
 const DISCOVERY: u32 = 0xdbf71c51;
+const CREATE_OWNERS: [usize; 2] = [0, 1];
+
+#[path = "armory_recipe_policy.rs"]
+mod recipe_policy;
+#[path="armory_assembly.rs"]
+mod assembly;
+#[path = "armory_native_builds.rs"]
+mod native_builds;
+#[path="armory_mount_options.rs"]
+mod mounts;
 
 struct Recipe {
     id: u32,
     name: String,
-    owners: Vec<usize>,
     tree: Vec<(i32, u32, u32, u32, bool)>,
-    rare: bool,
-}
-
-impl<'de> Deserialize<'de> for Recipe {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Row {
-            id: u32,
-            name: Option<String>,
-            owners: Vec<usize>,
-            tree: Vec<(i32, u32, u32, u32, bool)>,
-            #[serde(default)]
-            rare: bool,
-        }
-        let row = Row::deserialize(deserializer)?;
-        let name = match row.name {
-            Some(name) => name,
-            None if !row.tree.is_empty() => weapon_catalogue()
-                .get(&row.id)
-                .map(|item| item.title.clone())
-                .ok_or_else(|| {
-                    <D::Error as serde::de::Error>::custom("missing recipe catalogue caption")
-                })?,
-            None => return Err(<D::Error as serde::de::Error>::custom("missing explicit recipe caption")),
-        };
-        Ok(Self {
-            id: row.id,
-            name,
-            owners: row.owners,
-            tree: row.tree,
-            rare: row.rare,
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn standard_recipe_caption_uses_catalogue_without_moving_recipe_data() {
-        let raw: Value = serde_json::from_str(include_str!("../assets/armory-models.json")).unwrap();
-        let rows = raw["recipes"].as_array().unwrap();
-        assert_eq!(rows.len(), 16);
-        for (row, recipe) in rows.iter().zip(&models().recipes) {
-            assert!(row.get("name").is_none());
-            assert_eq!(row["id"], json!(recipe.id));
-            assert_eq!(row["owners"], json!(recipe.owners));
-            assert_eq!(row["tree"], json!(recipe.tree));
-            assert!(!recipe.rare);
-            assert_eq!(weapon_catalogue()[&recipe.id].title, recipe.name);
-        }
-        let missing = r#"{"id":0,"owners":[0],"tree":[[-1,1,2,1,true]]}"#;
-        assert!(serde_json::from_str::<Recipe>(missing).is_err());
-        let empty_tree =
-            r#"{"id":1668290678,"owners":[0],"tree":[],"rare":true}"#;
-        assert!(serde_json::from_str::<Recipe>(empty_tree).is_err());
-    }
-
-    #[test]
-    fn verified_rare_captions_do_not_change_owners_tree_or_rarity() {
-        let data: Value =
-            serde_json::from_str(include_str!("../assets/armory-extra-recipes.json")).unwrap();
-        let mut derived = 0;
-        let mut empty_trees = 0;
-        let rows = data.as_array().unwrap();
-        assert_eq!(rows.len(), 51);
-        for row in rows {
-            let recipe: Recipe = serde_json::from_value(row.clone()).unwrap();
-            assert!(recipe.rare);
-            assert_eq!(row["id"], json!(recipe.id));
-            assert_eq!(row["owners"], json!(recipe.owners));
-            assert_eq!(row["tree"], json!(recipe.tree));
-            if recipe.tree.is_empty() {
-                empty_trees += 1;
-                assert!(row["name"].is_string());
-            }
-            if let Some(explicit) = row["name"].as_str() {
-                assert_eq!(explicit, recipe.name);
-            } else {
-                derived += 1;
-                assert_eq!(weapon_catalogue()[&recipe.id].title, recipe.name);
-            }
-        }
-        assert_eq!(derived, 38);
-        assert_eq!(empty_trees, 8);
-    }
-
-    #[test]
-    fn independent_picker_captions_preserve_ordered_choices() {
-        let raw: Value =
-            serde_json::from_str(include_str!("../assets/armory-models.json")).unwrap();
-        let groups = raw["mods"].as_array().unwrap();
-        let models = models();
-        let mut derived = 0;
-        let mut id_captions = 0;
-        let mut slot_id_captions = 0;
-        for (raw_group, group) in groups.iter().zip(&models.mods) {
-            assert_eq!(raw_group["gun"], json!(group.gun));
-            assert_eq!(raw_group["kit"], json!(group.kit));
-            let raw_items = raw_group["items"].as_array().unwrap();
-            assert_eq!(raw_items.len(), group.items.len());
-            for (row, part) in raw_items.iter().zip(&group.items) {
-                assert_eq!(row["id"], json!(part.id));
-                assert_eq!(row["slot"], json!(part.slot));
-                if row["id_caption"] == true {
-                    id_captions += 1;
-                    assert_eq!(part.name, format!("Part {:08X}", part.id));
-                } else if row["slot_id_caption"] == true {
-                    slot_id_captions += 1;
-                    assert_eq!(
-                        part.name,
-                        format!("{} · {:08X}", loadout::independent_slot_captions()[&part.slot], part.id)
-                    );
-                } else if let Some(name) = row["name"].as_str() {
-                    assert_eq!(name, part.name.as_str());
-                } else {
-                    derived += 1;
-                    assert_eq!(independent_picker_caption(part.id), Some(part.name.as_str()));
-                }
-            }
-        }
-        assert_eq!(groups.len(), 26);
-        assert_eq!(models.mods.len(), groups.len());
-        assert_eq!(derived, 40);
-        assert_eq!(id_captions, 141);
-        assert_eq!(slot_id_captions, 47);
-        assert!(serde_json::from_str::<Part>(r#"{"id":0,"slot":1,"name":null}"#).is_err());
-        assert!(serde_json::from_str::<Part>(
-            r#"{"id":7,"slot":1,"name":"Override","id_caption":true}"#
-        ).is_err());
-        let generated: Part = serde_json::from_str(r#"{"id":10,"slot":1,"id_caption":true}"#).unwrap();
-        assert_eq!(generated.name, "Part 0000000A");
-        assert!(serde_json::from_str::<Part>(
-            r#"{"id":7,"slot":0,"slot_id_caption":true}"#
-        ).is_err());
-        assert!(serde_json::from_str::<Part>(
-            r#"{"id":7,"slot":1,"id_caption":true,"slot_id_caption":true}"#
-        ).is_err());
-    }
-
-    #[test]
-    fn add_part_requires_a_unique_model_local_part_id() {
-        let row = |id, slot| Part { id, slot, name: "fixture".into() };
-        let ordinary = Mods {
-            gun: 5, kit: 7, items: vec![row(11, 13), row(17, 13)],
-        };
-        assert_eq!(ordinary.unique_part(11).unwrap().slot, 13);
-        assert!(ordinary.unique_part(19).is_err());
-        for second_slot in [13, 17] {
-            let ambiguous = Mods {
-                gun: 5, kit: 7, items: vec![row(11, 13), row(11, second_slot)],
-            };
-            assert_eq!(ambiguous.unique_part(11).err(),
-                       Some("This part has more than one catalogue row for this weapon."));
-        }
-        let mut keys = BTreeSet::new();
-        for pool in &models().mods {
-            for part in &pool.items {
-                assert!(keys.insert((pool.gun, part.id)));
-                assert_eq!(pool.unique_part(part.id).unwrap().slot, part.slot);
-            }
-        }
-        assert_eq!(keys.len(), 308);
-    }
+    const SAMPLE: &[u8] = include_bytes!("../fixtures/armory-story.jsav");
 
     #[test]
     fn collectible_menu_retains_all_supported_story_effects() {
@@ -198,225 +53,63 @@ mod tests {
         );
     }
 
-    const SAMPLE: &[u8] = include_bytes!("../fixtures/armory-story.jsav");
-    // The Python fixture generator independently assembles the expected inventory.
-    const GOLD: &str = include_str!("../fixtures/armory-jason-civilian.json");
 
+    const NEW_KNIVES: [u32; 3] = [1039114035, 1231642908, 2709222696];
 
-    #[test]
-    fn civilian_recipe_matches_expected_inventory_then_individual_part_is_scoped() {
+    // Test fixture only. Active saves must already have a discovery record.
+    pub(super) fn discovered_sample() -> Save {
         let mut save = Save::load(SAMPLE).unwrap();
-        let data = save.section_json(INV).unwrap();
-        let gun = game_hash("weaponspec_pistol_civilian_default");
-        let old_discovery = save.section_bytes(DISCOVERY).unwrap().to_vec();
-        assert!(apply(&mut save, 0, Action::Create(gun)).is_err());
-        apply(&mut save, 1, Action::Create(gun)).unwrap();
-        let mut restored = Save::load(&save.bytes()).unwrap();
-        let with_gun = restored.section_json(INV).unwrap();
-        let pos = format!("{PLAYERS}/1");
-        let old_other = &data.pointer(PLAYERS).unwrap()[0];
-        assert_eq!(&with_gun.pointer(PLAYERS).unwrap()[0], old_other);
-        assert_eq!(
-            *with_gun.pointer(&pos).unwrap(),
-            serde_json::from_str::<Value>(GOLD).unwrap()
-        );
-        assert_eq!(restored.section_bytes(DISCOVERY).unwrap(), old_discovery);
-        assert!(apply(&mut restored, 1, Action::Create(gun)).is_err());
-        let first = &models().mods.iter().find(|m| m.gun == gun).unwrap().items[0];
-        let instance = Armory::read(&with_gun, 1).unwrap().instances.unwrap()[0].guid;
-        let part = Action::AddPart {
-            instance,
-            gun,
-            part: first.id,
-        };
-        assert!(apply(&mut restored, 0, part).is_err());
-        assert!(
-            apply(
-                &mut restored,
-                1,
-                Action::AddPart {
-                    instance,
-                    gun,
-                    part: 0xdeadbeef
-                }
-            )
-            .is_err()
-        );
-        let before = restored.bytes();
-        assert_eq!(before, save.bytes());
-        apply(&mut restored, 1, part).unwrap();
-        let mut persisted = Save::load(&restored.bytes()).unwrap();
-        let edited = persisted.section_json(INV).unwrap();
-        let before_inv = with_gun.pointer(&pos).unwrap();
-        let after_inv = edited.pointer(&pos).unwrap();
-        for key in before_inv.as_object().unwrap().keys() {
-            if ![LISTS[0], ITEMS, PARENTS].contains(&key.as_str()) {
-                assert_eq!(before_inv[key], after_inv[key]);
+        let path = "/$0x7a47cb05/$0xdbf71c51/$0x1b02caf4";
+        let mut groups = save.section_json(DISCOVERY).unwrap().pointer(path).unwrap().clone();
+        let group = groups.as_array_mut().unwrap().iter_mut()
+            .find(|g| g["$0x53786a88"] == 5).unwrap();
+        let mut expected = discoveries(&save).unwrap();
+        for id in NEW_KNIVES {
+            if let Some(i) = column(group, "$0x872289a1").unwrap().iter().position(|v| word(v) == Ok(id)) {
+                array_mut(group, "$0x4b621302").unwrap()[i] = json!(1);
+            } else {
+                array_mut(group, "$0x872289a1").unwrap().push(json!(id as i32));
+                array_mut(group, "$0x4b621302").unwrap().push(json!(1));
             }
+            expected.insert(id);
         }
-        let rows_before = rows(before_inv, 0).unwrap();
-        let r = rows(after_inv, 0).unwrap();
-        assert_eq!(r.len(), rows_before.len() + 1);
-        for key in [GUID, PARENT, ITEM, SLOT, QTY, FLAG] {
-            let a = column(&before_inv[LISTS[0]], key).unwrap();
-            let b = column(&after_inv[LISTS[0]], key).unwrap();
-            assert_eq!(a, &b[..a.len()]);
-        }
-        assert_eq!(r.last().unwrap().slot, first.slot);
-        assert_eq!(r.last().unwrap().item, first.id);
-        assert_eq!(
-            column(&after_inv[LISTS[0]], FLAG).unwrap().last(),
-            Some(&json!(false))
-        );
-        let view = Armory::read(&edited, 1).unwrap();
-        let inst = &view.instances.as_ref().unwrap()[0];
-        assert!(
-            inst.owns_part(
-                inst.base(models().mods.iter().find(|m| m.gun == gun).unwrap().kit)
-                    .unwrap()
-                    .guid,
-                first.id
-            )
-        );
-        assert_eq!(&edited.pointer(PLAYERS).unwrap()[0], old_other);
-        let bytes = persisted.bytes();
-        assert!(apply(&mut persisted, 1, part).is_err());
-        assert_eq!(bytes, persisted.bytes());
+        save.patch_section(DISCOVERY, &[(path, groups)]).unwrap();
+        assert_eq!(discoveries(&save).unwrap(), expected);
+        save
     }
 
     #[test]
-    fn every_packaged_loadout_adds_distinct_rows_for_its_character() {
-        let mut save = Save::load(SAMPLE).unwrap();
-        for owner in 0..OWNER.len() {
-            let start = save.section_json(INV).unwrap();
-            let other = format!("{PLAYERS}/{}", 1 - owner);
-            let mut count = 0;
-            for r in &models().recipes {
-                if r.owners.contains(&owner) {
-                    apply(&mut save, owner, Action::Create(r.id))
-                        .unwrap_or_else(|e| panic!("{}: {e}", r.name));
-                    count += 1;
-                }
-            }
-            let data = Save::load(&save.bytes())
-                .unwrap()
-                .section_json(INV)
-                .unwrap();
-            let inventory = Armory::read(&data, owner).unwrap();
-            assert_eq!(count, inventory.instances.as_ref().unwrap().len());
-            assert_eq!(start.pointer(&other), data.pointer(&other));
-            assert!(inventory.next_guid(&data).is_ok());
-        }
-    }
-
-    #[test]
-    fn each_packaged_add_part_choice_reopens_under_the_exact_kit_or_rejects_atomically() {
-        let clean = Save::load(SAMPLE).unwrap();
-        let mut tested = 0;
-        for recipe in &models().mods {
-            let model = recipe.gun;
-            let mut baseline = clean.clone();
-            apply(&mut baseline, 1, Action::Create(model)).unwrap();
-            let original = baseline.section_json(INV).unwrap();
-            let view = Armory::read(&original, 1).unwrap();
-            let weapon = view.instances.as_ref().unwrap().iter()
-                .find(|w| w.id == model).unwrap();
-            let expected_kit = weapon.base(recipe.kit).unwrap().guid;
-            let owner = format!("{PLAYERS}/{}", view.player);
-            let before_rows = rows(original.pointer(&owner).unwrap(), 0).unwrap();
-            for part in &recipe.items {
-                let mut edited = baseline.clone();
-                let action = Action::AddPart { instance: weapon.guid, gun: model, part: part.id };
-                tested += 1;
-                if weapon.owns_part(expected_kit, part.id) {
-                    assert!(apply(&mut edited, 1, action).is_err(), "{}", part.name);
-                    assert_eq!(edited.bytes(), baseline.bytes(), "{}", part.name);
-                    continue;
-                }
-                apply(&mut edited, 1, action).unwrap_or_else(|e| panic!("{}: {e}", part.name));
-                let reopened = Save::load(&edited.bytes()).unwrap();
-                let data = reopened.section_json(INV).unwrap();
-                let after_rows = rows(data.pointer(&owner).unwrap(), 0).unwrap();
-                assert_eq!(after_rows.len(), before_rows.len() + 1, "{}", part.name);
-                for (a, b) in before_rows.iter().zip(&after_rows) {
-                    assert_eq!(
-                        (a.guid, a.parent, a.item, a.slot, a.quantity, a.equipped),
-                        (b.guid, b.parent, b.item, b.slot, b.quantity, b.equipped),
-                        "{} altered an existing row", part.name,
-                    );
-                }
-                let tail = after_rows.last().unwrap();
-                assert_eq!(
-                    (tail.parent, tail.item, tail.slot, tail.quantity, tail.equipped),
-                    (expected_kit, part.id, part.slot, 1, false),
-                    "{}", part.name,
-                );
-                assert_eq!(original.pointer(&format!("{PLAYERS}/0")), data.pointer(&format!("{PLAYERS}/0")));
-            }
-        }
-        assert_eq!(tested, 308);
-    }
-
-    #[test]
-    fn normalized_recipe_rules_and_trees_match_public_contract() {
-        use sha2::{Digest, Sha256};
-        let frozen: Value =
-            serde_json::from_str(include_str!("../tools/armory_audit/armory-recipe-contract.json")).unwrap();
-        let recipes = &models().recipes;
-        let first_rare = recipes.iter().position(|r| r.rare).unwrap();
-        for (key, cohort) in [("standard", &recipes[..first_rare]), ("rare", &recipes[first_rare..])] {
-            let grants: Vec<_> = cohort.iter().map(|r| (r.id, &r.owners, r.rare)).collect();
-            let trees: Vec<_> = cohort.iter().map(|r| (r.id, &r.tree)).collect();
-            let g = Sha256::digest(serde_json::to_vec(&grants).unwrap());
-            let t = Sha256::digest(serde_json::to_vec(&trees).unwrap());
-            let actual = json!({
-                "recipes": cohort.len(),
-                "owner_cases": cohort.iter().map(|r| r.owners.len()).sum::<usize>(),
-                "ordered_rows": cohort.iter().map(|r| r.tree.len()).sum::<usize>(),
-                "no_child_recipes": cohort.iter().filter(|r| r.tree.is_empty()).count(),
-                "grants_sha256": format!("{g:x}"),
-                "trees_sha256": format!("{t:x}"),
-            });
-            assert_eq!(actual, frozen[key], "{key} recipe contract");
-        }
-    }
-
-    #[test]
-    fn packaged_recipe_tree_survives_reopen_without_changing_other_sections() {
+    fn new_knives_require_discovery_and_reject_duplicate_grants() {
         let original = Save::load(SAMPLE).unwrap();
-        for recipe in &models().recipes {
-            for &owner in &recipe.owners {
-                let mut edited = original.clone();
-                apply(&mut edited, owner, Action::Create(recipe.id)).unwrap();
-                let reopened = Save::load(&edited.bytes()).unwrap();
-                let data = reopened.section_json(INV).unwrap();
-                let view = Armory::read(&data, owner).unwrap();
-                let weapon = view.instances.as_ref().unwrap().iter()
-                    .find(|w| w.id == recipe.id).unwrap();
-                let player = data.pointer(&format!("{PLAYERS}/{}", view.player)).unwrap();
-                let mut children = rows(player, 0).unwrap();
-                children.retain(|r| weapon.components.iter().any(|c| c.guid == r.guid));
-                assert_eq!(children.len(), recipe.tree.len(), "{}", recipe.name);
-                for (at, &(parent, item, slot, quantity, equipped)) in recipe.tree.iter().enumerate() {
-                    let row = &children[at];
-                    let expected_parent = if parent == -1 {
-                        weapon.guid
-                    } else {
-                        assert!((0..at).contains(&(parent as usize)), "{}", recipe.name);
-                        children[parent as usize].guid
-                    };
-                    assert_eq!(
-                        (row.parent, row.item, row.slot, row.quantity, row.equipped),
-                        (expected_parent, item, slot, u64::from(quantity), equipped),
-                        "{} row {at}", recipe.name,
-                    );
+        let known = discoveries(&original).unwrap();
+        let unlocked = discovered_sample();
+        for owner in CREATE_OWNERS {
+            for id in NEW_KNIVES {
+                if !known.contains(&id) {
+                    let mut locked = original.clone();
+                    assert!(apply(&mut locked, owner, stock_assembly(id).unwrap()).is_err());
+                    assert_eq!(locked.bytes(), original.bytes());
                 }
-                for (id, body) in original.section_bodies().filter(|(id, _)| *id != INV) {
-                    assert_eq!(reopened.section_bytes(id).unwrap(), body, "{}", recipe.name);
-                }
+                let mut copy = unlocked.clone();
+                apply(&mut copy, owner, stock_assembly(id).unwrap()).unwrap();
+                let before = copy.bytes();
+                assert!(apply(&mut copy, owner, stock_assembly(id).unwrap()).is_err());
+                assert_eq!(copy.bytes(), before);
             }
         }
     }
+
+
+    #[test]
+    fn create_refuses_unknown_owner_without_writing() {
+        let mut save = Save::load(SAMPLE).unwrap();
+        let original = save.bytes();
+        for owner in [2, usize::MAX] {
+            assert_eq!(apply(&mut save, owner, stock_assembly(0xA0F6D6A7).unwrap()).unwrap_err(), LAYOUT);
+            assert_eq!(save.bytes(), original);
+        }
+    }
+
 
     #[test]
     fn unknown_inventory_fields_and_undiscovered_recipes_are_rejected_atomically() {
@@ -427,7 +120,7 @@ mod tests {
         w["$0x11223344"] = json!([]);
         s.patch_section(INV, &[(&path, w)]).unwrap();
         let before = s.bytes();
-        assert!(apply(&mut s, 0, Action::Create(gun)).is_err());
+        assert!(apply(&mut s, 0, stock_assembly(gun).unwrap()).is_err());
         assert_eq!(s.bytes(), before);
         let mut s = Save::load(SAMPLE).unwrap();
         let section = s.section_json(DISCOVERY).unwrap();
@@ -447,9 +140,10 @@ mod tests {
         array_mut(e, "$0x4b621302").unwrap()[i] = 0.into();
         s.patch_section(DISCOVERY, &[(path, groups)]).unwrap();
         let before = s.bytes();
-        assert!(apply(&mut s, 0, Action::Create(gun)).is_err());
+        assert!(apply(&mut s, 0, stock_assembly(gun).unwrap()).is_err());
         assert_eq!(s.bytes(), before);
     }
+
 
     #[test]
     fn fifty_weapon_inventory_stays_inside_each_viewport_and_every_weapon_is_reachable() {
@@ -496,24 +190,109 @@ mod tests {
             assert_eq!(seen.len(), 50);
         }
     }
-}
-#[derive(Deserialize)]
-#[serde(try_from = "PickerPart")]
-struct Part {
-    id: u32,
-    slot: u32,
-    name: String,
+    #[test]
+    fn native_assembly_routes_reopen_with_exact_tree_and_discovery_bytes() {
+        let original = discovered_sample();
+        let mut covered = 0;
+        for &model in native_create_models() {
+            assert!(recipe_policy::title(model).is_some());
+            let kinds = assembly::kinds(model);
+            assert!(!kinds.is_empty());
+            for (kind, &label) in kinds.iter().enumerate() {
+                let kind = u8::try_from(kind).unwrap();
+                let positions = assembly::positions(model, label).unwrap();
+                let mut picks = [0; 16];
+                let mut mask = 0;
+                let mut mounts = BTreeSet::new();
+                let mut expected = Vec::new();
+                if let Some((root, children)) = positions.split_first() {
+                    let assembly::Position::Root(item, slot) = *root else { panic!("No root") };
+                    expected.push((-1i32, item, slot));
+                    for (index, child) in children.iter().enumerate() {
+                        let assembly::Position::Child(item, slots) = child else { panic!("No child") };
+                        if let Some((choice, &slot)) = slots.iter().enumerate()
+                            .find(|(_, slot)| !mounts.contains(*slot))
+                        {
+                            mounts.insert(slot);
+                            expected.push((0, *item, slot));
+                            if slots.len() > 1 {
+                                picks[index] = u8::try_from(choice + 1).unwrap();
+                            }
+                        } else {
+                            mask |= 1 << index;
+                        }
+                    }
+                }
+                let raw = Action::Assemble(model, kind, mask, picks);
+                for owner in CREATE_OWNERS {
+                    let mut draft = original.clone();
+                    let action = raw.confirmed(owner);
+                    apply(&mut draft, owner, action)
+                        .unwrap_or_else(|e| panic!("{model:08X}/{label}/{owner}: {e}"));
+                    let bytes = draft.bytes();
+                    let mut reopened = Save::load(&bytes).unwrap();
+                    let inv = reopened.section_json(INV).unwrap();
+                    let view = Armory::read(&inv, owner).unwrap();
+                    let weapon = view.instances.as_ref().unwrap().iter().find(|w| w.id == model).unwrap();
+                    let player = inv.pointer(&format!("{PLAYERS}/{}", view.player)).unwrap();
+                    let components = rows(player, 0).unwrap().into_iter()
+                        .filter(|r| weapon.components.iter().any(|part| part.guid == r.guid))
+                        .collect::<Vec<_>>();
+                    assert_eq!(components.len(), expected.len(), "{model:08X}/{label}");
+                    for (part, &(parent, item, slot)) in components.iter().zip(&expected) {
+                        let link = if parent < 0 { weapon.guid } else { components[parent as usize].guid };
+                        assert_eq!((part.parent, part.item, part.slot, part.quantity, part.equipped),
+                                   (link, item, slot, 1, true));
+                    }
+                    let sibling = format!("{PLAYERS}/{}", 1 - owner);
+                    assert_eq!(inv.pointer(&sibling), original.section_json(INV).unwrap().pointer(&sibling));
+                    for (section, body) in original.section_bodies().filter(|(id, _)| *id != INV) {
+                        assert_eq!(reopened.section_bytes(section).unwrap(), body);
+                    }
+                    assert!(apply(&mut reopened, owner, action).is_err());
+                    assert_eq!(reopened.bytes(), bytes);
+                    covered += 1;
+                }
+            }
+        }
+        assert_eq!(covered, 246);
+    }
+
+    #[test]
+    fn tested_native_spares_are_exact_unique_and_scoped() {
+        let native: std::collections::HashMap<u32, (u32, std::collections::HashMap<u32, u32>, u32)> =
+            serde_json::from_str(include_str!("../assets/native-spare-slots.json")).unwrap();
+        let catalogue = spares::menu().unwrap();
+        let owned = BTreeSet::new();
+        let mut checked = 0;
+        for (model, (kit, parts, root_slot)) in native {
+            let scope = catalogue.stock_scope(model).unwrap();
+            assert_eq!((scope.kit, scope.root_slot), (kit, root_slot));
+            for (item, slot) in parts {
+                let selection = catalogue.exact_selection(scope, item, slot, &owned).unwrap();
+                assert_eq!((selection.choice.item, selection.choice.slot), (item, slot));
+                assert!(!selection.choice.title.is_empty());
+                assert!(catalogue.exact_selection(scope, item, 0, &owned).is_err());
+                assert!(catalogue.exact_selection(scope, item, slot, &BTreeSet::from([item])).is_err());
+                let wrong_kit = spare_menu::StockScope { kit: 0, ..scope };
+                assert!(catalogue.exact_selection(wrong_kit, item, slot, &owned).is_err());
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 1666);
+    }
 }
 
-#[derive(Deserialize)]
-struct PickerPart {
-    id: u32,
-    slot: u32,
-    name: Option<String>,
-    #[serde(default)]
-    id_caption: bool,
-    #[serde(default)]
-    slot_id_caption: bool,
+fn generated_caption(item: u32, slot: u32, choice: usize) -> Option<&'static str> {
+    static LABELS: OnceLock<std::collections::HashMap<String, Vec<String>>> = OnceLock::new();
+    let labels = LABELS.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/native-picker-names.json"))
+            .expect("native picker titles")
+    });
+    labels.get(&format!("{item:08X}/{slot:08X}"))
+        .or_else(|| labels.get(&format!("{item:08X}")))?
+        .get(choice)
+        .map(String::as_str)
 }
 
 fn independent_picker_caption(id: u32) -> Option<&'static str> {
@@ -524,66 +303,6 @@ fn independent_picker_caption(id: u32) -> Option<&'static str> {
     })
     .get(&id)
     .map(String::as_str)
-}
-
-impl TryFrom<PickerPart> for Part {
-    type Error = &'static str;
-
-    fn try_from(row: PickerPart) -> Result<Self, Self::Error> {
-        let name = match (row.name, row.id_caption, row.slot_id_caption) {
-            (Some(name), false, false) => name,
-            (None, true, false) => format!("Part {:08X}", row.id),
-            (None, false, true) => {
-                let prefix = loadout::independent_slot_captions()
-                    .get(&row.slot)
-                    .filter(|caption| !caption.is_empty())
-                    .ok_or("missing independent picker slot caption")?;
-                format!("{prefix} · {:08X}", row.id)
-            }
-            (None, false, false) => independent_picker_caption(row.id)
-                .ok_or("missing independent picker caption")?
-                .to_owned(),
-            _ => return Err("conflicting picker caption sources"),
-        };
-        Ok(Self {
-            id: row.id,
-            slot: row.slot,
-            name,
-        })
-    }
-}
-#[derive(Deserialize)]
-struct Mods {
-    gun: u32,
-    kit: u32,
-    items: Vec<Part>,
-}
-impl Mods {
-    fn unique_part(&self, id: u32) -> Result<&Part, &'static str> {
-        let mut matches = self.items.iter().filter(|part| part.id == id);
-        let part = matches.next().ok_or("This part is incompatible with the selected weapon.")?;
-        if matches.next().is_some() {
-            return Err("This part has more than one catalogue row for this weapon.");
-        }
-        Ok(part)
-    }
-}
-#[derive(Deserialize)]
-struct Models {
-    recipes: Vec<Recipe>,
-    mods: Vec<Mods>,
-}
-fn models() -> &'static Models {
-    static MODELS: OnceLock<Models> = OnceLock::new();
-    MODELS.get_or_init(|| {
-        let mut models: Models = serde_json::from_str(include_str!("../assets/armory-models.json"))
-            .expect("packaged armory recipes");
-        let rare: Vec<Recipe> =
-            serde_json::from_str(include_str!("../assets/armory-extra-recipes.json"))
-                .expect("bundled rare weapon recipes");
-        models.recipes.extend(rare);
-        models
-    })
 }
 
 pub(super) fn discoveries(save: &Save) -> Result<BTreeSet<u32>, String> {
@@ -844,15 +563,56 @@ fn add_legendary(
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
-    Create(u32),
+    Confirmed(usize, Creation),
+    Spare(spares::Request),
+    Assemble(u32,u8,u64,[u8;16]),
+    CreatePreset(u32, u32),
     Legendary { instance: u64, kit: u32 },
-    AddPart { instance: u64, gun: u32, part: u32 },
     EnableFinish { instance: u64, kit: u64 },
     Switch(loadout::Switch),
     Material(loadout::MaterialChange),
     CopyParts(loadout::CopyParts),
 }
+#[derive(Clone, Copy)]
+pub(super) enum Creation {
+    Assemble(u32,u8,u64,[u8;16]),
+    Preset(u32, u32),
+}
+impl Creation {
+    fn action(self)->Action {
+        match self {
+            Self::Assemble(id,k,m,c)=>Action::Assemble(id,k,m,c),
+            Self::Preset(id,p)=>Action::CreatePreset(id,p),
+        }
+    }
+    fn model(self)->u32 {
+        match self { Self::Assemble(id, ..) | Self::Preset(id, _)=>id }
+    }
+}
+impl Action {
+    fn creation(self)->Option<Creation>{
+        Some(match self {
+            Self::Assemble(id,k,m,c)=>Creation::Assemble(id,k,m,c),
+            Self::CreatePreset(id,p)=>Creation::Preset(id,p),
+            _=>return None,
+        })
+    }
+    pub(super) fn confirmed(self, owner:usize)->Self {
+        self.creation().map_or(self,|build|Self::Confirmed(owner,build))
+    }
+}
+fn creation_visible(owner:usize, owned:bool, discovered:bool, show_undiscovered:bool)->bool {
+    CREATE_OWNERS.contains(&owner) && !owned && (discovered || show_undiscovered)
+}
 pub(super) fn apply(save: &mut Save, owner: usize, action: Action) -> Result<(), String> {
+    let (action, confirmed) = match action {
+        Action::Confirmed(who, build) if who == owner => (build.action(),true),
+        Action::Confirmed(..) => return Err("The character changed. Review this weapon again.".into()),
+        _ => (action,false),
+    };
+    if matches!(action, Action::Assemble(..) | Action::CreatePreset(..)) && !CREATE_OWNERS.contains(&owner) {
+        return Err(LAYOUT.into());
+    }
     if let Action::CopyParts(request) = action {
         return loadout::apply_copy(save, owner, request);
     }
@@ -877,19 +637,25 @@ pub(super) fn apply(save: &mut Save, owner: usize, action: Action) -> Result<(),
     let guns = rows(old, 2).map_err(|e| format!("Weapon rows: {e}"))?;
     let container =
         container(&main, view.character_guid).map_err(|e| format!("Weapon container: {e}"))?;
+    let mut expected_children = Vec::new();
     match action {
-        Action::Create(id) => {
-            let recipe = models()
-                .recipes
-                .iter()
-                .find(|r| r.id == id && r.owners.contains(&owner))
-                .ok_or("No recorded recipe for this character.")?;
-            if !recipe.rare && !discoveries(save)?.contains(&id) {
+        Action::Assemble(id, ..) | Action::CreatePreset(id, _) => {
+            if native_create_models().binary_search(&id).is_err() {return Err("Unknown weapon.".into());}
+            if !discoveries(save)?.contains(&id) && !confirmed {
                 return Err("Discover this weapon in the story before adding it.".into());
             }
             if guns.iter().any(|r| r.item == id) {
                 return Err("This character already has a record for that weapon.".into());
             }
+            let assembled;
+            let recipe = match action {
+                Action::Assemble(_, kind, mask, choices) => {
+                    assembled = assembly::chosen(id, kind, mask, choices)?;
+                    &assembled
+                }
+                Action::CreatePreset(_, preset) => native_builds::resolve(id, preset)?,
+                _ => unreachable!(),
+            };
             let parent = parent_index(&mut inv, container)?;
             let source = word(&inv["$0x3e226822"])?;
             push_row(
@@ -927,6 +693,7 @@ pub(super) fn apply(save: &mut Save, owner: usize, action: Action) -> Result<(),
                     as u64
                     | (first & 0xffffffff00000000);
                 add_child(&mut inv, next, parent, item, slot, quantity, equipped)?;
+                expected_children.push((next,parent,item,slot,u64::from(quantity),equipped));
                 children.push(next);
             }
             add_history(&mut inv, id).map_err(|e| format!("Owned weapon history: {e}"))?;
@@ -946,65 +713,40 @@ pub(super) fn apply(save: &mut Save, owner: usize, action: Action) -> Result<(),
                 .ok_or("This legendary kit fits a different weapon.")?;
             add_legendary(&mut inv, &main, first, weapon, variant)?;
         }
-        Action::EnableFinish { .. } | Action::Switch(_) | Action::Material(_) | Action::CopyParts(_) => unreachable!(),
-        Action::AddPart {
-            instance,
-            gun,
-            part,
-        } => {
-            let m = models()
-                .mods
-                .iter()
-                .find(|m| m.gun == gun)
-                .ok_or("No base-kit recipe for this weapon.")?;
-            // Commands identify parts by item ID, not by choice index or slot.
-            // A bad catalogue must not silently pick the first matching row.
-            let part = m.unique_part(part)?;
-            let weapon = view
-                .instances
-                .as_ref()
-                .map_err(Clone::clone)?
-                .iter()
-                .find(|r| r.guid == instance && r.id == gun)
-                .ok_or("This weapon instance is no longer owned.")?;
-            let kit = weapon
-                .base(m.kit)
-                .ok_or("A unique base kit is required for this weapon instance.")?
-                .guid;
-            if main.iter().any(|r| r.parent == kit && r.item == part.id) {
-                return Err("This character already owns that part for this weapon.".into());
-            }
-            add_child(&mut inv, first, kit, part.id, part.slot, 1, false)?;
+        Action::Confirmed(..) | Action::EnableFinish { .. } | Action::Switch(_) | Action::Material(_) | Action::CopyParts(_) => unreachable!(),
+        Action::Spare(request) => {
+            let w = view.instances.as_ref().map_err(Clone::clone)?.iter()
+                .find(|w|w.guid == request.instance).ok_or("Reselect the weapon.")?;
+            request.validate(owner,w)?;
+            add_child(&mut inv, first, request.root, request.item, request.slot, 1, false)?;
+            expected_children.push((first,request.root,request.item,request.slot,1,false));
         }
     }
     let (next, readback) = patch_weapon_inventory(save, &path, old, &inv)?;
+    // Check serialized inventory links, including the exact selected slot, before
+    // committing the staged save. A matching weapon or item ID is insufficient.
+    if !expected_children.is_empty() {
+        let persisted = rows(readback.pointer(&path).ok_or(LAYOUT)?, 0)?;
+        if persisted.len() != main.len() + expected_children.len()
+            || !persisted.iter().skip(main.len())
+                .map(|r| (r.guid,r.parent,r.item,r.slot,r.quantity,r.equipped))
+                .eq(expected_children)
+        {
+            return Err("The saved part positions did not match the selected build.".into());
+        }
+    }
     let after = Armory::read(&readback, owner)?;
     if match action {
-        Action::Create(id) => !after
+        Action::Spare(q) => !after.instances.as_ref().map_err(Clone::clone)?.iter()
+            .any(|w| w.guid == q.instance && w.id == q.gun && w.has_spare_row(
+                first, q.root, q.item, q.slot,
+            )),
+        Action::Assemble(id, ..) | Action::CreatePreset(id, _) => !after
             .instances
             .as_ref()
             .map_err(Clone::clone)?
             .iter()
             .any(|r| r.id == id && r.guid == first),
-        Action::AddPart {
-            instance,
-            gun,
-            part,
-        } => !after
-            .instances
-            .as_ref()
-            .map_err(Clone::clone)?
-            .iter()
-            .any(|r| {
-                r.id == gun
-                    && r.guid == instance
-                    && models()
-                        .mods
-                        .iter()
-                        .find(|m| m.gun == gun)
-                        .and_then(|m| r.base(m.kit))
-                        .is_some_and(|k| r.owns_part(k.guid, part))
-            }),
         Action::Legendary { instance, kit } => !after
             .instances
             .as_ref()
@@ -1016,7 +758,7 @@ pub(super) fn apply(save: &mut Save, owner: usize, action: Action) -> Result<(),
                     .iter()
                     .any(|k| k.guid == first && k.id == kit && k.parent == instance && k.equipped)
             }),
-        Action::EnableFinish { .. } | Action::Switch(_) | Action::Material(_) | Action::CopyParts(_) => unreachable!(),
+        Action::Confirmed(..) | Action::EnableFinish { .. } | Action::Switch(_) | Action::Material(_) | Action::CopyParts(_) => unreachable!(),
     } {
         return Err("Weapon failed ownership read-back.".into());
     }
@@ -1073,14 +815,199 @@ fn name(id: u32) -> String {
     weapon_catalogue()
         .get(&id)
         .map(|i| i.title.clone())
-        .or_else(|| {
-            models()
-                .recipes
-                .iter()
-                .find(|r| r.id == id)
-                .map(|r| r.name.clone())
-        })
+        .or_else(|| recipe_policy::title(id))
         .unwrap_or_else(|| format!("Weapon {id:08X}"))
+}
+
+#[derive(Default)]
+struct NativeAssemblyPicker {
+    target: Option<(usize, u32)>,
+    kind: u8,
+    omit: u64,
+    mounts: [u8; 16],
+}
+
+#[cfg(any(test, feature = "ui-capture"))]
+pub(super) fn stock_assembly(id: u32) -> Result<Action, &'static str> {
+    let kind = assembly::kinds(id).iter().position(|&name| name == "stock")
+        .ok_or("No native stock assembly.")?;
+    Ok(Action::Assemble(id, u8::try_from(kind).map_err(|_| "Invalid stock assembly.")?, 0, [0; 16]))
+}
+
+fn native_create_models() -> &'static [u32] {
+    static MODELS: OnceLock<Vec<u32>> = OnceLock::new();
+    MODELS.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/native-create-models.json"))
+            .expect("native Create models")
+    })
+}
+
+fn assembly_kind_label(kind: &str) -> &str {
+    match kind {
+        "stock" => "Stock build",
+        "regular" => "Regular build",
+        "registered named" => "Registered kit",
+        "weapon only" => "Weapon only",
+        _ => kind,
+    }
+}
+
+fn assembly_part_label(item: u32, slot: u32) -> String {
+    static NAMES: OnceLock<BTreeMap<u32, String>> = OnceLock::new();
+    independent_picker_caption(item)
+        .or_else(|| {
+            NAMES.get_or_init(|| {
+                serde_json::from_str(include_str!("../assets/native-part-names.json"))
+                    .expect("native weapon part names")
+            }).get(&item).map(String::as_str)
+        })
+        .or_else(|| generated_caption(item, slot, 0))
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let prefix = loadout::independent_slot_captions()
+                .get(&slot)
+                .map(String::as_str)
+                .unwrap_or("Part");
+            format!("{prefix} {item:08X}")
+        })
+}
+
+fn assembly_mount_label(model: u32, kit: u32, item: u32, slot: u32) -> String {
+    let known = mounts::options(model, kit, item)
+        .iter()
+        .find_map(|(label, address)| (*address == slot).then_some(label.as_str()));
+    let fallback = loadout::independent_slot_captions().get(&slot).map(String::as_str);
+    format!("{} · {slot:08X}", known.or(fallback).unwrap_or("Mount"))
+}
+
+fn describe_native_assembly(ui: &mut egui::Ui, model: u32, kind: u8, omit: u64, mounts: [u8; 16]) {
+    let kinds = assembly::kinds(model);
+    let Some(kind) = kinds.get(usize::from(kind)).copied() else { return };
+    let Ok(positions) = assembly::positions(model, kind) else { return };
+    ui.strong(assembly_kind_label(kind));
+    let Some(assembly::Position::Root(kit, _)) = positions.first() else { return };
+    for (index, position) in positions.iter().skip(1).take(64).enumerate() {
+        let assembly::Position::Child(item, slots) = position else { continue };
+        let omitted = omit & (1u64 << index) != 0;
+        if omitted {
+            ui.label(format!("Omit {}", assembly_part_label(*item, slots.first().copied().unwrap_or(0))));
+        } else if slots.len() > 1 {
+            let selected = mounts.get(index).copied().and_then(|choice| choice.checked_sub(1));
+            if let Some(slot) = selected.and_then(|choice| slots.get(usize::from(choice))).copied() {
+                ui.label(format!("{} · {}", assembly_part_label(*item, slot), assembly_mount_label(model, *kit, *item, slot)));
+            }
+        }
+    }
+}
+
+impl NativeAssemblyPicker {
+    fn set_kind(&mut self, kind: u8) {
+        self.kind = kind;
+        self.omit = 0;
+        self.mounts = [0; 16];
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, view: &Armory, model: u32, pending: bool) -> Option<Action> {
+        let kinds = assembly::kinds(model);
+        let default_kind = kinds.iter().position(|kind| *kind == "stock").unwrap_or(0);
+        if self.target != Some((view.owner, model)) || usize::from(self.kind) >= kinds.len() {
+            self.target = Some((view.owner, model));
+            self.set_kind(u8::try_from(default_kind).ok()?);
+        }
+        let Some(current_kind) = kinds.get(usize::from(self.kind)).copied() else {
+            ui.weak("No supported assembly for this model.");
+            return None;
+        };
+        if kinds.len() > 1 {
+            egui::ComboBox::from_id_salt(("native-create-kind", view.owner, model))
+                .selected_text(assembly_kind_label(current_kind))
+                .show_ui(ui, |ui| {
+                    for (index, kind) in kinds.iter().enumerate() {
+                        let Ok(index) = u8::try_from(index) else { break };
+                        if ui.add_enabled(!pending, egui::SelectableLabel::new(
+                            self.kind == index, assembly_kind_label(kind),
+                        )).clicked() && self.kind != index {
+                            self.set_kind(index);
+                        }
+                    }
+                });
+        } else {
+            ui.strong(assembly_kind_label(current_kind));
+        }
+        let kind = kinds[usize::from(self.kind)];
+        let positions = assembly::positions(model, kind).ok()?;
+        let parts = positions.get(1..).unwrap_or_default();
+        if parts.len() > self.mounts.len() || parts.iter().any(|part| {
+            !matches!(part, assembly::Position::Child(_, slots) if !slots.is_empty())
+        }) {
+            ui.weak("This assembly has unsupported part positions.");
+            return None;
+        }
+        let kit = match positions.first() {
+            Some(assembly::Position::Root(kit, _)) => *kit,
+            None => 0,
+            Some(_) => return None,
+        };
+        if !parts.is_empty() {
+            ui.label("Starting parts");
+        }
+        for (index, position) in parts.iter().enumerate() {
+            let assembly::Position::Child(item, slots) = position else { continue };
+            let bit = 1u64 << index;
+            let mut included = self.omit & bit == 0;
+            let last = included && self.omit.count_ones() as usize + 1 == parts.len();
+            let state = self.mounts.get(index).copied().unwrap_or(0);
+            let shown_slot = state.checked_sub(1).and_then(|n| slots.get(usize::from(n))).copied().unwrap_or(slots[0]);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!pending && !last, egui::Checkbox::new(
+                    &mut included, assembly_part_label(*item, shown_slot),
+                )).on_hover_text(format!("Part {item:08X}")).changed() {
+                    self.omit ^= bit;
+                    if let Some(selected) = self.mounts.get_mut(index) {
+                        *selected = 0;
+                    }
+                }
+                if included && slots.len() > 1 {
+                    let state = &mut self.mounts[index];
+                    egui::ComboBox::from_id_salt(("native-create-mount", view.owner, model, self.kind, index))
+                        .selected_text(state.checked_sub(1).and_then(|n| slots.get(usize::from(n)))
+                            .map_or_else(|| "Choose mount · experimental".into(), |slot| assembly_mount_label(model, kit, *item, *slot)))
+                        .show_ui(ui, |ui| {
+                            for (offset, slot) in slots.iter().enumerate() {
+                                let Ok(choice) = u8::try_from(offset + 1) else { break };
+                                if ui.add_enabled(!pending, egui::SelectableLabel::new(*state == choice,
+                                    assembly_mount_label(model, kit, *item, *slot))).clicked() {
+                                    *state = choice;
+                                }
+                            }
+                        });
+                }
+            });
+        }
+        if (self.omit != 0 || self.mounts.iter().any(|&choice| choice != 0))
+            && ui.add_enabled(!pending, egui::Button::new("Reset parts and mounts")).clicked()
+        {
+            self.set_kind(self.kind);
+        }
+        let assembled = assembly::chosen(model, self.kind, self.omit, self.mounts);
+        if let Err(reason) = &assembled {
+            ui.weak(*reason);
+        }
+        let discovered = view.discovered.contains(&model);
+        let experimental_mounts = self.mounts.iter().any(|&choice| choice != 0);
+        if experimental_mounts {
+            ui.weak("Experimental mounts may change how the build appears in game.");
+        }
+        let caption = if !discovered {
+            "Review experimental weapon".to_owned()
+        } else if experimental_mounts {
+            format!("Confirm mounts and add to {}’s draft inventory", OWNER[view.owner])
+        } else {
+            format!("Add to {}’s draft inventory", OWNER[view.owner])
+        };
+        ui.add_enabled(!pending && assembled.is_ok(), egui::Button::new(caption)).clicked()
+            .then_some(Action::Assemble(model, self.kind, self.omit, self.mounts))
+    }
 }
 
 #[derive(Default)]
@@ -1090,20 +1017,24 @@ pub(super) struct WeaponPicker {
     selected: Option<u64>,
     components: loadout::Browser,
     appearance: loadout::Materials,
+    assembly_picker: NativeAssemblyPicker,
     add_mode: bool,
-    rare: bool,
+    show_undiscovered: bool,
+    confirm_create: Option<(usize,Creation)>,
     equipped_only: bool,
-    part: Option<u32>,
+    spares: spares::Browser,
 }
 impl WeaponPicker {
     pub(super) fn has_pending(&self) -> bool {
-        self.appearance.has_pending() || self.components.has_pending()
+        self.confirm_create.is_some() || self.appearance.has_pending() || self.components.has_pending()
     }
     #[cfg(feature = "ui-capture")]
     pub(super) fn preview_finishes(&mut self) {
         self.components.preview_finishes();
     }
     pub(super) fn clear_staging(&mut self) {
+        self.confirm_create = None;
+        self.assembly_picker = NativeAssemblyPicker::default();
         self.appearance.clear_pending();
         self.components.clear_staging();
     }
@@ -1139,7 +1070,7 @@ impl WeaponPicker {
         let page = &options[self.page * per_page..options.len().min((self.page + 1) * per_page)];
         if self.page != previous_page {
             self.selected = page.first().map(|(id, _)| *id);
-            self.part = None;
+            self.spares = Default::default();
         }
         let mut rects = Vec::with_capacity(page.len());
         for row in page.chunks(cols) {
@@ -1176,7 +1107,7 @@ impl WeaponPicker {
                     );
                     if r.on_hover_text(label).clicked() {
                         self.selected = Some(*id);
-                        self.part = None;
+                        self.spares = Default::default();
                     }
                     rects.push((*id, rect));
                 }
@@ -1185,7 +1116,39 @@ impl WeaponPicker {
         rects
     }
 
-    pub(super) fn show(
+    pub(super) fn show(&mut self, ui:&mut egui::Ui, view:&Armory, pending:bool)->Option<Action> {
+        if let Some((owner,build))=self.confirm_create {
+            let id=build.model();
+            if view.owner!=owner || view.recorded.contains(&id) || view.discovered.contains(&id) {
+                self.confirm_create=None;
+                return None;
+            }
+            let label = recipe_policy::title(id).unwrap_or_else(|| format!("Weapon {id:08X}"));
+            ui.heading(format!("{} · {}", OWNER[owner], label));
+            if let Creation::Assemble(_, kind, omit, mounts) = build {
+                describe_native_assembly(ui, id, kind, omit, mounts);
+            }
+            ui.label("This weapon is undiscovered. Adding it is experimental and leaves story discovery unchanged.");
+            ui.weak("Only the selected build will be added to this character’s draft inventory.");
+            return ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(!pending,egui::Button::new("Confirm experimental weapon")).clicked(){
+                    self.confirm_create=None;
+                    return Some(build.action().confirmed(owner));
+                }
+                if ui.button("Cancel").clicked(){self.confirm_create=None;}
+                None
+            }).inner;
+        }
+        let action=self.browse(ui,view,pending)?;
+        if let Some(build)=action.creation() {
+            if !view.discovered.contains(&build.model()) {
+                self.confirm_create=Some((view.owner,build));
+                return None;
+            }
+        }
+        Some(action)
+    }
+    fn browse(
         &mut self,
         ui: &mut egui::Ui,
         view: &Armory,
@@ -1214,26 +1177,22 @@ impl WeaponPicker {
             self.query.clear();
             self.page = 0;
             self.selected = None;
-            self.part = None;
+            self.spares = Default::default();
+            self.assembly_picker = NativeAssemblyPicker::default();
         }
         let mut options: Vec<(u64, String)> = if self.add_mode {
             ui.add_enabled(
                 !editing,
-                egui::Checkbox::new(&mut self.rare, "Include rare and mission weapons"),
+                egui::Checkbox::new(&mut self.show_undiscovered, "Show undiscovered weapons · experimental"),
             );
-            models()
-                .recipes
+            native_create_models()
                 .iter()
-                .filter(|r| {
-                    r.owners.contains(&view.owner)
-                        && !view.recorded.contains(&r.id)
-                        && (if r.rare {
-                            self.rare
-                        } else {
-                            view.discovered.contains(&r.id)
-                        })
+                .copied()
+                .filter(|id| {
+                    creation_visible(view.owner, view.recorded.contains(id),
+                        view.discovered.contains(id), self.show_undiscovered)
                 })
-                .map(|r| (u64::from(r.id), name(r.id)))
+                .map(|id| (u64::from(id), recipe_policy::title(id).unwrap_or_else(|| format!("Weapon {id:08X}"))))
                 .collect()
         } else {
             ui.add_enabled(
@@ -1283,7 +1242,7 @@ impl WeaponPicker {
         }
         if !options.iter().any(|(id, _)| Some(*id) == self.selected) {
             self.selected = Some(options[0].0);
-            self.part = None;
+            self.spares = Default::default();
         }
         if ui.available_width() >= 730. {
             let left = 268.;
@@ -1361,7 +1320,7 @@ impl WeaponPicker {
                                                 .clicked()
                                                 {
                                                     self.selected = Some(*key);
-                                                    self.part = None;
+                                                    self.spares = Default::default();
                                                 }
                                             }
                                         },
@@ -1438,16 +1397,13 @@ impl WeaponPicker {
             return self.components.confirm(ui, pending);
         }
         if self.add_mode {
-            if models().recipes.iter().any(|r| r.id == id && r.rare) {
+            if !view.discovered.contains(&id) {
                 ui.weak("Experimental story weapon. Check vehicle trunk storage after loading.");
             }
-            return ui
-                .add_enabled(
-                    !pending,
-                    egui::Button::new(format!("Add to {}’s draft inventory", OWNER[view.owner])),
-                )
-                .clicked()
-                .then_some(Action::Create(id));
+            if let Some(action) = self.assembly_picker.show(ui, view, id, pending) {
+                return Some(action);
+            }
+            return native_builds::choose(ui,id,pending);
         }
         let weapon = weapon?;
         let mut grant = None;
@@ -1504,52 +1460,6 @@ impl WeaponPicker {
         ) {
             return Some(action);
         }
-        if let Some((kit, base)) = models()
-            .mods
-            .iter()
-            .find(|m| m.gun == id)
-            .and_then(|m| weapon.base(m.kit).map(|base| (m, base)))
-        {
-            let available: Vec<_> = kit
-                .items
-                .iter()
-                .filter(|p| !weapon.owns_part(base.guid, p.id))
-                .collect();
-            if available.is_empty() {
-                ui.weak("All recorded parts for this base kit are owned.");
-                return None;
-            }
-            if !available.iter().any(|p| Some(p.id) == self.part) {
-                self.part = Some(available[0].id);
-            }
-            ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("armory-part")
-                    .width(ui.available_width().min(230.))
-                    .selected_text(
-                        available
-                            .iter()
-                            .find(|p| Some(p.id) == self.part)
-                            .map_or("", |p| p.name.as_str()),
-                    )
-                    .show_ui(ui, |ui| {
-                        for p in &available {
-                            ui.selectable_value(&mut self.part, Some(p.id), &p.name);
-                        }
-                    });
-            });
-            if ui
-                .add_enabled(!pending, egui::Button::new("Add part to draft"))
-                .clicked()
-            {
-                return self.part.map(|part| Action::AddPart {
-                    instance: weapon.guid,
-                    gun: id,
-                    part,
-                });
-            }
-        } else {
-            ui.weak("No recorded extra parts for this weapon and kit.");
-        }
-        None
+        self.spares.show(ui, view.owner, weapon, pending)
     }
 }

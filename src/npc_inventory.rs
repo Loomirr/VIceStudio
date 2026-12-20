@@ -175,6 +175,7 @@ impl Picker {
             for piece in &links.pieces {
                 crate::studio_ui::surface(9).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    catalog::stills::piece(ui,piece.garment,None,72.);
                     ui.strong(garment_name(piece.garment, view.owner));
                     ui.colored_label(ICE, state_name(piece.state))
                         .on_hover_text(format!("Item {:08X} · State {:08X}", piece.garment, piece.state));
@@ -363,6 +364,7 @@ impl Picker {
                             .on_hover_text("The chain appeared on Jason in Mall Rats. Permanent wardrobe ownership is unconfirmed.");
                     }
                     ui.horizontal_wrapped(|ui| {
+                        catalog::stills::piece(ui,r.id,None,72.);
                         ui.strong(&r.label)
                             .on_hover_text({
                                 use clothing::Visibility;

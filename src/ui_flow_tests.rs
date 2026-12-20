@@ -1226,28 +1226,19 @@ fn npc_trousers_picker_stages_one_item_and_undoes() {
         } else {
             "Boobie’s black loose-fit jeans"
         };
-        let y = screen
-            .labels
-            .iter()
-            .find(|(s, _)| s == name)
-            .expect("pants name visible")
-            .1
-            .y;
-        let pos = screen
-            .labels
-            .iter()
-            .find(|(s, pos)| s == "Test piece" && (pos.y - y).abs() < 7.)
-            .unwrap()
-            .1;
-        screen.paint(vec![Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            screen.paint(vec![Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            }]);
+        if individual {
+            let card = screen.labels.iter().find(|(s, _)| s == name).expect("pants card").1;
+            screen.press_at(card);
+            screen.click(|s| s == "Test piece");
+        } else {
+            let y = screen.labels.iter().find(|(s, _)| s == name).expect("pants name").1.y;
+            let pos = screen.labels.iter()
+                .filter(|(s, _)| s == "Test piece")
+                .min_by(|a,b| (a.1.y - y).abs().total_cmp(&(b.1.y - y).abs()))
+                .expect("outfit piece control").1;
+            screen.press_at(pos);
         }
+        assert!(screen.labels.iter().any(|(s,_)| s.contains(&format!("Staged {name}"))), "wrong piece for {query}");
         assert_eq!(screen.app.pending(), Some("Wardrobe"));
         assert!(screen.app.draft.as_ref().unwrap().save.bytes() == original);
         screen.click(|s| s == "Apply outfit to draft");

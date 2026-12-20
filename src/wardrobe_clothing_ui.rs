@@ -157,14 +157,16 @@ impl ClothesPanel {
         for i in range {
             let (id, name) = shown[i];
             ui.push_id(("inventory-item", id), |ui| {
-                let photo = catalog::garment_texture(ui.ctx(), *id, view.owner.name());
+                let (photo,shape) = catalog::garment_row(ui.ctx(), *id, view.owner.name());
                 let category = garment_category(*id, view.owner);
                 let detail = clothing::catalogue().get(id).and_then(|g| g.shop_price)
                     .map(|price| format!("{category} · ${price}"));
+                let caption=detail.as_deref().unwrap_or(category);
+                let caption=if shape{format!("{caption} · Model only")}else{caption.to_string()};
                 let response = crate::studio_ui::record_row_with_photo(
                     ui,
                     name,
-                    detail.as_deref().unwrap_or(category),
+                    &caption,
                     crate::studio_ui::Icon::Shirt,
                     self.selected == Some(*id),
                     photo.as_ref(),

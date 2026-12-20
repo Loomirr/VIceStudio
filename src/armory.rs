@@ -260,7 +260,7 @@ impl ArmoryPanel {
             "weaponspec_pistol_civilian_default",
             "weaponspec_pistol_service_default",
         ] {
-            weapons::apply(save, self.owner, weapons::Action::Create(game_hash(name)))
+            weapons::apply(save, self.owner, weapons::stock_assembly(game_hash(name)).unwrap().confirmed(self.owner))
                 .expect("populate synthetic armory preview");
         }
     }
@@ -875,11 +875,11 @@ mod tests {
     fn owned_weapon_lists_use_the_active_character_and_the_catalogue_id() {
         let mut s = Save::load(SAMPLE).unwrap();
         let id = game_hash("weaponspec_pistol_service_default");
-        weapons::apply(&mut s, 0, weapons::Action::Create(id)).unwrap();
+        weapons::apply(&mut s, 0, weapons::stock_assembly(id).unwrap().confirmed(0)).unwrap();
         weapons::apply(
             &mut s,
             0,
-            weapons::Action::Create(game_hash("weaponspec_pistol_tactical_default")),
+            weapons::stock_assembly(game_hash("weaponspec_pistol_tactical_default")).unwrap().confirmed(0),
         )
         .unwrap();
         let path = format!("{PLAYERS}/0/{}/{SLOT}/$data/1", LISTS[2]);

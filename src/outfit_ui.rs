@@ -395,6 +395,8 @@ impl Draft {
 
 #[derive(Default)]
 struct NpcBrowser {
+    chosen_piece: Option<super::Piece>,
+    pictures_only: bool,
     individual: bool,
     printed_only: bool,
     ready_only: bool,
@@ -442,6 +444,7 @@ impl NpcBrowser {
             Err(msg) => msg.clone(),
         };
         ui.horizontal_wrapped(|ui| {
+            crate::catalog::stills::piece(ui,piece.garment,npc_clothing::archived(piece).map(|a|a.model),86.);
             let action = if ordinary {
                 "Stage piece"
             } else {
@@ -763,7 +766,8 @@ impl WardrobePanel {
         self.npc_clothes.individual = true;
         self.npc_clothes.piece_category = (!mall_rats).then_some("Jackets");
         self.npc_clothes.cast_id = Some(if mall_rats { "dook" } else { "andrea" });
-        self.npc_clothes.search = if mall_rats { "jeans".into() } else { String::new() };
+        self.npc_clothes.search.clear();
+        self.npc_clothes.pictures_only = mall_rats;
         self.npc_clothes.kind = Some(npc_clothing::Kind::Cast);
         self.browse_presets = false;
     }

@@ -1,5 +1,7 @@
 use eframe::egui::{self, ColorImage, Sense, TextureHandle, TextureOptions, Vec2};
 use serde::Deserialize;
+#[path = "local_stills.rs"]
+pub(crate) mod stills;
 use std::sync::OnceLock;
 
 #[derive(Deserialize)]
@@ -65,7 +67,16 @@ pub fn item_name(group: &str, ident: &str, owner: &str) -> Option<String> {
 }
 
 pub fn item_art(ui: &mut egui::Ui, group: &str, ident: &str, owner: &str, size: Vec2) -> bool {
-    lookup(group, ident, owner).is_some_and(|item| paint_item(ui, item, size))
+    if group == "Clothing" && let Some(tex) = stills::exact(ui.ctx(), &ident.to_ascii_lowercase()) {
+        ui.image((tex.id(), Vec2::splat(size.min_elem())));
+        return true;
+    }
+    if lookup(group, ident, owner).is_some_and(|item| paint_item(ui, item, size)) { return true }
+    if group=="Clothing" && let Some((tex,true))=stills::preview(ui.ctx(),&ident.to_ascii_lowercase()) {
+        ui.image((tex.id(), Vec2::splat(size.min_elem()))).on_hover_text("Shared model. Colors and details can vary.");
+        return true;
+    }
+    false
 }
 
 pub fn texture(ctx: &egui::Context, label: &str, bytes: &[u8]) -> Option<TextureHandle> {
@@ -232,11 +243,20 @@ fn garment(id: &str, owner: &str) -> Option<Screenshot> {
     })
 }
 pub(crate) fn has_render(id: u32, owner: &str) -> bool {
-    garment(&format!("{id:08x}"), owner).is_some()
+    let key = format!("{id:08x}");
+    stills::available(&key) || garment(&key, owner).is_some()
 }
+pub(crate) fn garment_row(ctx: &egui::Context,id:u32,owner:&str)->(Option<TextureHandle>,bool){
+    if let Some(tex)=garment_texture(ctx,id,owner){return (Some(tex),false)}
+    match stills::preview(ctx,&format!("{id:08x}")){
+        Some((tex,shape))=>(Some(tex),shape),
+        None=>(None,false),
+    }
+}
+
 pub(crate) fn garment_texture(ctx: &egui::Context, id: u32, owner: &str) -> Option<TextureHandle> {
     let key = format!("{id:08x}");
-    texture(ctx, &key, garment(&key, owner)?.bytes)
+    stills::exact(ctx,&key).or_else(|| texture(ctx, &key, garment(&key, owner)?.bytes))
 }
 fn screenshot(item: &Item) -> Option<Screenshot> {
     const FULL: [f32; 4] = [0., 0., 1., 1.];
@@ -375,6 +395,10 @@ pub fn has_photo(item: &Item) -> bool {
 }
 
 pub fn paint_item(ui: &mut egui::Ui, item: &Item, size: Vec2) -> bool {
+    if item.group == "Clothing" && let Some(tex)=stills::exact(ui.ctx(),&item.id.to_ascii_lowercase()){
+        ui.image((tex.id(),Vec2::splat(size.min_elem())));
+        return true;
+    }
     if item.group == "Vehicles"
         && let Some(texture) = vehicle_texture(ui.ctx(), &item.id)
     {

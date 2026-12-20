@@ -154,11 +154,15 @@ impl NpcBrowser {
                     }
                 });
             ui.toggle_value(&mut self.ready_only, "Matched visuals");
+            ui.toggle_value(&mut self.pictures_only, "Item photos");
             ui.toggle_value(&mut self.printed_only, "Prints & patches")
                 .on_hover_text("Items with a decoration tag. Some decorations may be hidden in-game.");
         });
         let mut rows = index.search(view.owner, self.kind, self.piece_category, query, self.cast_id);
         rows.retain(|(row,_)| (!self.ready_only || row.ready) && (!self.printed_only || row.printed));
+        if self.pictures_only {
+            rows.retain(|(r,_)|crate::catalog::stills::available(&format!("{:08x}",r.piece.garment)));
+        }
         if rows.is_empty() {
             ui.weak("No matching pieces. Try a different category or remove a search term.");
             return;
@@ -182,8 +186,44 @@ impl NpcBrowser {
             rows.len(),
             if rows.len() == 1 { "piece" } else { "pieces" }
         ));
-        for i in range {
-            let (row, source) = rows[i];
+        let current=&rows[range];
+        if !current.iter().any(|(r,_)|Some(r.piece)==self.chosen_piece){
+            self.chosen_piece=current.first().map(|(r,_)|r.piece);
+        }
+        let columns=((ui.available_width()+8.)/180.).floor().clamp(1.,3.) as usize;
+        let gap=ui.spacing().item_spacing.x;
+        let w=((ui.available_width()-gap*(columns-1) as f32)/columns as f32).floor().max(50.);
+        for chunk in current.chunks(columns){
+            ui.horizontal(|ui|{
+                for &(row,source) in chunk{
+                    let piece=row.piece;
+                    let title=garment_name(piece.garment,view.owner);
+                    let key=format!("{:08x}",piece.garment);
+                    let photo=crate::catalog::stills::preview(ui.ctx(),&key);
+                    let selected=self.chosen_piece==Some(piece);
+                    let (rect,response)=ui.allocate_exact_size(egui::vec2(w,164.),egui::Sense::click());
+                    let painter=ui.painter_at(rect);
+                    let ice=crate::studio_ui::ICE;
+                    painter.rect_filled(rect,7,if selected||response.hovered(){egui::Color32::from_rgb(43,55,72)}else{egui::Color32::from_rgb(30,35,49)});
+                    if selected{painter.rect_stroke(rect,7,egui::Stroke::new(1.5,ice),egui::StrokeKind::Inside);}
+                    let center=rect.center_top()+egui::vec2(0.,57.);
+                    if let Some((tex,shape))=&photo {
+                        painter.image(tex.id(),egui::Rect::from_center_size(center,egui::Vec2::splat(w.min(112.))),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
+                        if *shape {painter.text(rect.left_top()+egui::vec2(8.,7.),egui::Align2::LEFT_TOP,"Model only",egui::FontId::proportional(11.),ice);}
+                    } else {painter.text(center,egui::Align2::CENTER_CENTER,row.category,egui::FontId::proportional(15.),ice);}
+                    for (label,y,size,color) in [(&title,112.,14.,egui::Color32::WHITE),(&source.title,135.,12.,ice)] {
+                        let mut job=egui::text::LayoutJob::simple_singleline(label.clone(),egui::FontId::proportional(size),color);
+                        job.wrap=egui::text::TextWrapping::truncate_at_width((w-20.).max(1.));
+                        painter.galley(rect.left_top()+egui::vec2(10.,y),painter.layout_job(job),color);
+                    }
+                    if response.on_hover_ui(|ui|{
+                        if let Some((tex,_))=photo{ui.image((tex.id(),egui::Vec2::splat(220.)));}
+                        ui.label(title);ui.label(state_name(piece.state));
+                    }).clicked(){self.chosen_piece=Some(piece);}
+                }
+            });
+        }
+        if let Some(&(row,source))=current.iter().find(|(r,_)|Some(r.piece)==self.chosen_piece){
             ui.separator();
             ui.push_id(("single-piece", row.piece.garment, row.piece.state), |ui| {
                 self.piece_control(ui, view, draft, notice, row.piece);

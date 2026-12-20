@@ -336,11 +336,20 @@ fn grant_with_evidence(
         .get(&item)
         .filter(|e| (e.ordinary || confirmed_collectible) && e.fits(who))
         .ok_or("Choose a supported garment for this character.")?;
-    append_item(save, who, item, entry.slot, None)
+    append_with_visibility(save, who, item, entry.slot, None, AppendVisibility::Grant)
 }
 
 // Saved looks supply the exact original wearing state. Their inventory-only link leaves unlocks alone.
 pub(super) fn append_item(save: &mut Save, who: Owner, item: u32, slot: u32, saved_state: Option<u32>) -> Result<(), String> {
+    append_with_visibility(save, who, item, slot, saved_state, AppendVisibility::Preserve)
+}
+
+enum AppendVisibility { Grant, Preserve }
+
+fn append_with_visibility(
+    save: &mut Save, who: Owner, item: u32, slot: u32,
+    saved_state: Option<u32>, visibility: AppendVisibility,
+) -> Result<(), String> {
     let (nth, rows) = inventory_rows(save, who)?;
     if rows.len() >= 4095 {
         return Err("The wardrobe inventory is full.".into());
@@ -463,7 +472,7 @@ pub(super) fn append_item(save: &mut Save, who: Owner, item: u32, slot: u32, sav
         return Err("The character inventory is full.".into());
     }
     let link = item_unlock(save, item)?;
-    let unlock = saved_state.is_none() && matches!(link, Some((_, _, 0)));
+    let unlock = matches!(visibility, AppendVisibility::Grant) && matches!(link, Some((_, _, 0)));
     let mut next = save.clone();
     if !empty.is_empty() {
         next.patch_section(
@@ -509,7 +518,8 @@ pub(super) fn grant_npc(save: &mut Save, who: Owner, item: u32) -> Result<(), St
     let sibling = inventory_rows(save, other)?;
     let mut next = save.clone();
     append_item(&mut next, who, item, slot, None)?;
-    if next.section_bytes(APPEARANCE) != save.section_bytes(APPEARANCE)
+    let non_inventory = |&(section, _): &(u32, &[u8])| section != INVENTORY;
+    if !next.section_bodies().filter(non_inventory).eq(save.section_bodies().filter(non_inventory))
         || sibling != inventory_rows(&next, other)?
         || Wardrobe::read(&next, who)?.owned.get(&item) != Some(&slot)
     {
