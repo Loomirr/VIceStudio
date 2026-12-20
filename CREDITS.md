@@ -4,6 +4,14 @@
 
 Thanks to [Save Garage by NotHGM](https://github.com/NotHGM/save-garage), [Kerosene](https://kerosene.gg/) by ACDevkit and contributors, LeonidaPedia and the researchers credited below. The [notice](NOTICE), [additional terms](notices/Save-Garage/NOTICE), [GPLv3](LICENSE) and [Kerosene MIT notice](notices/Kerosene/LICENSE.txt) remain in place.
 
+### Armory materials
+
+VIce matches game profile and kit membership with [Kerosene’s fitted component catalogue by ACDevkit and contributors](https://github.com/ACDevkit/Kerosene/blob/b18f3ea9ec5c04229f85cdc3e94469a6f2aa81f3/src/weapon_mods_catalog.inc). See the [Kerosene license](notices/Kerosene/LICENSE.txt). The catalogue also supplies component and slot names used elsewhere in the Armory.
+
+The 96 choices in `native-materials.json` include 95 exact catalogue matches and one fitted Wood variant observed in a story save. Its name comes from the same item in another kit. VIce groups the parts by native component type and gives each slot a short display name. These are editor labels. In-game appearance may vary.
+
+Save Garage credits still apply to the earlier inventory format research, remaining armory tables and other parts of the editor.
+
 ### Costume browser
 
 - `costume-picker-choices.tsv` contains 4,072 profiles from game variations, item bundles and shop data, plus 12 experimental Lucia combinations. VIce pairs five pieces of a caped costume with compatible gloves and boots. These fitted combinations support manual layer order. Their appearance in game still needs testing.
@@ -11,9 +19,30 @@ Thanks to [Save Garage by NotHGM](https://github.com/NotHGM/save-garage), [Keros
 - The Mascot shortcut looks for Jason’s complete five-piece kit in game order. The separate story browser reads 487 profiles from `outfit-story.tsv`. Its game data and research credits still apply.
 - VIce generates the costume picker without reading personal saves, old menu tables or the previous generated files. The 49 former presets and the retired mission tables remain historical references for comparing edit results.
 
+### Wardrobe catalogue
+
+VIce identifies Lucia’s Bathrobe as a complete saved outfit from the LeonidaPedia shop catalogue and the game’s recorded outfit appearance. The clothing editor keeps it protected. Save Garage remains credited for 722 wardrobe decisions and the other material identified in these credits.
+
 ### NPC decorations
 
 VIce reads item and state decorations directly from wardrobe appearance records. Thanks to the SixNG reader authors and contributors for their work on game data, including cloth, palettes and material definitions. The VIce parser preserves repeated fields and the original order of unaffected layers. A decoration is distinct from the garment’s fabric, tint and model.
+
+### Garage configurations and registration
+
+VIce derives 53 registration equipment positions from typed game inventory items and mounts across 444 expanded garage plans. In 54 custom builds, 7,415 ordered part positions come from game configurations. The retained part choices, omissions, additions, moves, vehicle eligibility, child selection, placement, and unresolved labels remain credited to Save Garage.
+
+The Enforcer Coquette, Valiant Tempesta, and Police '19 Buffalo slicktop use complete factory part vectors from game configurations and retain their paint-source names. Valiant Tempesta uses the previously credited Police Tempesta attachment order. The slicktop label retains the editor alias and uses the native configuration index. The three custom emergency builds, shared attachment order, and remaining selection and placement choices remain credited to Save Garage. The existing vehicle research and notice credits continue to apply.
+
+### Stock vehicles and garage parking
+
+VIce builds 149 factory stock choices from GTA VI vehicle configurations, the story inventory and English game text, using LeonidaPedia’s vehicle discovery and shop exports to select priced, discoverable cars. The compact catalogue links each model to its existing native specification and title. Add and Replace ask for a cargo choice using the game’s trunk templates. [LeonidaPedia game data](https://leonidapedia.wiki/downloads/game-data)
+
+Garage property and container links come from game records checked against local save observations. The property research used map filename clues from NotHGM’s GTA 6 hash database. Garage captions use Xbox English and game script or catalogue bindings where available. Eight shop captions use price and locality matches corroborated by GTADb, The Games Wiki, Leonidaguide, Informant and GTA 6 Player Tools. Other captions describe the recovered property keys. [NotHGM hash database](https://github.com/NotHGM/gta6-hash-database/tree/f58d10098c6dab3f8de94d867db4d8accb24abb0) · [GTADb](https://gtadb.io/gta-6/properties/class/garage) · [The Games Wiki](https://thegameswiki.com/gta6/wiki/garages) · [Leonidaguide](https://leonidaguide.gg/en/map/poi/property-gellhorn-02/) · [Informant](https://map.informant.gg/places/store-n-bolt) · [GTA 6 Player Tools](https://gta6playertools.com/locations/garages)
+
+[GTACulture](https://gtaculture.com/map/safehouses-garages), [GTA Base](https://www.gtabase.com/gta-6/properties) and [GTA 6 Smash](https://gta6smash.com/map/garages/) informed four parking capacity checks in Balsero, Salton and Stockyard. Both Salton rewards have the same capacity. Their individual names remain uncertain. VIce also checks the bay stored in the save.
+
+[Save Garage](https://github.com/NotHGM/save-garage) remains credited for the 17-property write list, three fallback capacities, two retained title overrides and earlier garage implementation and placement research. [Original terms](notices/Save-Garage/NOTICE)
+
 
 ## Earlier versions
 

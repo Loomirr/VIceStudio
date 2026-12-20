@@ -407,3 +407,37 @@ mod tests {
 
 
 }
+
+#[test]
+fn packed_switch_contexts_preserve_every_slot_and_kit() {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let mut totals = (0, 0, 0, 0);
+    for (&model, rule) in slots() {
+        digest.update(model.to_be_bytes());
+        digest.update(rule.slot.to_be_bytes());
+        digest.update((rule.kits.len() as u32).to_be_bytes());
+        totals.0 += rule.kits.len();
+        for &kit in &rule.kits {
+            digest.update(kit.to_be_bytes());
+        }
+        digest.update((rule.base.len() as u32).to_be_bytes());
+        totals.1 += rule.base.len();
+        for (&kit, pairs) in &rule.base {
+            assert!(rule.kits.contains(&kit), "switch parts are scoped to a recorded root kit");
+            digest.update(kit.to_be_bytes());
+            digest.update((pairs.len() as u32).to_be_bytes());
+            totals.2 += pairs.len();
+            totals.3 += pairs.len() - pairs.iter().map(|entry| entry.0)
+                .collect::<BTreeSet<_>>().len();
+            for &(item, slot) in pairs {
+                digest.update(item.to_be_bytes());
+                digest.update(slot.to_be_bytes());
+            }
+        }
+    }
+    assert_eq!(slots().len(), 68);
+    assert_eq!(totals, (155, 67, 1832, 3));
+    assert_eq!(format!("{:x}", digest.finalize()),
+        "99d970398da9e4eebead9d03d567337fd616d42a2d404f23a36d8a40da7efca0");
+}

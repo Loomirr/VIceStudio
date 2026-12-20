@@ -2,6 +2,7 @@
 //! garage.py, garagestock.py and vehicles_compendium.py. See the project NOTICE.
 use super::*;
 use serde::Deserialize;
+use std::{borrow::Cow, collections::BTreeMap};
 #[path = "garage_replace.rs"]
 mod replacement;
 pub(super) use replacement::ReplacePanel;
@@ -59,6 +60,7 @@ impl Recipe {
     }
 }
 #[derive(Deserialize)]
+#[serde(try_from = "assembly::SpecialSource")]
 struct Special {
     model: u32,
     title: String,
@@ -81,11 +83,13 @@ fn expanded() -> &'static Expanded {
 fn specials() -> &'static [Special] {
     static SPECIALS: OnceLock<Vec<Special>> = OnceLock::new();
     SPECIALS.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/garage-special.json"))
-            .expect("bundled special vehicle recipes")
+        let mut rows = serde_json::from_str(include_str!("../assets/garage-special.json"))
+            .expect("bundled custom emergency recipes");
+        assembly::append_factory_emergency(&mut rows);
+        rows
     })
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Build {
     Stock(u32),
     Special(usize),
@@ -104,7 +108,7 @@ impl Build {
     }
     fn recipe(self) -> &'static Recipe {
         match self {
-            Self::Stock(m) => &shop().models[&m],
+            Self::Stock(m) => &stock_choices().models[&m],
             Self::Special(i) => &specials()[i].recipe,
             Self::ExpandedStock(m) => &expanded().models[&m],
             Self::ExpandedSpecial(i) => &expanded().specials[i].recipe,
@@ -113,7 +117,7 @@ impl Build {
     }
     fn label(self) -> &'static str {
         match self {
-            Self::Stock(m) => &shop().models[&m].title,
+            Self::Stock(m) => &stock_choices().models[&m].title,
             Self::Special(i) => &specials()[i].title,
             Self::ExpandedStock(m) => &expanded().models[&m].title,
             Self::ExpandedSpecial(i) => &expanded().specials[i].title,
@@ -128,11 +132,88 @@ impl Build {
             _ => &self.recipe().group,
         }
     }
-    fn matches(self, terms: &[String]) -> bool {
-        let name =
-            format!("{} {} {}", self.label(), self.recipe().name, self.group()).to_lowercase();
-        terms.iter().all(|term| name.contains(term))
+    fn picker_label(self) -> &'static str {
+        &picker_entries()[&self].label
     }
+
+    fn matches(self, terms: &[SearchTerm<'_>]) -> bool {
+        terms.is_empty() || picker_entries()[&self].matches(terms)
+    }
+}
+
+struct SearchTerm<'a> {
+    text: &'a str,
+    config: Option<u32>,
+    config_only: bool,
+}
+
+impl<'a> SearchTerm<'a> {
+    fn new(text: &'a str) -> Self {
+        if let Some(hex) = text.strip_prefix("0x") {
+            return Self {
+                text,
+                config: u32::from_str_radix(hex, 16).ok(),
+                config_only: true,
+            };
+        }
+        Self { text, config: text.parse().ok(), config_only: false }
+    }
+}
+
+struct PickerEntry {
+    label: Cow<'static, str>,
+    search: String,
+    config: Option<u32>,
+}
+
+impl PickerEntry {
+    fn matches(&self, terms: &[SearchTerm<'_>]) -> bool {
+        terms.iter().all(|term| {
+            (term.config.is_some() && self.config == term.config)
+                || (!term.config_only && self.search.contains(term.text))
+        })
+    }
+}
+
+fn normalize_search(text: &str) -> String {
+    text.replace('’', "'").to_lowercase()
+}
+
+fn picker_entries() -> &'static HashMap<Build, PickerEntry> {
+    static ENTRIES: OnceLock<HashMap<Build, PickerEntry>> = OnceLock::new();
+    ENTRIES.get_or_init(|| {
+        let builds = selectable_builds();
+        let mut counts = HashMap::new();
+        for build in &builds {
+            *counts.entry(build.label()).or_insert(0usize) += 1;
+        }
+        let base_labels: HashMap<_, _> = include_str!("../assets/garage-kit-labels.tsv")
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(spec, title)| (u32::from_str_radix(spec, 16).expect("base kit spec"), title))
+            .collect();
+        builds.into_iter().map(|build| {
+            let name = &build.recipe().name;
+            let title = build.label();
+            let label = if counts[title] > 1 {
+                Cow::Owned(format!("{title} · {name}"))
+            } else {
+                Cow::Borrowed(title)
+            };
+            let alias = if matches!(build, Build::Stock(_) | Build::NativeStock(_)) {
+                let spec = game_hash(&format!("{name}_base_spec"));
+                base_labels.get(&spec).copied().unwrap_or_default()
+            } else {
+                ""
+            };
+            let config = match build {
+                Build::NativeStock(i) => Some(native_stock()[i].config),
+                _ => None,
+            };
+            let search = normalize_search(&format!("{label} {name} {} {alias}", build.group()));
+            (build, PickerEntry { label, search, config })
+        }).collect()
+    })
 }
 
 #[derive(Deserialize)]
@@ -146,7 +227,130 @@ struct NativeConfiguration {
 
 struct NativeStock {
     model: u32,
+    config: u32,
     recipe: Recipe,
+}
+
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StockSource {
+    #[serde(deserialize_with = "assembly::native_choices")]
+    models: HashMap<u32, Recipe>,
+    cargo_templates: BTreeMap<u32, (u32, u32)>,
+}
+
+struct StockChoices {
+    models: HashMap<u32, Recipe>,
+    cargo_templates: BTreeMap<u32, (u32, u32)>,
+}
+
+fn stock_choices() -> &'static StockChoices {
+    static CHOICES: OnceLock<StockChoices> = OnceLock::new();
+    CHOICES.get_or_init(|| {
+        let source: StockSource =
+            serde_json::from_str(include_str!("../assets/native-stock-choices.json"))
+                .expect("bundled native stock choices");
+        StockChoices {
+            models: source.models.into_iter()
+                .filter(|(model, _)| !expanded().models.contains_key(model))
+                .collect(),
+            cargo_templates: source.cargo_templates,
+        }
+    })
+}
+
+// The new base templates are available for parking. Appearance editors still
+// use the separately validated reference builds for both models.
+fn new_stock_base(recipe: &Recipe) -> bool {
+    matches!(recipe.name.as_str(), "elegy" | "lowline")
+}
+
+fn stock_appearance_recipe(model: u32) -> Option<&'static Recipe> {
+    stock_choices().models.get(&model).filter(|recipe| !new_stock_base(recipe))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CargoChoice {
+    None,
+    Capacity(u32),
+}
+
+impl CargoChoice {
+    fn label(self) -> String {
+        match self {
+            Self::None => "No cargo storage".into(),
+            Self::Capacity(capacity) => format!("{capacity} cargo slots"),
+        }
+    }
+}
+
+impl Build {
+    fn has_cargo_picker(self) -> bool {
+        matches!(self, Self::Stock(_) | Self::NativeStock(_))
+    }
+
+    fn accepts_cargo(self, item: u32) -> bool {
+        let mount = (item, game_hash("slotid_trunk"));
+        if self.has_cargo_picker() {
+            stock_choices().cargo_templates.values().any(|&template| template == mount)
+        } else {
+            self.recipe().children.iter().filter(|&&child| child == mount).count() == 1
+        }
+    }
+
+    fn recipe_for_cargo(self, choice: Option<CargoChoice>) -> Result<Cow<'static, Recipe>, String> {
+        let recipe = self.recipe();
+        match (self.has_cargo_picker(), choice) {
+            (false, None) | (true, Some(CargoChoice::None)) => Ok(Cow::Borrowed(recipe)),
+            (true, Some(CargoChoice::Capacity(capacity))) => {
+                let &(item, slot) = stock_choices().cargo_templates.get(&capacity)
+                    .ok_or("Unknown cargo capacity.")?;
+                if recipe.children.iter().any(|&(_, mount)| mount == slot) {
+                    return Err("This build already has a cargo mount.".into());
+                }
+                let mut recipe = recipe.clone();
+                recipe.offsets = (0..recipe.children.len())
+                    .map(|i| recipe.child_offset(i) as usize)
+                    .collect();
+                let offset = recipe.offsets.iter().copied().max().unwrap_or(0);
+                recipe.offsets.push(offset.checked_add(1).ok_or("Invalid cargo offset.")?);
+                recipe.children.push((item, slot));
+                Ok(Cow::Owned(recipe))
+            }
+            _ => Err("Choose cargo storage for this stock build.".into()),
+        }
+    }
+}
+
+fn cargo_picker(
+    ui: &mut egui::Ui,
+    choice: &mut Option<CargoChoice>,
+    required_item: Option<u32>,
+) -> bool {
+    let before = *choice;
+    let templates = &stock_choices().cargo_templates;
+    if let Some(required) = required_item {
+        *choice = templates.iter().find_map(|(&capacity, &(item, _))|
+            (item == required).then_some(CargoChoice::Capacity(capacity)));
+        match *choice {
+            Some(value) => { ui.label(format!("Keep loaded trunk  ·  {}", value.label())); }
+            None => { ui.label("This build can’t keep the loaded trunk."); }
+        }
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Trunk space");
+            ui.selectable_value(choice, Some(CargoChoice::None), "None");
+            for &capacity in templates.keys() {
+                let option = CargoChoice::Capacity(capacity);
+                ui.selectable_value(choice, Some(option), format!("{capacity} slots"));
+            }
+        });
+        if choice.is_none() {
+            ui.weak("Choose trunk space to continue. In-game capacity is unverified.");
+        }
+    }
+    before != *choice
 }
 
 fn native_stock() -> &'static [NativeStock] {
@@ -155,7 +359,7 @@ fn native_stock() -> &'static [NativeStock] {
         let data = assembly::configurations();
         let mut builds = Vec::new();
         for (&model, rows) in data {
-            let Some(base) = shop().models.get(&model) else {
+            let Some(base) = stock_choices().models.get(&model) else {
                 continue;
             };
             let spec = game_hash(&format!("{}_base_spec", base.name));
@@ -177,7 +381,7 @@ fn native_stock() -> &'static [NativeStock] {
                     parts: config.parts.clone(),
                     ..base.clone()
                 };
-                builds.push(NativeStock { model, recipe });
+                builds.push(NativeStock { model, config: config.config, recipe });
             }
         }
         builds.sort_unstable_by(|a, b| a.recipe.title.cmp(&b.recipe.title));
@@ -187,17 +391,18 @@ fn native_stock() -> &'static [NativeStock] {
 
 fn selectable_builds() -> Vec<Build> {
     let mut builds = all_builds();
+    builds.extend(stock_choices().models.iter()
+        .filter_map(|(&model, recipe)| new_stock_base(recipe).then_some(Build::Stock(model))));
     builds.extend((0..native_stock().len()).map(Build::NativeStock));
-    builds.sort_unstable_by_key(|build| (build.group(), build.label()));
+    builds.sort_unstable_by_key(|build| (build.group(), build.label(), build.recipe().name.as_str()));
     builds
 }
 
 fn all_builds() -> Vec<Build> {
-    let mut builds: Vec<_> = shop()
+    let mut builds: Vec<_> = stock_choices()
         .models
-        .keys()
-        .copied()
-        .map(Build::Stock)
+        .iter()
+        .filter_map(|(&model, recipe)| (!new_stock_base(recipe)).then_some(Build::Stock(model)))
         .chain((0..specials().len()).map(Build::Special))
         .chain(expanded().models.keys().copied().map(Build::ExpandedStock))
         .chain((0..expanded().specials.len()).map(Build::ExpandedSpecial))
@@ -276,9 +481,7 @@ pub(super) fn livery_examples() -> impl Iterator<Item = (u32, Save, u64)> {
 
 pub(super) fn standard_parts(model: u32) -> Option<&'static [u32]> {
     Some(
-        &shop()
-            .models
-            .get(&model)
+        &stock_appearance_recipe(model)
             .or_else(|| expanded().models.get(&model))?
             .parts,
     )
@@ -312,7 +515,7 @@ pub(super) fn recipe_has_word(model: u32, word: u32) -> bool {
         .models
         .get(&model)
         .into_iter()
-        .chain(shop().models.get(&model))
+        .chain(stock_appearance_recipe(model))
         .any(|recipe| recipe.parts.contains(&word))
         || expanded()
             .specials
@@ -369,7 +572,8 @@ fn build_picker(
                     }
                 });
         });
-        let terms: Vec<_> = search.split_whitespace().map(str::to_lowercase).collect();
+        let query = normalize_search(search);
+        let terms: Vec<_> = query.split_whitespace().map(SearchTerm::new).collect();
         let matches: Vec<_> = builds
             .iter()
             .copied()
@@ -383,11 +587,11 @@ fn build_picker(
             return;
         }
         ui.label(format!("{} matching builds", matches.len()));
-        egui::ComboBox::from_id_salt(id)
+        let combo = egui::ComboBox::from_id_salt(id)
             .width((ui.available_width() - 24.).clamp(90., 390.))
             .height(320.)
             .truncate()
-            .selected_text(selection.map_or("Choose a vehicle…", Build::label))
+            .selected_text(selection.map_or("Choose a vehicle…", Build::picker_label))
             .show_ui(ui, |ui| {
                 let mut group = "";
                 for build in matches {
@@ -395,10 +599,13 @@ fn build_picker(
                         group = build.group();
                         ui.strong(group);
                     }
-                    ui.selectable_value(selection, Some(build), build.label())
-                        .on_hover_text(build.label());
+                    ui.selectable_value(selection, Some(build), build.picker_label())
+                        .on_hover_text(build.picker_label());
                 }
             });
+        if let Some(build) = selection {
+            combo.response.on_hover_text(build.picker_label());
+        }
     });
 }
 
@@ -423,8 +630,6 @@ mod parking;
 
 #[derive(Deserialize)]
 struct Shop {
-    #[serde(deserialize_with = "assembly::stock_models")]
-    models: HashMap<u32, Recipe>,
     #[serde(deserialize_with = "parking::properties")]
     properties: HashMap<u32, parking::Garage>,
 }
@@ -432,7 +637,7 @@ fn shop() -> &'static Shop {
     static SHOP: OnceLock<Shop> = OnceLock::new();
     SHOP.get_or_init(|| {
         serde_json::from_str(include_str!("../assets/garage-stock.json"))
-            .expect("bundled stock recipes")
+            .expect("garage access rules")
     })
 }
 
@@ -489,13 +694,13 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
             .filter(|r| r.list == 1)
             .map(|r| r.item)
             .collect();
-        let mut models: Vec<_> = shop()
+        let mut models: Vec<_> = stock_choices()
             .models
             .iter()
             .filter(|(_, r)| discovered.contains(&r.listed) && !owned.contains(&r.item))
             .map(|(&m, _)| m)
             .collect();
-        models.sort_unstable_by_key(|m| (&shop().models[m].title, *m));
+        models.sort_unstable_by_key(|m| (&stock_choices().models[m].title, *m));
         Ok(models)
     })()?;
     let doc = save.section_json(INV)?;
@@ -588,11 +793,13 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
         let Some(bay) = bays.next() else {
             continue;
         };
-        if bays.next().is_some() || bay.item != garage.bay || bay.slot != game_hash("slotid_garage")
-        {
+        if bays.next().is_some() || bay.slot != game_hash("slotid_garage") {
             continue;
         }
-        for (index, spot) in spot_ids().into_iter().take(garage.capacity).enumerate() {
+        let Some(capacity) = garage.writable_capacity(bay.item) else {
+            continue;
+        };
+        for (index, spot) in spot_ids().into_iter().take(capacity).enumerate() {
             if !reserved.contains(&(prop.item, spot))
                 && !inv
                     .rows
@@ -743,22 +950,41 @@ fn add_row(
 
 #[cfg(test)]
 fn create(save: &mut Save, space: Space, model: u32, plate: &str) -> Result<u64, String> {
-    if !shop().models.contains_key(&model) {
+    if !stock_choices().models.contains_key(&model) {
         return Err("No verified stock recipe.".into());
     }
-    if !listed(save)?.contains(&shop().models[&model].listed) {
+    if !listed(save)?.contains(&stock_choices().models[&model].listed) {
         return Err("Unlisted model.".into());
     }
-    create_build(save, space, Build::Stock(model), plate)
+    create_build_with_cargo(save, space, Build::Stock(model), plate, Some(legacy_stock_cargo(model)))
 }
+#[cfg(any(test, feature = "ui-capture"))]
 fn create_build(save: &mut Save, space: Space, build: Build, plate: &str) -> Result<u64, String> {
+    #[cfg(test)]
+    let cargo = match build {
+        Build::Stock(model) => Some(legacy_stock_cargo(model)),
+        Build::NativeStock(_) => Some(CargoChoice::None),
+        _ => None,
+    };
+    #[cfg(not(test))]
+    let cargo = build.has_cargo_picker().then_some(CargoChoice::None);
+    create_build_with_cargo(save, space, build, plate, cargo)
+}
+
+fn create_build_with_cargo(
+    save: &mut Save,
+    space: Space,
+    build: Build,
+    plate: &str,
+    cargo: Option<CargoChoice>,
+) -> Result<u64, String> {
     let model = build.model();
     let (inv, before) = garage(save)?;
     let options = choices(save, &inv)?;
     if !options.spaces.contains(&space) {
         return Err("This parking space is occupied or unavailable.".into());
     }
-    let rec = build.recipe();
+    let rec = build.recipe_for_cargo(cargo)?;
     let plate = plate_code(plate)?;
     if before
         .iter()
@@ -821,7 +1047,7 @@ fn create_build(save: &mut Save, space: Space, build: Build, plate: &str) -> Res
             .find_map(footer)
             .ok_or("Unsupported vehicle record footer.")?
     };
-    let record = vehicle_record(model, rec, key, plate, footer);
+    let record = vehicle_record(model, &rec, key, plate, footer);
     let new_record = Record::parse(records.len(), &record, model, &rec.name).ok_or(LAYOUT)?;
     let bay_slot = spot_ids()[space.index];
     let car = vec![
@@ -937,6 +1163,7 @@ pub(super) struct Panel {
     revision: Option<u64>,
     options: Option<Result<Choices, String>>,
     build: Option<Build>,
+    cargo: Option<CargoChoice>,
     search: String,
     category: Option<&'static str>,
     builds: Vec<Build>,
@@ -951,6 +1178,7 @@ impl Panel {
                 self.revision = Some(save.revision());
                 self.options = Some(Inventory::parse(save).and_then(|inv| choices(save, &inv)));
                 self.build = None;
+                self.cargo = None;
                 self.search.clear();
                 self.category = None;
                 self.builds = selectable_builds();
@@ -976,15 +1204,18 @@ impl Panel {
                     s.index + 1
                 )
             };
-            egui::ComboBox::from_label("Parking space")
-                .width(265.)
+            ui.label("Parking space");
+            let parking = egui::ComboBox::from_id_salt("garage-add-space")
+                .width(ui.available_width().clamp(80.0, 345.0))
                 .truncate()
                 .selected_text(space_label(opts.spaces[self.space]))
                 .show_ui(ui, |ui| {
                     for (i, &s) in opts.spaces.iter().enumerate() {
-                        ui.selectable_value(&mut self.space, i, space_label(s));
+                        if ui.selectable_value(&mut self.space, i, space_label(s)).changed() { self.message.clear(); }
                     }
                 });
+            parking.response.on_hover_text(space_label(opts.spaces[self.space]));
+            let previous = self.build;
             build_picker(
                 ui,
                 "garage-add-build",
@@ -993,8 +1224,15 @@ impl Panel {
                 &mut self.category,
                 &mut self.build,
             );
+            if self.build != previous {
+                self.message.clear();
+                self.cargo = None;
+            }
             let Some(build) = self.build else { return };
-            if build.group() != "Stock models" {
+            if build.has_cargo_picker() {
+                if cargo_picker(ui, &mut self.cargo, None) { self.message.clear(); }
+            }
+            if build.group() != "Stock models" || new_stock_base(build.recipe()) {
                 ui.weak(
                     "Check this build’s appearance and persistence after loading it in story mode.",
                 );
@@ -1007,8 +1245,9 @@ impl Panel {
                 ui.weak(format!(
                     "Adds the selected build with plate {plate} to this draft."
                 ));
-                if ui.button("Add to parking space").clicked() {
-                    match create_build(save, opts.spaces[self.space], build, &plate) {
+                let ready = !build.has_cargo_picker() || self.cargo.is_some();
+                if ui.add_enabled(ready, egui::Button::new("Add to parking space")).clicked() {
+                    match create_build_with_cargo(save, opts.spaces[self.space], build, &plate, self.cargo) {
                         Ok(guid) => created = Some(guid),
                         Err(e) => self.message = e,
                     }
@@ -1019,6 +1258,15 @@ impl Panel {
             }
         });
         created
+    }
+}
+
+#[cfg(test)]
+fn legacy_stock_cargo(model: u32) -> CargoChoice {
+    match stock_choices().models[&model].name.as_str() {
+        "impaler6" => CargoChoice::Capacity(4),
+        "vivanite" => CargoChoice::Capacity(6),
+        _ => CargoChoice::None,
     }
 }
 
@@ -1061,17 +1309,56 @@ mod tests {
     fn sample() -> Save {
         Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap()
     }
+    fn search_builds(text: &str) -> Vec<Build> {
+        let query = normalize_search(text);
+        let terms: Vec<_> = query.split_whitespace().map(SearchTerm::new).collect();
+        selectable_builds().into_iter().filter(|b| b.matches(&terms)).collect()
+    }
+
+    #[test]
+    fn picker_search_distinguishes_model_keys_and_preserves_the_legacy_dorado_alias() {
+        let ambulances: Vec<_> = search_builds("Ambulance")
+            .into_iter()
+            .filter(|build| build.label() == "Ambulance")
+            .collect();
+        assert_eq!(ambulances.len(), 2);
+        assert_ne!(ambulances[0].picker_label(), ambulances[1].picker_label());
+        assert!(ambulances.iter().all(|build| build.picker_label().ends_with(&build.recipe().name)));
+        assert_eq!(
+            search_builds("ambulance2").into_iter()
+                .filter(|build| build.label() == "Ambulance")
+                .collect::<Vec<_>>(),
+            vec![Build::ExpandedStock(game_hash("ambulance2"))],
+        );
+        let dorado = Build::Stock(game_hash("dorado"));
+        assert_eq!(dorado.picker_label(), "Dorado");
+        assert!(search_builds("Dorado '00").contains(&dorado));
+        assert!(search_builds("DORADO ’00").contains(&dorado));
+    }
+
+    #[test]
+    fn picker_search_matches_native_configuration_ids_in_each_radix() {
+        let index = native_stock().iter().position(|row| row.recipe.name == "elegy").unwrap();
+        let build = Build::NativeStock(index);
+        let config = native_stock()[index].config;
+        for id in [format!("{config:08X}"), format!("0X{config:08X}"), config.to_string()] {
+            assert!(search_builds(&format!("elegy {id}")).contains(&build), "{id}");
+        }
+        assert!(!search_builds(&format!("elegy 0x{:08X}", config ^ 1)).contains(&build));
+        assert!(!search_builds("elegy 0xnot-a-number").contains(&build));
+    }
+
     #[test]
     fn native_stock_choices_form_checksummed_records_and_park_in_the_practice_garage() {
         let native = native_stock();
-        assert_eq!(native.len(), 931);
+        assert_eq!(native.len(), 956);
         assert_eq!(
             native
                 .iter()
                 .map(|build| build.model)
                 .collect::<HashSet<_>>()
                 .len(),
-            74
+            76
         );
         let mut seen = HashSet::new();
         for (index, choice) in native.iter().enumerate() {
@@ -1102,6 +1389,42 @@ mod tests {
         }));
     }
 
+
+    #[test]
+    fn additional_stock_models_require_an_explicit_cargo_choice() {
+        for name in ["elegy", "lowline"] {
+            let model = game_hash(name);
+            let build = Build::Stock(model);
+            let base = build.recipe();
+            assert_eq!(base.name, name);
+            let mut save = sample();
+            let (inv, _) = garage(&save).unwrap();
+            let space = choices(&save, &inv).unwrap().spaces[0];
+            let original = save.bytes();
+            assert!(create_build_with_cargo(&mut save, space, build, "VC1 001", None).is_err());
+            assert!(create_build_with_cargo(
+                &mut save, space, build, "VC1 001", Some(CargoChoice::Capacity(u32::MAX))
+            ).is_err());
+            assert_eq!(save.bytes(), original);
+            for choice in std::iter::once(CargoChoice::None).chain(
+                stock_choices().cargo_templates.keys().copied().map(CargoChoice::Capacity)
+            ) {
+                let mut with_cargo = save.clone();
+                let guid = create_build_with_cargo(&mut with_cargo, space, build, "VC1 001", Some(choice)).unwrap();
+                let (after, cars) = garage(&Save::load(&with_cargo.bytes()).unwrap()).unwrap();
+                assert!(cars.iter().any(|c| c.guid == guid && c.model == model));
+                let trunks: Vec<_> = after.rows.values()
+                    .filter(|r| r.parent == guid && r.slot == game_hash("slotid_trunk"))
+                    .map(|r| (r.item, r.slot))
+                    .collect();
+                match choice {
+                    CargoChoice::None => assert!(trunks.is_empty()),
+                    CargoChoice::Capacity(size) => assert_eq!(trunks, vec![stock_choices().cargo_templates[&size]]),
+                }
+            }
+        }
+    }
+
     #[test]
     fn all_offered_builds_form_checksummed_records() {
         for build in all_builds() {
@@ -1130,8 +1453,9 @@ mod tests {
     #[test]
     fn all_stock_recipes_add_a_complete_vehicle_to_the_practice_garage() {
         let expected = &build_digests().stock;
-        assert_eq!(expected.len(), shop().models.len());
-        for (&model, rec) in &shop().models {
+        assert_eq!(stock_choices().models.len(), 77);
+        for &model in expected.keys() {
+            let rec = Build::Stock(model).recipe_for_cargo(Some(legacy_stock_cargo(model))).unwrap();
             let mut save = sample();
             save.patch_section(
                 DISCOVERY,
@@ -1252,7 +1576,7 @@ mod tests {
     fn stock_child_policy_keeps_condition_rows_and_the_model_specific_trunk() {
         for (name, trunk_size) in [("impaler6", 4), ("vivanite", 6)] {
             let model = game_hash(name);
-            let recipe = &shop().models[&model];
+            let recipe = &stock_choices().models[&model];
             let mut save = sample();
             save.patch_section(
                 DISCOVERY,

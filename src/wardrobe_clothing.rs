@@ -55,7 +55,8 @@ pub(super) fn catalogue() -> &'static BTreeMap<u32, Clothing> {
                 // personal menus, character, and distinct garment slots.
                 // V matches a registered player variation, fitted body and kit category.
                 ("P" | "B" | "T" | "U" | "N" | "V", None) if shop_price.is_none() => true,
-                ("E", None) if shop_price.is_none() => false,
+                // X identifies a complete saved outfit alias in the native catalogue.
+                ("E" | "X", None) if shop_price.is_none() => false,
                 ("S", Some("omit")) | ("-", None) => continue,
                 _ => panic!("inconsistent wardrobe rule for {id:08X}"),
             };

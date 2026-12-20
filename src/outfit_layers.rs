@@ -1,6 +1,6 @@
 //! Per-garment print choices. The game stores one raw appearance row per
 //! wearer and garment, shared by their active look and all saved outfits.
-use super::garment_layers::{inspect, mentions_word, suppress};
+use super::garment_layers::{cached_ids, inspect, mentions_word, suppress};
 use super::*;
 use std::borrow::Cow;
 
@@ -10,12 +10,7 @@ pub(crate) fn ids(owner: Owner, piece: Piece) -> BTreeSet<u32> {
     let Some(source) = render_record(owner, piece) else {
         return BTreeSet::new();
     };
-    inspect(source)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|layer| layer.state.is_none_or(|state| state == piece.state))
-        .map(|layer| layer.id)
-        .collect()
+    cached_ids(source, piece.state)
 }
 
 pub(crate) fn validate(owner: Owner, outfit: &Outfit, hidden: &Hidden) -> Result<(), String> {

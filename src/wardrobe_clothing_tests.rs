@@ -6,7 +6,7 @@ const EQUIPPED_STORY: &[u8] = include_bytes!("../fixtures/wardrobe-equipped-stor
 const LUCIA_ITEM: u32 = 0x068c4c99;
 
 #[test]
-fn native_wardrobe_matches_every_body_slot_and_ownership_decision() {
+fn native_wardrobe_matches_every_body_slot_price_and_ownership_decision() {
     let mut digest = Sha256::new();
     assert_eq!(catalogue().len(), 4805);
     assert_eq!(catalogue().values().filter(|item| item.ordinary).count(), 4078);
@@ -15,9 +15,18 @@ fn native_wardrobe_matches_every_body_slot_and_ownership_decision() {
         digest.update(garment.slot.to_be_bytes());
         digest.update(garment.bodies.as_bytes());
         digest.update([u8::from(garment.ordinary)]);
+        // Catalogue normalizes unpriced records to None. A nonzero value is the
+        // price caption, not a grant authorization or a real shop transaction.
+        digest.update(garment.shop_price.unwrap_or(0).to_be_bytes());
     }
-    assert_eq!(format!("{:x}", digest.finalize()), "62ca92b841f4fc9298594f1c26e9c2bb5297b976506d38c887d97ac0a5f470ec");
+    assert_eq!(format!("{:x}", digest.finalize()), "53230f940dcf387ef57c6a33b50b6e8e706ae99dc817010ab4e11d26cd24f05f");
+
     let robe = &catalogue()[&0xe3c07ceb];
+    assert_eq!(robe.slot, 0x2d09b655);
+    assert_eq!(robe.shop_price, None);
+    assert!(!include_str!("../assets/wardrobe-clothing.tsv")
+        .lines()
+        .any(|line| line.starts_with("e3c07ceb\t")));
     assert!(robe.fits(Owner::Lucia) && !robe.fits(Owner::Jason) && !robe.ordinary);
     assert!(!catalogue()[&0x03a335c5].ordinary);
 }
@@ -66,6 +75,33 @@ fn shop_prices_are_separate_from_authorization() {
     assert!(items[&0xb0319c82].ordinary);
     assert!(!items[&0x4a5c93b6].ordinary);
 }
+
+#[test]
+fn priced_bomber_variants_keep_separate_ordinary_grant_rules() {
+    const ORDINARY: u32 = 0x0c6bc76f;
+    const PROTECTED: u32 = 0x17eee6fa;
+    let ordinary = &catalogue()[&ORDINARY];
+    let protected = &catalogue()[&PROTECTED];
+    assert_eq!(ordinary.shop_price, Some(245));
+    assert_eq!(ordinary.shop_price, protected.shop_price);
+    assert_eq!(ordinary.slot, 0x022bd537);
+    assert_eq!(ordinary.slot, protected.slot);
+    assert!(ordinary.fits(Owner::Jason) && protected.fits(Owner::Jason));
+    assert!(ordinary.ordinary && !protected.ordinary);
+
+    let mut save = Save::load(STORY).unwrap();
+    let before = save.bytes();
+    assert!(grant(&mut save, Owner::Lucia, ORDINARY).is_err());
+    assert!(grant(&mut save, Owner::Jason, PROTECTED).is_err());
+    assert_eq!(save.bytes(), before);
+
+    grant(&mut save, Owner::Jason, ORDINARY).unwrap();
+    let reopened = Save::load(&save.bytes()).unwrap();
+    let (_, rows) = inventory_rows(&reopened, Owner::Jason).unwrap();
+    assert!(rows.iter().any(|row| row.garment == ORDINARY && row.slot == ordinary.slot));
+    assert!(!rows.iter().any(|row| row.garment == PROTECTED));
+}
+
 
 #[path = "npc_accessory_audit.rs"]
 mod accessory_audit;
@@ -402,4 +438,115 @@ fn personal_menu_and_story_awards_keep_distinct_effects() {
         count[source][usize::from(lucia)] += 1;
     }
     assert_eq!(count, [[54, 48], [10, 12], [2, 5], [0, 4], [1, 2]]);
+}
+
+fn local_wardrobe_evidence(
+    before: &Save,
+    after: &Save,
+    owner: Owner,
+    item: u32,
+    reload: Option<&Save>,
+) -> Result<Value, String> {
+    fn target(rows: &[WearRow], item: u32) -> Result<Option<Value>, String> {
+        let mut found = rows.iter().filter(|row| row.garment == item);
+        let first = found.next();
+        if found.next().is_some() {
+            return Err("The selected garment has duplicate inventory rows.".into());
+        }
+        Ok(first.map(|row| json!({
+            "slot": format!("{:08X}", row.slot),
+            "equipped": row.equipped,
+        })))
+    }
+    fn unlock(save: &Save, item: u32) -> Result<Option<u8>, String> {
+        // Discard section and path; the output contains no instance identifiers.
+        Ok(item_unlock(save, item)?.map(|(_, _, state)| state))
+    }
+    let other = match owner {
+        Owner::Lucia => Owner::Jason,
+        Owner::Jason => Owner::Lucia,
+    };
+    let (_, a) = inventory_rows(before, owner)?;
+    let (_, b) = inventory_rows(after, owner)?;
+    let first = target(&a, item)?;
+    let second = target(&b, item)?;
+    let a_unlock = unlock(before, item)?;
+    let b_unlock = unlock(after, item)?;
+    let unrelated_selected_rows_unchanged = a.iter().filter(|r| r.garment != item)
+        .eq(b.iter().filter(|r| r.garment != item));
+    let other_wardrobe_unchanged = inventory_rows(before, other)?.1 == inventory_rows(after, other)?.1;
+    let persisted = reload.map(|save| -> Result<Value, String> {
+        let (_, rows) = inventory_rows(save, owner)?;
+        let row = target(&rows, item)?;
+        let state = unlock(save, item)?;
+        Ok(json!({
+            "row": row,
+            "unlock_value": state,
+            "same_as_after": row == second && state == b_unlock,
+        }))
+    }).transpose()?;
+    Ok(json!({
+        "character": owner.name(),
+        "item": format!("{item:08X}"),
+        "before_row": first,
+        "after_row": second,
+        "before_unlock_value": a_unlock,
+        "after_unlock_value": b_unlock,
+        "newly_owned": first.is_none() && second.is_some(),
+        "other_selected_wardrobe_rows_unchanged": unrelated_selected_rows_unchanged,
+        "other_character_wardrobe_rows_unchanged": other_wardrobe_unchanged,
+        "reload": persisted,
+        "scope": "Selected item and wardrobe inventory only; source, presentation and whole-save equality are not asserted.",
+    }))
+}
+
+#[test]
+fn wardrobe_pair_reports_synthetic_new_purchase_and_repeat_separately() {
+    let before = Save::load(STORY).unwrap();
+    let mut after = before.clone();
+    grant(&mut after, Owner::Lucia, LUCIA_ITEM).unwrap();
+    let reload = Save::load(&after.bytes()).unwrap();
+    let report = local_wardrobe_evidence(&before, &after, Owner::Lucia, LUCIA_ITEM, Some(&reload)).unwrap();
+    assert!(report["before_row"].is_null());
+    assert_eq!(report["item"], "068C4C99");
+    assert_eq!(report["after_row"]["equipped"], false);
+    assert_eq!(report["newly_owned"], true);
+    assert_eq!(report["other_selected_wardrobe_rows_unchanged"], true);
+    assert_eq!(report["other_character_wardrobe_rows_unchanged"], true);
+    assert_eq!(report["reload"]["same_as_after"], true);
+
+    let unchanged = local_wardrobe_evidence(&after, &after, Owner::Lucia, LUCIA_ITEM, None).unwrap();
+    assert_eq!(unchanged["newly_owned"], false);
+    assert!(unchanged["reload"].is_null());
+    let lost = local_wardrobe_evidence(&before, &after, Owner::Lucia, LUCIA_ITEM, Some(&before)).unwrap();
+    assert_eq!(lost["newly_owned"], true);
+    assert_eq!(lost["reload"]["same_as_after"], false);
+}
+
+#[test]
+#[ignore = "optional read-only probe for authorized already-readable local copies"]
+fn local_wardrobe_pair_probe() {
+    use std::{env, fs, io::Read};
+    fn open(path: std::ffi::OsString) -> Save {
+        let file = fs::File::open(path).expect("Cannot open selected slot.");
+        let mut bytes = Vec::new();
+        file.take(32 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes).expect("Cannot read selected slot.");
+        assert!(bytes.len() <= 32 * 1024 * 1024, "Selected slot exceeds the 32 MiB audit limit.");
+        Save::load(&bytes).expect("Selected slot is not a supported readable JSAV.")
+    }
+    let before = open(env::var_os("VICE_WARDROBE_BEFORE").expect("Set VICE_WARDROBE_BEFORE."));
+    let after = open(env::var_os("VICE_WARDROBE_AFTER").expect("Set VICE_WARDROBE_AFTER."));
+    let owner = match env::var("VICE_WARDROBE_OWNER").as_deref() {
+        Ok("lucia") => Owner::Lucia,
+        Ok("jason") => Owner::Jason,
+        _ => panic!("Use lucia or jason for VICE_WARDROBE_OWNER."),
+    };
+    let raw = env::var("VICE_WARDROBE_ITEM").expect("Set VICE_WARDROBE_ITEM.");
+    assert!(raw.len() == 8 && raw.bytes().all(|b| b.is_ascii_hexdigit()), "Use eight hex digits.");
+    let item = u32::from_str_radix(&raw, 16).unwrap();
+    let reload = env::var_os("VICE_WARDROBE_RELOAD").map(open);
+    let report = local_wardrobe_evidence(&before, &after, owner, item, reload.as_ref())
+        .expect("Selected observations did not have a recognizable wardrobe layout.");
+    println!("{}", serde_json::to_string_pretty(&report).unwrap());
 }

@@ -10,6 +10,25 @@ pub(super) struct Garage {
     pub ambient_twin: bool,
 }
 
+// Decode the saved bay before applying the existing write policy.
+fn saved_bay_capacity(item: u32) -> Option<usize> {
+    match item {
+        item if item == game_hash("garage_01") => Some(1),
+        item if item == game_hash("garage_02") => Some(2),
+        item if item == game_hash("garage_03") => Some(3),
+        item if item == game_hash("garage_05") => Some(5),
+        item if item == game_hash("garage_10") => Some(10),
+        _ => None,
+    }
+}
+
+impl Garage {
+    pub(super) fn writable_capacity(&self, bay: u32) -> Option<usize> {
+        let observed = saved_bay_capacity(bay)?;
+        (bay == self.bay && observed == self.capacity).then_some(observed)
+    }
+}
+
 #[derive(Deserialize, Clone, Copy)]
 struct Link(u32, Option<usize>, bool);
 
@@ -43,14 +62,34 @@ where
     D: Deserializer<'de>,
 {
     use serde::de::Error;
-    let policy = HashMap::<u32, (String, Option<usize>)>::deserialize(d)?;
+    let policy = HashMap::<u32, (Option<String>, Option<usize>)>::deserialize(d)?;
     let mut links: HashMap<u32, Link> =
         serde_json::from_str(include_str!("../assets/garage-property-links.json"))
             .map_err(D::Error::custom)?;
-    // Only previously supported properties may become write targets.
+    let titles: HashMap<u32, String> =
+        serde_json::from_str(include_str!("../assets/garage-property-titles.json"))
+            .map_err(D::Error::custom)?;
+    if titles.len() != links.len() || !titles.keys().all(|key| links.contains_key(key)) {
+        return Err(D::Error::custom("garage identity mismatch"));
+    }
+    // Published counts are used only for previously supported sites without an
+    // observed bay. The inventory must independently carry the same bay ID.
+    let evidence: HashMap<u32, usize> =
+        serde_json::from_str(include_str!("../assets/garage-bay-evidence.json"))
+            .map_err(D::Error::custom)?;
+    if !evidence.keys().all(|id| policy.contains_key(id)) {
+        return Err(D::Error::custom("unregistered garage size"));
+    }
+    // A known garage name does not grant permission to add or replace a car.
     policy
         .into_iter()
         .map(|(id, (title, fallback))| {
+            let title = title.or_else(|| titles.get(&id).cloned())
+                .ok_or_else(|| D::Error::custom("missing garage name"))?;
+            let fallback = match (evidence.get(&id).copied(), fallback) {
+                (Some(_), Some(_)) => return Err(D::Error::custom("conflicting garage size")),
+                (a,b) => a.or(b),
+            };
             let link = links
                 .remove(&id)
                 .ok_or_else(|| D::Error::custom("missing garage link"))?;
@@ -70,11 +109,16 @@ mod tests {
         let mut rules = shop().properties.iter().collect::<Vec<_>>();
         rules.sort_unstable_by_key(|row| *row.0);
         assert_eq!(rules.len(), 17);
+        let titles = rules.iter().map(|(_, g)| g.title.as_str()).collect::<HashSet<_>>();
+        assert_eq!(titles.len(), rules.len());
+        assert!(titles.iter().all(|s| !s.trim().is_empty()));
+        let garage = &shop().properties[&game_hash("property_stockyard_garage")];
+        assert_eq!(garage.writable_capacity(game_hash("garage_02")), Some(2));
+        assert_eq!(garage.writable_capacity(game_hash("garage_01")), None);
         let mut signature = Sha256::new();
         for (id, g) in rules {
             signature.update(format!(
-                "{id}|{}|{}|{}|{}|{}|{}\n",
-                g.title,
+                "{id}|{}|{}|{}|{}|{}\n",
                 g.container,
                 game_hash("slotid_garage_container"),
                 g.bay,
@@ -84,7 +128,7 @@ mod tests {
         }
         assert_eq!(
             format!("{:x}", signature.finalize()),
-            "6c7fa093b23acef6bca681d4a5881aba9ff633c7cc26cc1cfd4fda106b463de8"
+            "e3c75279b9feec37b06a1bf8413c2619280e8da3a6ce10c89be883c605d2ae49"
         );
     }
 

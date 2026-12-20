@@ -1,4 +1,4 @@
-# Item, slot, body, rule (M event, G paired reward, D paired story protection, E story award, B personal clothing menu, T paired wardrobe award, W pickup, S shop, P priced story clothing, C clothing menu, R wardrobe only, A accessory pickup or matched fit, U personal wardrobe award, N complete named wardrobe set, V native registered variation, - unresolved), store list price
+# Item, slot, body, rule (M event, G paired reward, D paired story protection, E story award, B personal clothing menu, T paired wardrobe award, W pickup, S shop, P priced story clothing, C clothing menu, R wardrobe only, A accessory pickup or matched fit, U personal wardrobe award, N complete named wardrobe set, V native registered variation, X composite outfit, - unresolved), store list price
 0008a1ae	022bd537	J	S	35
 001fb041	671df70d	L	-	0
 00233eb5	025dd593	J	S	42
@@ -7869,7 +7869,7 @@ e3abe58d	a037e99f	J	-	0
 e3b001cf	671df70d	J	S	619
 e3b5bbc2	9fd13851	J	-	0
 e3c03e42	3edc3c10	L	S	65
-e3c07ceb	2d09b655	L	-	0
+e3c07ceb	2d09b655	L	X	0
 e3ccfc71	a037e99f	L	-	0
 e3da0346	85fc2386	L	-	0
 e3e1ff3c	f3c4b861	J	S	345

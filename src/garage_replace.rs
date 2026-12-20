@@ -139,12 +139,7 @@ fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
         .into_iter()
         .filter(|b| {
             cargo.as_ref().is_none_or(|c| {
-                b.recipe()
-                    .children
-                    .iter()
-                    .filter(|&&(i, s)| i == c.item && s == game_hash("slotid_trunk"))
-                    .count()
-                    == 1
+                b.accepts_cargo(c.item)
             })
         })
         .collect();
@@ -286,7 +281,12 @@ fn replace(
     build: Build,
     plate: &str,
 ) -> Result<u64, String> {
-    replace_with_confirmation(save, revision, expected, build, plate, false)
+    let cargo = match build {
+        Build::Stock(model) => Some(legacy_stock_cargo(model)),
+        Build::NativeStock(_) => Some(CargoChoice::None),
+        _ => None,
+    };
+    replace_with_confirmation(save, revision, expected, build, plate, false, cargo)
 }
 
 #[cfg(test)]
@@ -302,7 +302,11 @@ pub(in crate::garage) fn replace_sample(save: &mut Save, title: &str) -> u64 {
             target(save, &inv, car).is_ok_and(|t| t.builds.contains(&build) && t.cargo.is_none())
         })
         .unwrap();
-    replace_with_confirmation(save, save.revision(), car, build, "VIC 610", true).unwrap()
+    let cargo = match build {
+        Build::Stock(model) => Some(legacy_stock_cargo(model)),
+        _ => None,
+    };
+    replace_with_confirmation(save, save.revision(), car, build, "VIC 610", true, cargo).unwrap()
 }
 
 fn replace_with_confirmation(
@@ -312,6 +316,7 @@ fn replace_with_confirmation(
     build: Build,
     plate: &str,
     remove_unidentified: bool,
+    cargo: Option<CargoChoice>,
 ) -> Result<u64, String> {
     if save.revision() != revision {
         return Err("This preview belongs to an older draft. Select the vehicle again.".into());
@@ -336,6 +341,13 @@ fn replace_with_confirmation(
     if !target.builds.contains(&build) {
         return Err("This replacement is unavailable for this slot.".into());
     }
+    if let Some(required) = &target.cargo {
+        let recipe = build.recipe_for_cargo(cargo)?;
+        let mount = (required.item, game_hash("slotid_trunk"));
+        if recipe.children.iter().filter(|&&child| child == mount).count() != 1 {
+            return Err("Choose the matching trunk for the existing cargo.".into());
+        }
+    }
     let mut staged = save.clone();
     let temporarily_parked = target
         .cargo
@@ -344,7 +356,7 @@ fn replace_with_confirmation(
         .unwrap_or_default();
     update_inventory(&mut staged, &inv, &target.rows, &temporarily_parked)?;
     remove_record(&mut staged, car)?;
-    let new_guid = create_build(&mut staged, target.space, build, plate)?;
+    let new_guid = create_build_with_cargo(&mut staged, target.space, build, plate, cargo)?;
     let mut moved = HashMap::new();
     if let Some(c) = &target.cargo {
         let intermediate = Inventory::parse(&staged)?;
@@ -404,6 +416,7 @@ pub(in crate::garage) struct ReplacePanel {
     snapshot: Option<(u64, u64)>,
     target: Option<Result<Target, String>>,
     selection: Option<Build>,
+    cargo: Option<CargoChoice>,
     remove_unidentified: bool,
     search: String,
     category: Option<&'static str>,
@@ -422,6 +435,7 @@ impl ReplacePanel {
             self.snapshot = Some(snapshot);
             self.target = Some(Inventory::parse(save).and_then(|inv| target(save, &inv, car)));
             self.selection = None;
+            self.cargo = None;
             self.remove_unidentified = false;
             self.search.clear();
             self.category = None;
@@ -474,6 +488,7 @@ impl ReplacePanel {
                 "Remove these attachments with this vehicle",
             );
         }
+        let previous = self.selection;
         build_picker(
             ui,
             "garage-replace-build",
@@ -482,12 +497,16 @@ impl ReplacePanel {
             &mut self.category,
             &mut self.selection,
         );
+        if self.selection != previous {
+            self.message.clear();
+            self.cargo = None;
+        }
         if let Some(build) = self.selection {
             let mut confirm = false;
             crate::studio_ui::surface(13).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.weak("Replacement preview");
-                ui.heading(build.label());
+                ui.heading(build.picker_label());
                 ui.label(format!("Replaces {} · {}", car.title, build.group()));
                 if build.group() != "Stock models" {
                     ui.weak("Confirm this build’s appearance and persistence in story mode.");
@@ -498,11 +517,11 @@ impl ReplacePanel {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.label("New plate");
-                    ui.add(
+                    if ui.add(
                         egui::TextEdit::singleline(&mut self.plate)
                             .desired_width(100.0)
                             .char_limit(12),
-                    );
+                    ).changed() { self.message.clear(); }
                 });
                 let valid = match plate_code(&self.plate) {
                     Ok(code) => {
@@ -517,9 +536,15 @@ impl ReplacePanel {
                         false
                     }
                 };
+                if build.has_cargo_picker() {
+                    if cargo_picker(ui, &mut self.cargo, target.cargo.as_ref().map(|c| c.item)) {
+                        self.message.clear();
+                    }
+                }
+                let cargo_ready = !build.has_cargo_picker() || self.cargo.is_some();
                 confirm = ui
                     .add_enabled(
-                        valid && (target.unknown.is_empty() || self.remove_unidentified),
+                        valid && cargo_ready && (target.unknown.is_empty() || self.remove_unidentified),
                         crate::studio_ui::primary("Replace in draft"),
                     )
                     .clicked();
@@ -532,6 +557,7 @@ impl ReplacePanel {
                     build,
                     &self.plate,
                     self.remove_unidentified,
+                    self.cargo,
                 ) {
                     Ok(id) => return Some(id),
                     Err(e) => self.message = e,
@@ -716,6 +742,23 @@ mod tests {
         let rev = s.revision();
         assert!(replace(&mut s, rev, old, Build::Special(0), "VC1 001").is_err());
         assert_eq!(s.bytes(), original);
+        let build = Build::Stock(game_hash("elegy"));
+        let mut stock = s.clone();
+        assert!(replace_with_confirmation(
+            &mut stock, rev, old, build, "VC1 001", false, Some(CargoChoice::None)
+        ).is_err());
+        assert_eq!(stock.bytes(), original);
+        let new = replace_with_confirmation(
+            &mut stock, rev, old, build, "VC1 001", false, Some(CargoChoice::Capacity(2))
+        ).unwrap();
+        let restored = Save::load(&stock.bytes()).unwrap();
+        let (stock_inv, stock_cars) = garage(&restored).unwrap();
+        assert!(stock_cars.iter().any(|c| c.guid == new && c.model == build.model()));
+        let stock_trunk = stock_inv.rows.values()
+            .find(|r| r.parent == new && r.item == trunk_item && r.slot == slot)
+            .unwrap();
+        assert_eq!(stock_inv.rows[&stored].parent, stock_trunk.guid);
+        assert_eq!(stock_inv.rows[&child].parent, stored);
         let mut duplicate = s.clone();
         Inventory::parse(&duplicate)
             .unwrap()

@@ -1,26 +1,80 @@
 //! Follow the selected weapon's GUID subtree, as in Save Garage 1.52.0's
 //! guns.held_weapons. A part flagged on an inactive kit remains selected on
 //! that kit. Weapon holster state is independent of its configured loadout.
-//! Item and slot labels come from that release's itemcatalog and itemnames.
+//! Unresolved labels, item kinds and slot captions retain their existing provenance.
+//! Verified English item captions are packaged separately from those rules.
 use super::*;
 use std::collections::HashMap;
 #[path = "armory_materials.rs"]
 mod materials;
 #[path = "armory_switch.rs"]
 mod switch;
+#[path = "armory_copy_build.rs"]
+mod copy_build;
+pub(super) use copy_build::{CopyParts, apply_copy};
 pub(super) use materials::{MaterialChange, Materials, apply_material};
 pub(super) use switch::{Switch, apply_switch};
 
 #[derive(Deserialize)]
 struct Labels {
     items: HashMap<u32, (String, Option<String>)>,
-    slots: HashMap<u32, String>,
+    slots: HashMap<u32, Option<String>>,
 }
+fn with_captions(mut catalog: Labels, captions: HashMap<u32, String>) -> Labels {
+    for (id, caption) in captions {
+        let (_, legacy) = catalog
+            .items
+            .get_mut(&id)
+            .expect("caption must refer to an existing component");
+        assert!(legacy.is_none(), "caption must not override a legacy value");
+        assert!(!caption.is_empty(), "caption must not be empty");
+        *legacy = Some(caption);
+    }
+    catalog
+}
+
+fn with_stock_captions(mut catalog: Labels, ids: &[u32]) -> Labels {
+    for id in ids {
+        let (kind, prior) = catalog.items.get_mut(id).expect("existing stock caption ID");
+        assert_eq!(kind.as_str(), "base", "stock caption must not classify an item");
+        assert!(prior.is_none(), "stock caption cannot override an existing label");
+        *prior = Some("Stock kit".to_owned());
+    }
+    catalog
+}
+
+fn with_slot_captions(mut catalog: Labels, captions: HashMap<u32, String>) -> Labels {
+    for (id, caption) in captions {
+        let old = catalog.slots.get_mut(&id).expect("existing slot for verified caption");
+        assert!(old.is_none(), "slot caption cannot override a retained label");
+        assert!(!caption.is_empty(), "slot caption must not be empty");
+        *old = Some(caption);
+    }
+    assert!(catalog.slots.values().all(Option::is_some), "missing verified slot caption");
+    catalog
+}
+
+pub(super) fn independent_slot_captions() -> &'static HashMap<u32, String> {
+    static CAPTIONS: OnceLock<HashMap<u32, String>> = OnceLock::new();
+    CAPTIONS.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/armory-slot-captions.json"))
+            .expect("packaged independent slot captions")
+    })
+}
+
 fn labels() -> &'static Labels {
     static LABELS: OnceLock<Labels> = OnceLock::new();
     LABELS.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/armory-components.json"))
-            .expect("packaged component catalogue")
+        let legacy = serde_json::from_str(include_str!("../assets/armory-components.json"))
+            .expect("packaged component catalogue");
+        let captions = serde_json::from_str(include_str!("../assets/armory-component-captions.json"))
+            .expect("packaged independent component captions");
+        let stock_ids: Vec<u32> = serde_json::from_str(include_str!(
+            "../assets/armory-stock-caption-ids.json"
+        )).expect("packaged native stock caption IDs");
+        let named = with_captions(legacy, captions);
+        let stock = with_stock_captions(named, &stock_ids);
+        with_slot_captions(stock, independent_slot_captions().clone())
     })
 }
 #[derive(Debug)]
@@ -51,7 +105,7 @@ impl Component {
         }
     }
     fn slot_name(&self) -> &str {
-        match labels().slots.get(&self.slot).map(String::as_str) {
+        match labels().slots.get(&self.slot).and_then(Option::as_deref) {
             Some("Rcvr") => "Receiver",
             Some("Hshield") => "Heat shield",
             Some("Dcover") => "Dust cover",
@@ -286,20 +340,27 @@ pub(super) struct Browser {
     query: String,
     show_ids: bool,
     staged_switch: Option<switch::Preview>,
+    staged_copy: Option<copy_build::CopyPreview>,
 }
 
 impl Browser {
     #[cfg(feature = "ui-capture")]
     pub(super) fn preview_finishes(&mut self) { self.filter = Filter::Appearance; }
     pub(super) fn has_pending(&self) -> bool {
-        self.staged_switch.is_some()
+        self.staged_switch.is_some() || self.staged_copy.is_some()
     }
 
     pub(super) fn clear_staging(&mut self) {
         self.staged_switch = None;
+        self.staged_copy = None;
     }
 
     pub(super) fn confirm(&mut self, ui: &mut egui::Ui, blocked: bool) -> Option<Action> {
+        if let Some(preview) = &self.staged_copy {
+            let (action, discard) = preview.confirm(ui, blocked);
+            if discard { self.clear_staging(); }
+            return action;
+        }
         let choice = self.staged_switch.as_ref()?;
         let (apply, discard) = crate::studio_ui::accent_card(ui, crate::studio_ui::PINK, |ui| {
             ui.heading("Review loadout change");
@@ -356,6 +417,9 @@ pub(super) fn show(
     }
     if *filter == Filter::Customize {
         browser.staged_switch = switch::show(ui, weapon, &view.locker, pending);
+        if browser.staged_switch.is_none() {
+            browser.staged_copy = copy_build::show_donors(ui, view, weapon, pending);
+        }
         return None;
     }
     ui.horizontal_wrapped(|ui| {
@@ -474,6 +538,10 @@ pub(super) fn show(
 }
 
 #[cfg(test)]
+#[path = "armory_pair_audit.rs"]
+mod pair_audit;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     const SAMPLE: &[u8] = include_bytes!("../fixtures/armory-story.jsav");
@@ -503,6 +571,194 @@ mod tests {
             .unwrap();
         (save, first, second, finish_guid, pistol)
     }
+    #[test]
+    fn verified_captions_display_without_granting_variant_eligibility() {
+        let entries = [
+            (0x0094BE96, "The Silver 1922", true),
+            (0x08EBCE6B, "Dark", false),
+            (0x043DEDD7, "Pink Topo Map", false),
+            (0x01CE1635, "Standard", false),
+            (0xF1C71005, "Component · F1C71005", false),
+        ];
+        for (id, label, variant) in entries {
+            let mut row = Component {
+                id,
+                guid: 2,
+                parent: 1,
+                slot: 0,
+                depth: 1,
+                quantity: 1,
+                equipped: true,
+                inherited: true,
+                index: 0,
+            };
+            assert_eq!(row.label(), label, "label at {id:08X}");
+            assert_eq!(row.is_variant(), variant, "role at {id:08X}");
+            row.depth = 2;
+            assert_eq!(row.label(), label);
+            assert!(!row.is_variant());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "caption must not override a legacy value")]
+    fn verified_caption_cannot_override_a_remaining_caption() {
+        let catalog = Labels {
+            items: HashMap::from([(1, ("base".into(), Some("Stock kit".into())))]),
+            slots: HashMap::new(),
+        };
+        with_captions(catalog, HashMap::from([(1, "Different".into())]));
+    }
+
+    #[test]
+    fn derived_stock_captions_preserve_stock_and_variant_roles() {
+        let catalog = labels();
+        let stocks: Vec<_> = catalog.items.values().filter(|(kind, _)| kind == "base").collect();
+        assert_eq!(stocks.len(), 67);
+        assert!(stocks.iter().all(|(_, text)| text.as_deref() == Some("Stock kit")));
+        let original: Labels =
+            serde_json::from_str(include_str!("../assets/armory-components.json")).unwrap();
+        assert_eq!(original.items.values().filter(|(kind, label)|
+            kind == "base" && label.is_none()).count(), 63);
+        assert_eq!(catalog.items.values().filter(|(kind, _)| kind == "variant").count(), 130);
+    }
+
+    #[test]
+    #[should_panic(expected = "stock caption must not classify an item")]
+    fn derived_stock_caption_never_reclassifies_a_variant() {
+        with_stock_captions(Labels {
+            items: HashMap::from([(1, ("variant".into(), None))]),
+            slots: HashMap::new(),
+        }, &[1]);
+    }
+
+    #[test]
+    fn verified_slot_names_are_display_only() {
+        let actual = labels();
+        assert_eq!(actual.slots.len(), 308);
+        assert!(actual.slots.values().all(Option::is_some));
+        let mut example = Labels {
+            items: HashMap::from([(10, ("attachment".into(), None))]),
+            slots: HashMap::from([(20, None), (30, Some("Rcvr".into()))]),
+        };
+        example = with_slot_captions(example, HashMap::from([(20, "Barrel".into())]));
+        assert_eq!(example.slots[&20].as_deref(), Some("Barrel"));
+        assert_eq!(example.slots[&30].as_deref(), Some("Rcvr"));
+        assert_eq!(example.items[&10], ("attachment".to_owned(), None));
+    }
+
+    #[test]
+    #[should_panic(expected = "missing verified slot caption")]
+    fn verified_slot_labels_fail_closed_when_missing() {
+        with_slot_captions(Labels {
+            items: HashMap::new(), slots: HashMap::from([(1, None)]),
+        }, HashMap::new());
+    }
+
+    #[test]
+    fn independently_named_appearance_parts_do_not_unlock_a_locker() {
+        let (mut save, _, weapon, component, _) = two_copies();
+        let inv = save.section_json(INV).unwrap();
+        let pos = Armory::read(&inv, 1).unwrap().instances.unwrap().iter()
+            .find(|w| w.guid == weapon).unwrap().components.iter()
+            .find(|r| r.guid == component).unwrap().index;
+        let path = format!("{PLAYERS}/1/{}/{ITEM}/$data/{pos}", LISTS[0]);
+        let sec = 0x6296c122;
+        for id in [0x08EBCE6B_u32, 0x043DEDD7, 0x01CE1635] {
+            save.patch_section(INV, &[(&path, json!(id))]).unwrap();
+            save.replace_section(sec, serde_json::to_vec(&json!({
+                "$0x7a47cb05": {"$0x6296c122": {
+                    IDS: {"$content":"int_array", "$data":[id]},
+                    STATES: {"$content":"char_array", "$data":[16]},
+                }}
+            })).unwrap()).unwrap();
+            let bytes = save.bytes();
+            assert_eq!(apply(&mut save, 1, Action::EnableFinish { instance: weapon, kit: component })
+                .unwrap_err(), "Select an owned variant kit for this weapon.");
+            assert_eq!(save.bytes(), bytes);
+        }
+    }
+
+    #[test]
+    fn synthetic_experimental_rows_reopen_without_enabling_an_override() {
+        let (original, recipient, donor, variant, gun) = two_copies();
+        let models = models();
+        let target = models.mods.iter().find(|m| m.gun == gun).unwrap();
+        let foreign = models.mods.iter().filter(|m| m.gun != gun)
+            .flat_map(|m| &m.items)
+            .find(|part| !target.items.iter().any(|allowed| allowed.id == part.id))
+            .unwrap();
+        let target_part = &target.items[0];
+        let original_data = original.section_json(INV).unwrap();
+        let view = Armory::read(&original_data, 1).unwrap();
+        let target_kit = view.instances.as_ref().unwrap().iter()
+            .find(|w| w.guid == recipient).unwrap().base(target.kit).unwrap().guid;
+        for (parent, instance, item, slot) in [
+            (target_kit, recipient, foreign.id, foreign.slot),
+            (target_kit, recipient, 0x043DEDD7, target_part.slot),
+            (variant, donor, target_part.id, target_part.slot),
+        ] {
+            let (row_guid, _) = view.next_guid(&original_data).unwrap();
+            let owner_path = format!("{PLAYERS}/1");
+            let mut inventory = original_data.pointer(&owner_path).unwrap().clone();
+            // Deliberately bypass normal edit rules on an in-memory synthetic fixture.
+            add_child(&mut inventory, row_guid, parent, item, slot, 1, true).unwrap();
+            let mut sandbox = original.clone();
+            sandbox.patch_section(INV, &[(&owner_path, inventory)]).unwrap();
+            let bytes = sandbox.bytes();
+            let reopened = Save::load(&bytes).unwrap();
+            assert_eq!(reopened.bytes(), bytes);
+            for (id, body) in original.section_bodies().filter(|(id, _)| *id != INV) {
+                assert_eq!(reopened.section_bytes(id).unwrap(), body);
+            }
+            let data = reopened.section_json(INV).unwrap();
+            assert_eq!(data.pointer(&format!("{PLAYERS}/0")), original_data.pointer(&format!("{PLAYERS}/0")));
+            let view = Armory::read(&data, 1).unwrap();
+            let weapons = view.instances.unwrap();
+            let row = weapons.iter().find(|w| w.guid == instance).unwrap().components.iter()
+                .find(|row| row.guid == row_guid).unwrap();
+            assert_eq!((row.parent, row.id, row.slot, row.equipped), (parent, item, slot, true));
+            assert!(!weapons.iter().find(|w| w.guid != instance).unwrap().components.iter()
+                .any(|row| row.guid == row_guid));
+        }
+        let mut safe = original.clone();
+        let result = apply(&mut safe, 1, Action::AddPart { instance: recipient, gun, part: foreign.id });
+        assert_eq!(result.unwrap_err(), "This part is incompatible with the selected weapon.");
+        assert_eq!(safe.bytes(), original.bytes());
+    }
+
+    #[test]
+    fn a_compatible_donor_part_can_be_added_to_the_standard_kit_only() {
+        let (mut save, recipient, donor, variant, gun) = two_copies();
+        let target = models().mods.iter().find(|m| m.gun == gun).unwrap();
+        let part = &target.items[0];
+        let original = save.section_json(INV).unwrap();
+        let view = Armory::read(&original, 1).unwrap();
+        let (donor_row, _) = view.next_guid(&original).unwrap();
+        let path = format!("{PLAYERS}/1");
+        let mut inv = original.pointer(&path).unwrap().clone();
+        add_child(&mut inv, donor_row, variant, part.id, part.slot, 1, true).unwrap();
+        save.patch_section(INV, &[(&path, inv)]).unwrap();
+        let before = save.clone();
+        apply(&mut save, 1, Action::AddPart { instance: recipient, gun, part: part.id }).unwrap();
+        let reopened = Save::load(&save.bytes()).unwrap();
+        let data = reopened.section_json(INV).unwrap();
+        let view = Armory::read(&data, 1).unwrap();
+        let weapons = view.instances.unwrap();
+        let standard = weapons.iter().find(|w| w.guid == recipient).unwrap();
+        let child = standard.components.iter().find(|r| r.id == part.id).unwrap();
+        assert_eq!(child.parent, standard.base(target.kit).unwrap().guid);
+        assert_ne!(child.guid, donor_row);
+        assert!(!child.equipped, "Add Part grants an owned spare, not an automatic fit");
+        let named = weapons.iter().find(|w| w.guid == donor).unwrap();
+        let original_part = named.components.iter().find(|r| r.guid == donor_row).unwrap();
+        assert_eq!((original_part.parent, original_part.slot, original_part.equipped),
+                   (variant, part.slot, true));
+        for (id, body) in before.section_bodies().filter(|(id, _)| *id != INV) {
+            assert_eq!(reopened.section_bytes(id).unwrap(), body);
+        }
+    }
+
     #[test]
     fn duplicate_copies_keep_separate_active_kits_spares_and_new_parts() {
         let (mut s, first, second, finish, gun) = two_copies();
@@ -562,6 +818,85 @@ mod tests {
         assert_eq!(child.parent, after[1].base(m.kit).unwrap().guid);
         assert!(!child.installed());
         assert_eq!(child.state(), "Owned");
+    }
+
+    #[test]
+    fn unknown_kit_caption_is_readable_but_cannot_enable_locker_state() {
+        let (mut save, _, weapon, variant, _) = two_copies();
+        let data = save.section_json(INV).unwrap();
+        let view = Armory::read(&data, 1).unwrap();
+        let kit = view.instances.as_ref().unwrap().iter()
+            .find(|w| w.guid == weapon).unwrap().components.iter()
+            .find(|c| c.guid == variant).unwrap();
+        assert_eq!(kit.label(), "Mahi Nipper .38");
+        assert!(kit.is_variant());
+
+        let unknown = 0xF1C71005_u32;
+        assert!(!labels().items.contains_key(&unknown));
+        let path = format!("{PLAYERS}/{}/{}/{ITEM}/$data/{}", view.player, LISTS[0], kit.index);
+        save.patch_section(INV, &[(&path, json!(unknown))]).unwrap();
+        let ledger = json!({"$0x7a47cb05": {"$0x6296c122": {
+            IDS: {"$content": "int_array", "$data": [unknown]},
+            STATES: {"$content": "char_array", "$data": [16]},
+        }}});
+        save.replace_section(0x6296c122, serde_json::to_vec(&ledger).unwrap()).unwrap();
+
+        let mut reopened = Save::load(&save.bytes()).unwrap();
+        let data = reopened.section_json(INV).unwrap();
+        let view = Armory::read(&data, 1).unwrap();
+        let kit = view.instances.as_ref().unwrap().iter()
+            .find(|w| w.guid == weapon).unwrap().components.iter()
+            .find(|c| c.guid == variant).unwrap();
+        assert_eq!(kit.id, unknown);
+        assert_eq!(kit.depth, 1);
+        assert_eq!(kit.label(), "Kit · F1C71005");
+        assert!(!kit.is_variant());
+        assert_eq!(locker_states(&reopened).unwrap()[&unknown].value, 16);
+
+        let before = reopened.bytes();
+        let result = apply(&mut reopened, 1, Action::EnableFinish {
+            instance: weapon,
+            kit: variant,
+        });
+        assert_eq!(result.unwrap_err(), "Select an owned variant kit for this weapon.");
+        assert_eq!(reopened.bytes(), before);
+    }
+
+    // FA12E791 also appears as stock in unrelated public model records.
+    // This fixture protects only today's editor behavior, not game ownership.
+    #[test]
+    fn shared_stock_identity_does_not_silently_reclassify_legacy_locker_role() {
+        let (mut save, _, weapon, component, _) = two_copies();
+        let item = 0xFA12E791_u32;
+        let section = 0x6296c122;
+        let data = save.section_json(INV).unwrap();
+        let view = Armory::read(&data, 1).unwrap();
+        let row = view.instances.as_ref().unwrap().iter()
+            .find(|w| w.guid == weapon).unwrap().components.iter()
+            .find(|r| r.guid == component).unwrap();
+        let path = format!("{PLAYERS}/{}/{}/{ITEM}/$data/{}", view.player, LISTS[0], row.index);
+        save.patch_section(INV, &[(&path, json!(item))]).unwrap();
+        let action = Action::EnableFinish { instance: weapon, kit: component };
+        let unchanged = save.bytes();
+        assert!(apply(&mut save, 1, action).is_err());
+        assert_eq!(save.bytes(), unchanged);
+
+        let ledger = json!({"$0x7a47cb05": {"$0x6296c122": {
+            IDS: {"$content": "int_array", "$data": [11, item, 12]},
+            STATES: {"$content": "char_array", "$data": [0, 160, 213]},
+        }}});
+        save.replace_section(section, serde_json::to_vec(&ledger).unwrap()).unwrap();
+        let baseline = save.clone();
+        apply(&mut save, 1, action).unwrap();
+        let mut reopened = Save::load(&save.bytes()).unwrap();
+        let states = locker_states(&reopened).unwrap();
+        assert_eq!((states[&11].value, states[&item].value, states[&12].value), (0, 175, 213));
+        for (id, body) in baseline.section_bodies().filter(|(id, _)| *id != section) {
+            assert_eq!(reopened.section_bytes(id).unwrap(), body);
+        }
+        let once = reopened.bytes();
+        assert!(apply(&mut reopened, 1, action).is_err());
+        assert_eq!(reopened.bytes(), once);
     }
 
     #[test]

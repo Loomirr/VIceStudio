@@ -111,14 +111,57 @@ fn item(id: u32) -> Result<(Owner, u32, Value), String> {
     Ok((Owner::Lucia, slot, value))
 }
 
-fn single_source(id: u32) -> Result<&'static str, String> {
+struct BundledRenderRow {
+    raw: &'static str,
+    drawable_states: BTreeSet<u32>,
+}
+
+impl BundledRenderRow {
+    fn new(raw: &'static str, value: &Value) -> Self {
+        let drawable_states = value["$0xebacf18c"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|style| {
+                let guid = hash64(&style["$0xe7cb9e1b"]["$0x41acf8eb"]["$data"])?;
+                hash(&style[STATE]["$data"]).ok().filter(|_| guid != 0)
+            })
+            .collect();
+        Self {
+            raw,
+            drawable_states,
+        }
+    }
+}
+
+fn single_render_row(id: u32) -> Result<&'static BundledRenderRow, String> {
+    type SingleRows = BTreeMap<&'static str, BundledRenderRow>;
+    static ROWS: OnceLock<Result<SingleRows, String>> = OnceLock::new();
     let pointer = format!("/{GARMENT}/$data");
+    let rows = ROWS
+        .get_or_init(|| {
+            let mut rows = BTreeMap::new();
+            for raw in original_rows(include_str!("../assets/cast-singles.json"))? {
+                if let Ok(token) = raw_at(raw.as_bytes(), &pointer) {
+                    // The previous scan matched the exact token and chose the first row.
+                    rows.entry(token).or_insert_with(|| {
+                        let value = serde_json::from_str(raw).unwrap_or(Value::Null);
+                        BundledRenderRow::new(raw, &value)
+                    });
+                }
+            }
+            Ok(rows)
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
     let wanted = format!("\"0x{id:08x}\"");
-    original_rows(include_str!("../assets/cast-singles.json"))?
-        .into_iter().find(|raw| raw_at(raw.as_bytes(), &pointer).is_ok_and(|v| v == wanted))
+    rows.get(wanted.as_str())
         .ok_or_else(|| "No matching individual garment.".into())
 }
 
+fn single_source(id: u32) -> Result<&'static str, String> {
+    single_render_row(id).map(|row| row.raw)
+}
 struct Change {
     player: usize,
     index: usize,
@@ -469,9 +512,9 @@ pub(super) fn wear_piece(save: &mut Save, owner: Owner, piece: Piece) -> Result<
 pub(super) const NPC_LAYER_NOTE: &str = "NPC clothes layer over the character’s regular clothes. Pieces can overlap or clip. The in-game wardrobe may not list them.";
 
 fn render_record(owner: Owner, piece: Piece) -> Option<&'static str> {
-    static GAME: OnceLock<BTreeMap<u32, &'static str>> = OnceLock::new();
+    static GAME: OnceLock<BTreeMap<u32, BundledRenderRow>> = OnceLock::new();
     let from_preset = if owner == Owner::Lucia && LUCIA.iter().any(|entry| entry.0 == piece.garment) {
-        single_source(piece.garment).ok()
+        single_render_row(piece.garment).ok()
     } else {
         None
     };
@@ -482,7 +525,7 @@ fn render_record(owner: Owner, piece: Piece) -> Option<&'static str> {
         ].into_iter().flat_map(|data| original_rows(data).expect("NPC appearance records"))
             .map(|row| {
                 let value: Value = serde_json::from_str(row).expect("NPC appearance row");
-                (hash(&value[GARMENT]["$data"]).expect("NPC garment ID"), row)
+                (hash(&value[GARMENT]["$data"]).expect("NPC garment ID"), BundledRenderRow::new(row, &value))
             })
             .collect()
     });
@@ -494,13 +537,12 @@ fn render_record(owner: Owner, piece: Piece) -> Option<&'static str> {
     {
         return native;
     }
-    [from_preset, game.get(&piece.garment).copied()].into_iter().flatten().find(|raw| {
-        let Ok(value) = serde_json::from_str::<Value>(raw) else { return false };
-        value["$0xebacf18c"].as_array().is_some_and(|styles| styles.iter().any(|style| {
-            hash(&style[STATE]["$data"]) == Ok(piece.state)
-                && hash64(&style["$0xe7cb9e1b"]["$0x41acf8eb"]["$data"]).is_some_and(|id| id != 0)
-        }))
-    }).or(native)
+    [from_preset, game.get(&piece.garment)]
+        .into_iter()
+        .flatten()
+        .find(|row| row.drawable_states.contains(&piece.state))
+        .map(|row| row.raw)
+        .or(native)
 }
 
 fn hash64(value: &Value) -> Option<u64> {

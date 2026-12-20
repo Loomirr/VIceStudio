@@ -1351,6 +1351,10 @@ impl Comparison {
 }
 
 #[cfg(test)]
+#[path = "garage_tint_pair_probe.rs"]
+mod tint_pair_probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn inspect(save: &Save) -> Overview {

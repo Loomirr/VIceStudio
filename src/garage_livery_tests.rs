@@ -253,3 +253,30 @@ fn livery_restriction_effects_match_review_projection() {
     assert_eq!(foreign_model_choices, 1);
     assert_eq!(foreign_choices, 7_478);
 }
+
+#[test]
+fn model_overlay_keeps_excluded_liveries_out_of_the_initial_factory_picker() {
+    let vetoes: serde_json::Value =
+        serde_json::from_str(include_str!("../assets/garage-fitments.json")).unwrap();
+    let base = base_catalogue();
+    let kind = base.slots.iter().position(|(key, _)| key == "livery").unwrap();
+    let mut checked = 0;
+    for (model, parts) in vetoes["exclusions"].as_object().unwrap() {
+        let model: u32 = model.parse().unwrap();
+        let initial = base.models[&model].iter().find(|d| d.kind == kind).unwrap();
+        let final_model = definitions(model).iter().find(|d| d.wraps()).unwrap();
+        let mut browser = Browser::default();
+        let local = browser.choices(final_model, None);
+        browser.group = 3;
+        let shared = browser.choices(final_model, None);
+        for word in parts.as_array().unwrap() {
+            let word = u32::try_from(word.as_u64().unwrap()).unwrap();
+            assert!(!initial.options.contains(&word) && !initial.stock.contains(&word));
+            assert_eq!(final_model.options.iter().filter(|&&v| v == word).count(), 1);
+            assert!(final_model.info(word).expect("exact-model design overlay").added);
+            assert!(local.contains(&word) && !shared.contains(&word));
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 27);
+}

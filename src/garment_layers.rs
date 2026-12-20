@@ -2,8 +2,9 @@
 //!
 //! `serde_json::Value` is intentionally avoided: game objects can contain
 //! repeated `$0x063fa3f2` keys, and normalizing them would lose attachments.
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
+use std::sync::{Arc, Mutex, OnceLock};
 
 const TAGS: &str = "$0x12f85293";
 const TAG_KEY: &str = "$key";
@@ -364,6 +365,51 @@ pub(crate) fn inspect(raw: &str) -> Result<Vec<Layer>, String> {
     Ok(layers)
 }
 
+const MAX_CACHED_ROWS: usize = 4096;
+const MAX_CACHED_OCCURRENCES: usize = 32;
+
+type RowIdentity = (usize, usize);
+
+#[derive(Default)]
+struct LayerCache {
+    rows: HashMap<RowIdentity, Arc<[Layer]>>,
+    insertion_order: VecDeque<RowIdentity>,
+}
+
+impl LayerCache {
+    fn get(&mut self, source: &'static str) -> Arc<[Layer]> {
+        // Every caller supplies the original static render token. Its address
+        // and length distinguish source variants without hashing the JSON.
+        let key = (source.as_ptr() as usize, source.len());
+        if let Some(layers) = self.rows.get(&key) {
+            return Arc::clone(layers);
+        }
+        let layers: Arc<[Layer]> = inspect(source).unwrap_or_default().into();
+        if layers.len() <= MAX_CACHED_OCCURRENCES {
+            if self.rows.len() == MAX_CACHED_ROWS {
+                let oldest = self.insertion_order.pop_front().expect("full layer cache");
+                self.rows.remove(&oldest);
+            }
+            self.insertion_order.push_back(key);
+            self.rows.insert(key, Arc::clone(&layers));
+        }
+        layers
+    }
+}
+
+pub(super) fn cached_ids(source: &'static str, state: u32) -> BTreeSet<u32> {
+    static CACHE: OnceLock<Mutex<LayerCache>> = OnceLock::new();
+    let layers = CACHE
+        .get_or_init(|| Mutex::new(LayerCache::default()))
+        .lock()
+        .expect("layer cache lock")
+        .get(source);
+    layers
+        .iter()
+        .filter(|layer| layer.state.is_none_or(|scope| scope == state))
+        .map(|layer| layer.id)
+        .collect()
+}
 /// Remove selected attachment values without normalizing any surrounding JSON.
 pub(crate) fn suppress(raw: &str, hidden: &BTreeSet<u32>) -> Result<String, String> {
     if hidden.is_empty() {

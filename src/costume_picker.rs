@@ -400,10 +400,11 @@ impl Browser {
         if self.selected.is_none() {
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter pieces or IDs…")
+                    .hint_text("Filter by piece or design ID…")
                     .desired_width(ui.available_width()),
             );
             let q = self.filter.trim().to_lowercase();
+            let design_id = q.strip_prefix("0x").unwrap_or(&q);
             let options = c
                 .designs
                 .values()
@@ -415,6 +416,7 @@ impl Browser {
                                 && (c.manual.contains(&label)
                                     || super::story_titles().contains_key(&label))))
                         && (q.is_empty()
+                            || d.base.id == design_id
                             || d.base.outfit.pieces.iter().any(|p| {
                                 self.piece_name(*p, d.fitted).to_lowercase().contains(&q)
                                     || format!("{:08x}", p.garment).contains(&q)
@@ -440,9 +442,10 @@ impl Browser {
                                 .map(|p| self.piece_name(*p, d.fitted))
                                 .collect::<Vec<_>>()
                                 .join(" · ");
+                            let caption = format!("{} pieces · {} · {summary}", pieces.len(), d.base.id);
                             if ui
-                                .button(format!("{} pieces · {summary}", pieces.len()))
-                                .on_hover_text(d.base.id)
+                                .add(egui::Button::new(caption.as_str()).truncate())
+                                .on_hover_text(caption)
                                 .clicked()
                             {
                                 self.choose(d);

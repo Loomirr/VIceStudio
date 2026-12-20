@@ -1,9 +1,8 @@
 //! Save Garage 1.52.0 items.State/Plan.part: metal finishes and camos are
 //! quantity-one main-list rows below the particular weapon's base kit. They use
 //! distinct slots. The reference grants these rows unselected. VIce's selection
-//! follows the active flags observed in story saves. Additional game-labelled
-//! construction variants and channel display numbers
-//! retain their prior attribution. Native groups define finish and color eligibility.
+//! follows the active flags observed in story saves. Channel display numbers retain their prior attribution.
+//! Construction choices join fitted metadata to native model and kit membership. Native groups define finish and color eligibility.
 //! Coating and color channel numbers are local display labels. Construction
 //! names come from matching the game's weaponmod part names on that model and
 //! slot. Both the stock kit and any changed rows are rechecked on apply.
@@ -42,16 +41,66 @@ struct SurfaceSlot {
     kind: SurfaceKind,
     label: String,
 }
-#[derive(Deserialize)]
 struct Surfaces {
     slots: HashMap<u32, SurfaceSlot>,
     presets: Vec<Preset>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MaterialLibrary {
+    captions: BTreeMap<u32, String>,
+    presets: Vec<Preset>,
+}
+
+impl MaterialLibrary {
+    fn validated(self) -> Result<Surfaces, &'static str> {
+        let mut keys = BTreeSet::new();
+        let mut slots = HashMap::new();
+        for p in &self.presets {
+            let label = self.captions.get(&p.slot).ok_or("Missing material slot")?;
+            if [p.model,p.kit,p.slot,p.id].contains(&0) || matches!(p.slot,METAL|CAMO)
+                || label.trim().is_empty() || p.label.trim().is_empty()
+                || !keys.insert((p.model,p.kit,p.slot,p.id))
+            {
+                return Err("Invalid or duplicate material");
+            }
+            slots.entry(p.slot).or_insert_with(|| SurfaceSlot {
+                kind: SurfaceKind::Construction, label: label.clone(),
+            });
+        }
+        if slots.is_empty() || slots.len()!=self.captions.len() {
+            return Err("Incomplete material roster");
+        }
+        Ok(Surfaces {slots, presets:self.presets})
+    }
+}
+
 fn surfaces() -> &'static Surfaces {
     static DATA: OnceLock<Surfaces> = OnceLock::new();
     DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/armory-surfaces.json"))
-            .expect("packaged weapon surface catalogue")
+        let mut surfaces = serde_json::from_str::<MaterialLibrary>(
+            include_str!("../assets/native-materials.json")
+        ).expect("material library").validated().expect("valid fitted materials");
+        let mut channels = BTreeSet::new();
+        for group in channel_groups() {
+            let (caption, control_order) = match group.kind {
+                SurfaceKind::Coating => ("Coating", [4, 2, 3, 1, 6, 5]),
+                SurfaceKind::Pigment => ("Color", [2, 1, 3, 4, 5, 6]),
+                SurfaceKind::Construction => panic!("construction in game palette channels"),
+            };
+            // The old public UI numbered its controls differently from the
+            // native channels. Preserve that presentation, not an alternative
+            // slot ID or a claim about where the appearance is rendered.
+            let number = control_order[usize::from(group.channel)];
+            assert!(channels.insert((caption, number)));
+            let label = format!("{caption} channel {number}");
+            assert!(surfaces.slots.insert(group.slot, SurfaceSlot {
+                kind: group.kind, label,
+            }).is_none());
+        }
+        assert_eq!(channels.len(), 12);
+        surfaces
     })
 }
 type Profiles = BTreeMap<(u32, u32, u32), Vec<Preset>>;
@@ -107,6 +156,50 @@ fn channel_groups() -> &'static [ChannelGroup] {
         serde_json::from_str(include_str!("../assets/palette-channels.json"))
             .expect("game palette channels")
     })
+}
+
+#[test]
+fn material_library_requires_unique_scoped_choices_and_captions() {
+    let load = || serde_json::from_str::<MaterialLibrary>(include_str!("../assets/native-materials.json")).unwrap();
+    let mut bad = load();
+    bad.captions.clear();
+    assert!(bad.validated().is_err());
+    let mut duplicate = load();
+    duplicate.presets.push(load().presets.pop().unwrap());
+    assert!(duplicate.validated().is_err());
+    assert_eq!(surfaces().presets.len(), 96);
+    let unmatched = surfaces().presets.iter().find(|p| {
+        (p.model, p.kit, p.slot, p.id) == (0xF6A49C8C, 0xD9140C1B, 0x4149810C, 0xFD7F40E7)
+    }).unwrap();
+    assert_eq!(unmatched.label, "Wood");
+
+}
+
+#[test]
+fn native_palette_channels_keep_existing_ui_captions_and_classification() {
+    let expected = [
+        (2046268190, "Coating channel 1", SurfaceKind::Coating),
+        (3407589279, "Coating channel 2", SurfaceKind::Coating),
+        (1034753657, "Coating channel 3", SurfaceKind::Coating),
+        (1822073270, "Coating channel 4", SurfaceKind::Coating),
+        (3272779146, "Coating channel 5", SurfaceKind::Coating),
+        (3477507370, "Coating channel 6", SurfaceKind::Coating),
+        (1160785388, "Color channel 1", SurfaceKind::Pigment),
+        (38227154, "Color channel 2", SurfaceKind::Pigment),
+        (2858386131, "Color channel 3", SurfaceKind::Pigment),
+        (427630256, "Color channel 4", SurfaceKind::Pigment),
+        (2374621522, "Color channel 5", SurfaceKind::Pigment),
+        (2641419243, "Color channel 6", SurfaceKind::Pigment),
+    ];
+    for (slot, caption, kind) in expected {
+        let native = channel_groups().iter().find(|g| g.slot == slot).unwrap();
+        assert!(native.kind == kind);
+        assert_eq!(channel(slot), caption);
+        assert!(is_surface_slot(slot));
+    }
+    assert_eq!(surfaces().slots.values().filter(|s| s.kind == SurfaceKind::Construction).count(), 34);
+    assert_eq!(surfaces().slots.len(), 34 + expected.len());
+    assert_eq!(surfaces().presets.len(), 96);
 }
 
 // Reuse the same labels across all eligible profiles.
@@ -979,6 +1072,7 @@ mod tests {
         assert!(models_seen.len()>=55);
         assert_eq!(checked.len(),catalog().values().map(Vec::len).sum::<usize>()+surfaces().presets.len()+native.len());
     }
+    include!("armory_material_roundtrip.rs");
     #[test]
     fn actual_component_construction_and_coating_roundtrip_on_only_one_copy() {
         let (mut save, first, second, _, _) = super::super::tests::two_copies();

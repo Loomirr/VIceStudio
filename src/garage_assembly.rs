@@ -116,6 +116,9 @@ struct Trim {
     sha256: String,
     omit: Vec<u32>,
     insert: Vec<(usize, u32)>,
+    #[serde(default)]
+    #[cfg_attr(test, serde(skip_serializing_if = "Vec::is_empty"))]
+    move_to_end: Vec<u32>,
 }
 
 impl Trim {
@@ -157,7 +160,14 @@ impl Trim {
         if omit.len() != self.omit.len() || !omit.is_subset(&used) || omit.len() == used.len() {
             return Err("invalid factory exclusions");
         }
-        parts.retain(|w| !omit.contains(w));
+        let moved: HashSet<_> = self.move_to_end.iter().copied().collect();
+        if moved.len() != self.move_to_end.len() || !moved.is_subset(&used)
+            || !moved.is_disjoint(&omit)
+        {
+            return Err("invalid factory part movement");
+        }
+        parts.retain(|w| !omit.contains(w) && !moved.contains(w));
+        parts.extend_from_slice(&self.move_to_end);
         let mut previous = None;
         for &(pos, word) in &self.insert {
             if previous.is_some_and(|p| pos <= p)
@@ -193,7 +203,7 @@ pub(super) struct Plan {
     #[serde(default)]
     offsets: Vec<usize>,
     #[serde(default)]
-    equipped: Vec<usize>,
+    equipped: Option<Vec<usize>>,
     #[serde(default)]
     group: String,
 }
@@ -254,6 +264,15 @@ fn inventory_mount(model: &str, item: u32) -> Result<u32, &'static str> {
     })
 }
 
+// Expanded menus equip the native registration child at its final position.
+fn registration_equipped(children: &[(u32, u32)]) -> Vec<usize> {
+    let registration_mount = game_hash("slotid_registration");
+    children.iter().enumerate().filter_map(|(index, &(item, mount))| {
+        (mount == registration_mount && mount_types().get(&item) == Some(&"@registration"))
+            .then_some(index)
+    }).collect()
+}
+
 pub(in super::super) fn fitted_label(model: &str, item: u32, mount: u32) -> Option<String> {
     if inventory_mount(model, item).ok()? != mount {
         return None;
@@ -299,29 +318,89 @@ impl StockChoice {
             wear_at: Some(0),
             children: self.trunk.into_iter().collect(),
             offsets: vec![],
-            equipped: vec![],
+            equipped: None,
             group: String::new(),
         })
     }
 }
 
-pub(super) fn stock_models<'de, D: serde::Deserializer<'de>>(
+// Bind only the spec and its display name. Resolve all inventory and component
+// records using the same validated game configuration as the other menus.
+pub(super) fn native_choices<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> Result<HashMap<u32, Recipe>, D::Error> {
-    HashMap::<u32, StockChoice>::deserialize(input)?
-        .into_iter()
-        .map(|(model, entry)| {
-            let recipe = entry.resolve(model).map_err(serde::de::Error::custom)?;
-            Ok((model, recipe))
-        })
-        .collect()
+    let entries = HashMap::<u32, (ModelBase, String)>::deserialize(input)?;
+    entries.into_iter().map(|(model, (base, title))| {
+        if title.trim().is_empty() {
+            return Err(serde::de::Error::custom("missing stock model name"));
+        }
+        let mut recipe = StockChoice { base, trunk: None }.resolve(model)
+            .map_err(serde::de::Error::custom)?;
+        recipe.title = title;
+        Ok((model, recipe))
+    }).collect()
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExpandedSource {
+    #[serde(deserialize_with = "expanded_models")]
     models: HashMap<u32, Plan>,
     specials: Vec<Variant>,
+}
+
+fn unique_model_base(
+    model: u32,
+    entries: impl IntoIterator<Item = ModelBase>,
+) -> Result<ModelBase, &'static str> {
+    let mut matches = entries.into_iter().filter(|base| base.model == model);
+    let base = matches.next().ok_or("missing native model base")?;
+    if matches.next().is_some() {
+        return Err("ambiguous native model base");
+    }
+    Ok(base)
+}
+
+fn plan_for_model(model: u32, mut raw: serde_json::Value) -> Result<Plan, String> {
+    let base = unique_model_base(model, model_bases().values().copied())?;
+    let fields = raw.as_object_mut().ok_or("expected model plan object")?;
+    if fields.contains_key("base") {
+        return Err("model plan cannot override its native base".into());
+    }
+    fields.insert("base".into(), serde_json::json!(base.spec));
+    serde_json::from_value(raw).map_err(|error| error.to_string())
+}
+
+fn expanded_models<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<HashMap<u32, Plan>, D::Error> {
+    HashMap::<u32, serde_json::Value>::deserialize(input)?
+        .into_iter()
+        .map(|(model, raw)| {
+            let plan = plan_for_model(model, raw).map_err(serde::de::Error::custom)?;
+            Ok((model, plan))
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub(super) struct SpecialSource {
+    model: u32,
+    title: String,
+    recipe: serde_json::Value,
+}
+
+impl TryFrom<SpecialSource> for super::Special {
+    type Error = String;
+
+    fn try_from(source: SpecialSource) -> Result<Self, Self::Error> {
+        let plan = plan_for_model(source.model, source.recipe)?;
+        if plan.listed != Some(source.model) {
+            return Err("dedicated build has wrong listed model".into());
+        }
+        let recipe = Recipe::try_from(plan)?;
+        Ok(Self { model: source.model, title: source.title, recipe })
+    }
 }
 
 #[derive(Deserialize)]
@@ -423,6 +502,9 @@ impl Plan {
             }
             self.title = base_kit_label(self.base);
         }
+        if self.equipped.is_some() {
+            return Err("expanded equipment must derive from registration");
+        }
         if self.prefer_base {
             if !is_base || self.factory.is_some() || self.parts.is_some() || self.kit_title {
                 return Err("base choice conflicts with explicit build");
@@ -434,6 +516,7 @@ impl Plan {
         }
         let factory = self.factory.is_some();
         let mut recipe = Recipe::try_from(self)?;
+        recipe.equipped = registration_equipped(&recipe.children);
         // Expanded builds receive the plate from the editor. Stock recipes
         // and the separate emergency list retain their original semantics.
         if factory {
@@ -541,21 +624,81 @@ impl TryFrom<Plan> for Recipe {
             #[cfg(test)]
             listed: plan.listed.unwrap_or(base),
             offsets: plan.offsets,
-            equipped: plan.equipped,
+            equipped: plan.equipped.unwrap_or_default(),
             group: plan.group,
         })
     }
 }
 
+include!("garage_emergency_factory.rs");
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn expanded_registration_uses_final_wear_positions() {
+        let registration = 0x1b0f3a0e;
+        let mount = game_hash("slotid_registration");
+        assert_eq!(mount, 0x7c8b37cc);
+        assert_eq!(
+            registration_equipped(&[(registration, mount ^ 1), (0, mount), (registration, mount)]),
+            vec![2],
+        );
+
+        let asset: serde_json::Value =
+            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+        let (model, row) = asset["models"].as_object().unwrap().iter()
+            .find(|(_, row)| row["prefer_base"] == true).unwrap();
+        let model = model.parse().unwrap();
+        for (wear_at, expected) in [(0, 5), (1, 0)] {
+            let mut row = row.clone();
+            row["children"] = serde_json::json!([registration]);
+            row["wear_at"] = serde_json::json!(wear_at);
+            let recipe = plan_for_model(model, row.clone()).unwrap()
+                .expanded_recipe(model, true).unwrap();
+            assert_eq!(recipe.children[expected], (registration, mount));
+            assert_eq!(recipe.equipped, vec![expected]);
+            for explicit in [serde_json::json!([]), serde_json::json!([expected])] {
+                row["equipped"] = explicit;
+                assert!(matches!(
+                    plan_for_model(model, row.clone()).unwrap().expanded_recipe(model, true),
+                    Err("expanded equipment must derive from registration")
+                ));
+            }
+        }
+        let expanded: super::super::Expanded = serde_json::from_value(asset).unwrap();
+        let actual: usize = expanded.models.values().chain(expanded.specials.iter().map(|s| &s.recipe))
+            .map(|r| r.equipped.len()).sum();
+        assert_eq!(actual, 53);
+    }
+
+    #[test]
+    fn sfb1000_move_checks_native_membership_and_distinctness() {
+        let actual: ExpandedSource =
+            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+        let (_, plan) = actual.specials.into_iter().find(|v| v.kit == Some(0xc3a10d19))
+            .unwrap().resolve().unwrap();
+        let Some(CustomParts::Trim(mut trim)) = plan.parts else { panic!("SFB1000 trim") };
+        let parts = trim.resolve(plan.base).unwrap();
+        assert_eq!(parts.len(), 136);
+        assert_eq!(parts[127..], trim.move_to_end);
+        assert_eq!(trim.omit.len(), 1);
+        let first = trim.move_to_end[0];
+        for invalid in [first, trim.omit[0], 0] {
+            trim.move_to_end.push(invalid);
+            assert!(trim.resolve(plan.base).is_err());
+            trim.move_to_end.pop();
+        }
+        trim.sha256.clear();
+        assert!(trim.resolve(plan.base).is_err());
+    }
+
     use super::super::{Build, all_builds};
     use super::*;
     use sha2::{Digest, Sha256};
 
     #[test]
     fn alternate_inventory_requires_a_valid_matching_record() {
-        let mut recipe = super::super::shop().models.values().next().unwrap().clone();
+        let mut recipe = super::super::stock_choices().models.values().next().unwrap().clone();
         let mut count = 0;
         for base in model_bases().values() {
             recipe.name = base.name.to_owned();
@@ -586,19 +729,22 @@ mod tests {
             serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
         let rows = assets["models"].as_object_mut().unwrap();
         let mut count = 0;
-        for row in rows.values_mut().filter(|r| r.get("parts").is_some()) {
-            let base = serde_json::from_value::<ModelBase>(row["base"].clone()).unwrap();
-            let recipe = serde_json::from_value::<Recipe>(row.clone()).unwrap();
+        for (model, row) in rows.iter_mut().filter(|(_, row)| row.get("parts").is_some()) {
+            let model = model.parse().unwrap();
+            let resolve = |row: &serde_json::Value| plan_for_model(model, row.clone())
+                .and_then(|plan| Recipe::try_from(plan).map_err(str::to_owned));
+            let base = plan_for_model(model, row.clone()).unwrap().base;
+            let recipe = resolve(row).unwrap();
             if row.get("item").is_some() {
                 assert_eq!(base.name, "apc");
                 row.as_object_mut().unwrap().remove("item");
-                assert!(serde_json::from_value::<Recipe>(row.clone()).is_err());
+                assert!(resolve(row).is_err());
             } else {
                 count += 1;
                 assert_eq!(recipe.item, base.item);
             }
             row["item"] = serde_json::json!(models.values().find(|b| b.model != base.model).unwrap().item);
-            assert!(serde_json::from_value::<Recipe>(row.clone()).is_err());
+            assert!(resolve(row).is_err());
         }
         assert_eq!(count, 55);
     }
@@ -619,9 +765,9 @@ mod tests {
             totals[1] += words.len() - trim.insert.len();
             totals[2] += trim.omit.len();
             totals[3] += trim.insert.len();
-            totals[4] += usize::from(trim.insert.is_empty());
+            totals[4] += usize::from(trim.insert.is_empty() && trim.move_to_end.is_empty());
         }
-        assert_eq!(totals, [47, 6455, 266, 413, 16]);
+        assert_eq!(totals, [54, 7415, 306, 486, 16]);
     }
 
     #[test]
@@ -630,7 +776,15 @@ mod tests {
             serde_json::from_str(include_str!("../assets/garage-special.json")).unwrap();
         let mut counts = Vec::new();
         for entry in rows {
-            let plan: Plan = serde_json::from_value(entry["recipe"].clone()).unwrap();
+            let model = u32::try_from(entry["model"].as_u64().unwrap()).unwrap();
+            let plan = plan_for_model(model, entry["recipe"].clone()).unwrap();
+            let resolved: super::super::Special = serde_json::from_value(entry.clone()).unwrap();
+            assert_eq!(resolved.model, model);
+            assert_eq!(resolved.recipe.listed, model);
+            assert_eq!(resolved.title, entry["title"].as_str().unwrap());
+            let mut override_base = entry.clone();
+            override_base["recipe"]["base"] = serde_json::json!(plan.base.spec);
+            assert!(serde_json::from_value::<super::super::Special>(override_base).is_err());
             let Some(CustomParts::Trim(mut trim)) = plan.parts else { continue };
             assert!(trim.police);
             let parts = trim.resolve(plan.base).unwrap();
@@ -685,13 +839,37 @@ mod tests {
                 Build::ExpandedStock(_) | Build::ExpandedSpecial(_) => "expanded",
                 Build::NativeStock(_) => unreachable!(),
             };
-            let r = build.recipe();
+            let selected;
+            let r = if let Build::Stock(model) = build {
+                let mut current = build.recipe_for_cargo(Some(super::super::legacy_stock_cargo(model)))
+                    .unwrap().into_owned();
+                // The comparison digest uses the two old captions and the implicit
+                // sequential-offset encoding. Verify equivalence before normalizing.
+                assert!((0..current.children.len()).all(|i| current.child_offset(i) == (i + 1) as u64));
+                current.offsets.clear();
+                match current.name.as_str() {
+                    "dorado" => {
+                        assert_eq!(current.title, "Dorado");
+                        current.title = "Dorado '00".into();
+                    }
+                    "vigero3" => {
+                        assert_eq!(current.title, "Vigero ZX Convertible");
+                        current.title = "Vigero ZX".into();
+                    }
+                    _ => {}
+                }
+                selected = current;
+                &selected
+            } else {
+                build.recipe()
+            };
+            let label = if matches!(build, Build::Stock(_)) { &r.title } else { build.label() };
             assert_eq!(game_hash(&r.name), build.model());
             rows.push(
                 serde_json::to_string(&(
                     group,
                     build.model(),
-                    build.label(),
+                    label,
                     &r.name,
                     &r.title,
                     r.item,
@@ -815,14 +993,17 @@ mod tests {
     fn expanded_base_selection_requires_a_unique_source() {
         let data: serde_json::Value =
             serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
-        let row = data["models"]
+        let (model, row) = data["models"]
             .as_object()
             .unwrap()
-            .values()
-            .find(|r| r["prefer_base"] == true)
+            .iter()
+            .find(|(_, row)| row["prefer_base"] == true)
             .unwrap();
-        let model = model_bases()[&(row["base"].as_u64().unwrap() as u32)].model;
-        let parse = |r: &serde_json::Value| serde_json::from_value::<Plan>(r.clone()).unwrap();
+        let model = model.parse().unwrap();
+        let parse = |row: &serde_json::Value| plan_for_model(model, row.clone()).unwrap();
+        let base = parse(row).base;
+        assert!(plan_for_model(0, row.clone()).is_err());
+        assert!(unique_model_base(model, [base, base]).is_err());
         assert!(parse(row).expanded_recipe(model, true).is_ok());
         assert!(parse(row).expanded_recipe(model, false).is_err());
         assert!(parse(row).expanded_recipe(model ^ 1, true).is_err());
@@ -906,12 +1087,16 @@ mod tests {
     fn malformed_selections_cannot_silently_fall_back() {
         let stock: serde_json::Value =
             serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
-        let row = stock["models"]
+        let (model, row) = stock["models"]
             .as_object()
             .unwrap()
-            .values()
-            .find(|row| row.get("factory").is_some())
+            .iter()
+            .find(|(_, row)| row.get("factory").is_some())
             .unwrap();
+        let model = model.parse().unwrap();
+        let mut inline_base = row.clone();
+        inline_base["base"] = serde_json::json!(plan_for_model(model, row.clone()).unwrap().base.spec);
+        assert!(plan_for_model(model, inline_base).is_err());
         for (field, value) in [
             ("factory", serde_json::json!([0, 0])),
             ("parts", serde_json::json!([])),
@@ -921,7 +1106,9 @@ mod tests {
         ] {
             let mut plan = row.clone();
             plan[field] = value;
-            assert!(serde_json::from_value::<Recipe>(plan).is_err(), "{field}");
+            let resolved = plan_for_model(model, plan)
+                .and_then(|plan| Recipe::try_from(plan).map_err(str::to_owned));
+            assert!(resolved.is_err(), "{field}");
         }
     }
 }
