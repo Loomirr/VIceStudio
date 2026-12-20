@@ -393,3 +393,45 @@ fn live_download() {
         println!("  {} · {} · {:.2}%", slot.name, slot.mission, slot.percent);
     }
 }
+
+/// A real send through this PC's Xbox app that changes no save contents: it downloads, then sends one manual slot
+/// (VICE_XBOX_LIVE_SLOT, e.g. SARC0004) back byte for byte. Every write step runs (lock, fresh backup, upload, file list
+/// swap, read-back). Fully quit GTA VI on the Xbox first: a send closes it.
+/// VICE_XBOX_LIVE_DIR=<empty folder> VICE_XBOX_LIVE_SLOT=SARC0004 cargo test --release live_resend -- --ignored --nocapture
+#[test]
+#[ignore = "writes to real Xbox cloud saves (the same bytes back) through this PC's Xbox app"]
+fn live_resend() {
+    let data = PathBuf::from(std::env::var_os("VICE_XBOX_LIVE_DIR").expect("set VICE_XBOX_LIVE_DIR"));
+    let slot = std::env::var("VICE_XBOX_LIVE_SLOT").expect("set VICE_XBOX_LIVE_SLOT");
+    assert!(crate::xbox_asav::slot_number(&slot).is_some_and(|n| n < 15), "pick a manual SARC slot, not the autosave");
+    let mut link = broker::Broker::start(&data, GTA6_SCID).unwrap_or_else(|e| panic!("sign-in: {e}"));
+    let xuid = link.xuid.clone();
+    let mut s = Storage::new(&mut link, &xuid, Some(data.join("locks.json"))).unwrap();
+    let batch = download(&mut s, &data).unwrap_or_else(|e| panic!("download: {e}"));
+    let before = crate::xbox_backup::Download::open(batch.clone()).unwrap();
+    println!("downloaded; {} story slots", before.summary.slots.len());
+    let container = read_json(&batch.join("backup.json")).unwrap()["containers"].as_array().unwrap().iter()
+        .map(|c| c["container"]["fileName"].as_str().unwrap().to_owned())
+        .find(|n| n.to_ascii_lowercase() == format!("{},savedgame", slot.to_ascii_lowercase()))
+        .unwrap_or_else(|| panic!("{slot} isn't in this cloud"));
+    let started = std::time::Instant::now();
+    let after = send_with(&mut s, &data, &batch, &mut |p| println!("  {p}"), Some(&container)).unwrap_or_else(|e| panic!("send: {e}"));
+    println!("sent and read back in {:.1} s", started.elapsed().as_secs_f32());
+    let after_set = crate::xbox_backup::Download::open(after.clone()).unwrap();
+    assert_eq!(after_set.summary.slots, before.summary.slots, "every story slot reads the same after the send");
+    let old = read_json(&batch.join("backup.json")).unwrap();
+    let new = read_json(&after.join("backup.json")).unwrap();
+    for (a, b) in old["containers"].as_array().unwrap().iter().zip(new["containers"].as_array().unwrap()) {
+        let hashes = |c: &Value| c["atoms"].as_array().unwrap().iter().map(|x| x["sha256"].clone()).collect::<Vec<_>>();
+        let ids = |c: &Value| c["atoms"].as_array().unwrap().iter().map(|x| x["atom"].clone()).collect::<Vec<_>>();
+        let name = a["container"]["fileName"].as_str().unwrap();
+        assert_eq!(hashes(a), hashes(b), "{name}: contents unchanged");
+        if name == container {
+            assert_ne!(ids(a), ids(b), "{name}: written as new cloud files");
+            println!("  {name}: new cloud files, identical contents");
+        } else {
+            assert_eq!(ids(a), ids(b), "{name}: untouched");
+        }
+    }
+    println!("other containers untouched");
+}

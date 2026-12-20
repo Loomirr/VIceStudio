@@ -752,7 +752,9 @@ struct Planned {
 }
 
 /// What a send would write: the editable files that differ from the download, per container.
-fn plan(batch: &Path) -> Result<(Value, Vec<Planned>)> {
+/// `resend` names one container whose files are sent again unchanged (the live send test: every write step, no new
+/// save contents).
+fn plan(batch: &Path, resend: Option<&str>) -> Result<(Value, Vec<Planned>)> {
     let b = verify(batch)?;
     let w = read_json(&batch.join("workspace.json"))?;
     if w["schema"] != 1 || w["target"] != b["target"] || w["backup_sha256"].as_str() != Some(&sha(&fs::read(batch.join("backup.json"))?)) {
@@ -774,7 +776,7 @@ fn plan(batch: &Path) -> Result<(Value, Vec<Planned>)> {
             let atom = original["atoms"].as_array().into_iter().flatten().find(|a| a["name"] == fname)
                 .ok_or("An editable file isn't in the download.")?;
             let raw = fs::read(inside(batch, path)?)?;
-            if atom["sha256"].as_str() == Some(&sha(&raw)) {
+            if atom["sha256"].as_str() == Some(&sha(&raw)) && resend != Some(name) {
                 continue;
             }
             changes.push(Change { name: fname.into(), data: raw, atom: format!("{},binary", uuid4()?.to_ascii_uppercase()) });
@@ -811,7 +813,11 @@ fn find<'a>(backup: &'a Value, name: &str, cloud: bool) -> Result<&'a Value> {
 /// Before writing, it takes the cloud's lock, downloads a fresh backup to `<data>/transfers/<id>/before-upload`, and
 /// refuses if any edited save changed in the cloud since the download. Only edited files are replaced.
 pub(crate) fn send(storage: &mut Storage, data: &Path, batch: &Path, progress: &mut dyn FnMut(&str)) -> Result<PathBuf> {
-    let (source, planned) = plan(batch)?;
+    send_with(storage, data, batch, progress, None)
+}
+
+fn send_with(storage: &mut Storage, data: &Path, batch: &Path, progress: &mut dyn FnMut(&str), resend: Option<&str>) -> Result<PathBuf> {
+    let (source, planned) = plan(batch, resend)?;
     if source["target"]["xuid"].as_str() != Some(&storage.xuid) {
         return Err("The Xbox app is signed in to a different account than this download's.".into());
     }
