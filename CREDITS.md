@@ -4,6 +4,14 @@
 
 Thanks to [Save Garage by NotHGM](https://github.com/NotHGM/save-garage), [Kerosene](https://kerosene.gg/) by ACDevkit and contributors, LeonidaPedia and the researchers credited below. The [notice](NOTICE), [additional terms](notices/Save-Garage/NOTICE), [GPLv3](LICENSE) and [Kerosene MIT notice](notices/Kerosene/LICENSE.txt) remain in place.
 
+### Garage locations and parked vehicles
+
+VIce matches native property links, location descriptions and saved bay types against the selected inventory. It checks the actual parking spot again before writing. La Perle Garage and Salton Garage (SS50) are location descriptions. The previous aliases could not be linked to these exact property records. The parked vehicle lookup derives model and item IDs from 327 native base names, a police handling alias and a train carriage identifier corroborated by the GTAZone published Train catalogue.
+
+### Weapon labels
+
+Native component groups and model identifiers supply 900 technical part names. Existing shop labels take priority. The inventory displays 209 additional slot names alongside 99 fitted headings used by the picker. Save Garage research informed some naming hypotheses. The component roster, role decisions, two remaining literal labels and compatibility rules still require attribution.
+
 ### Armory materials
 
 VIce matches game profile and kit membership with [Kerosene’s fitted component catalogue by ACDevkit and contributors](https://github.com/ACDevkit/Kerosene/blob/b18f3ea9ec5c04229f85cdc3e94469a6f2aa81f3/src/weapon_mods_catalog.inc). See the [Kerosene license](notices/Kerosene/LICENSE.txt). The catalogue also supplies component and slot names used elsewhere in the Armory.
@@ -47,7 +55,7 @@ Garage property and container links come from game records checked against local
 
 [GTACulture](https://gtaculture.com/map/safehouses-garages), [GTA Base](https://www.gtabase.com/gta-6/properties) and [GTA 6 Smash](https://gta6smash.com/map/garages/) informed four parking capacity checks in Balsero, Salton and Stockyard. Both Salton rewards have the same capacity. Their individual names remain uncertain. VIce also checks the bay stored in the save.
 
-[Save Garage](https://github.com/NotHGM/save-garage) remains credited for the 17-property write list, three fallback capacities, two retained title overrides and earlier garage implementation and placement research. [Original terms](notices/Save-Garage/NOTICE)
+[Save Garage](https://github.com/NotHGM/save-garage) is credited for the earlier garage implementation and placement research. The new location reader retires the previous 17-property list, three fallback capacities and two title overrides. [Original terms](notices/Save-Garage/NOTICE)
 
 
 ## Earlier versions

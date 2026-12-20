@@ -72,9 +72,26 @@ fn labels() -> &'static Labels {
         let stock_ids: Vec<u32> = serde_json::from_str(include_str!(
             "../assets/armory-stock-caption-ids.json"
         )).expect("packaged native stock caption IDs");
-        let named = with_captions(legacy, captions);
+        let mut named = with_captions(legacy, captions);
+        let part_names: HashMap<u32, String> =
+            serde_json::from_str(include_str!("../assets/native-part-names.json"))
+                .expect("native weapon part names");
+        for (id, name) in part_names {
+            let (kind, title) = named.items.get_mut(&id).expect("recognized attachment");
+            assert_eq!(kind, "attachment");
+            assert!(!name.is_empty());
+            // Shop display text takes precedence over generated component names.
+            title.get_or_insert(name);
+        }
         let stock = with_stock_captions(named, &stock_ids);
-        with_slot_captions(stock, independent_slot_captions().clone())
+        let mut slots = independent_slot_captions().clone();
+        let extra: HashMap<u32, String> =
+            serde_json::from_str(include_str!("../assets/native-slot-names.json"))
+                .expect("native slot names");
+        for (id, name) in extra {
+            assert!(slots.insert(id, name).is_none(), "duplicate slot caption");
+        }
+        with_slot_captions(stock, slots)
     })
 }
 #[derive(Debug)]
@@ -118,7 +135,7 @@ impl Component {
         if let Some((_, Some(label))) = labels().items.get(&self.id) {
             return label.clone();
         }
-        format!("{} · {:08X}", self.slot_name(), self.id)
+        format!("{} Â· {:08X}", self.slot_name(), self.id)
     }
     fn is_variant(&self) -> bool {
         self.depth == 1
@@ -364,8 +381,8 @@ impl Browser {
         let choice = self.staged_switch.as_ref()?;
         let (apply, discard) = crate::studio_ui::accent_card(ui, crate::studio_ui::PINK, |ui| {
             ui.heading("Review loadout change");
-            ui.label(format!("Current · {}", choice.current));
-            ui.label(format!("Replacement · {}", choice.replacement));
+            ui.label(format!("Current Â· {}", choice.current));
+            ui.label(format!("Replacement Â· {}", choice.replacement));
             ui.horizontal_wrapped(|ui| {
                 let apply = ui
                     .add_enabled(!blocked, crate::studio_ui::primary("Apply loadout change"))
@@ -397,12 +414,12 @@ pub(super) fn show(
         ui.selectable_value(
             filter,
             Filter::Installed,
-            format!("Active loadout · {installed}"),
+            format!("Active loadout Â· {installed}"),
         );
         ui.selectable_value(
             filter,
             Filter::Stored,
-            format!("Other owned · {}", weapon.components.len() - installed),
+            format!("Other owned Â· {}", weapon.components.len() - installed),
         );
         ui.selectable_value(filter, Filter::All, "All components");
         ui.selectable_value(filter, Filter::Customize, "Attachments");
@@ -426,7 +443,7 @@ pub(super) fn show(
         ui.add(
             egui::TextEdit::singleline(&mut browser.query)
                 .desired_width(ui.available_width().min(260.))
-                .hint_text("Find a component or item ID…"),
+                .hint_text("Find a component or item IDâ€¦"),
         );
         ui.checkbox(&mut browser.show_ids, "Show saved IDs");
     });
@@ -468,7 +485,7 @@ pub(super) fn show(
                 );
             });
             if browser.show_ids {
-                ui.monospace(format!("Item {:08X} · slot {:08X}", kit.id, kit.slot));
+                ui.monospace(format!("Item {:08X} Â· slot {:08X}", kit.id, kit.slot));
             }
             if kit.is_variant()
                 && let Some(state) = view.locker.get(&kit.id)
@@ -505,11 +522,11 @@ pub(super) fn show(
                                 ui.set_min_width(ui.available_width());
                                 ui.colored_label(tone, part.slot_name());
                                 ui.strong(part.label()).on_hover_text(format!(
-                                    "Item {:08X} · slot {:08X}",
+                                    "Item {:08X} Â· slot {:08X}",
                                     part.id, part.slot
                                 ));
                                 let detail = if part.quantity > 1 {
-                                    format!("{} · quantity {}", part.state(), part.quantity)
+                                    format!("{} Â· quantity {}", part.state(), part.quantity)
                                 } else {
                                     part.state().into()
                                 };
@@ -523,7 +540,7 @@ pub(super) fn show(
                                     ui.weak(format!("Attached to {}", parent.label()));
                                 }
                                 if browser.show_ids {
-                                    ui.monospace(format!("{:08X} · {:08X}", part.id, part.slot));
+                                    ui.monospace(format!("{:08X} Â· {:08X}", part.id, part.slot));
                                 }
                             });
                     }
@@ -578,7 +595,7 @@ mod tests {
             (0x08EBCE6B, "Dark", false),
             (0x043DEDD7, "Pink Topo Map", false),
             (0x01CE1635, "Standard", false),
-            (0xF1C71005, "Component · F1C71005", false),
+            (0xF1C71005, "Component Â· F1C71005", false),
         ];
         for (id, label, variant) in entries {
             let mut row = Component {
@@ -619,7 +636,7 @@ mod tests {
         let original: Labels =
             serde_json::from_str(include_str!("../assets/armory-components.json")).unwrap();
         assert_eq!(original.items.values().filter(|(kind, label)|
-            kind == "base" && label.is_none()).count(), 63);
+            kind == "base" && label.is_none()).count(), 66);
         assert_eq!(catalog.items.values().filter(|(kind, _)| kind == "variant").count(), 130);
     }
 
@@ -630,6 +647,23 @@ mod tests {
             items: HashMap::from([(1, ("variant".into(), None))]),
             slots: HashMap::new(),
         }, &[1]);
+    }
+
+    #[test]
+    fn native_titles_preserve_shop_names_and_picker_scope() {
+        let before: HashMap<u32, String> =
+            serde_json::from_str(include_str!("../assets/armory-component-captions.json")).unwrap();
+        let catalog = labels();
+        for (id, name) in before {
+            assert_eq!(catalog.items[&id].1.as_ref(), Some(&name));
+        }
+        assert_eq!(independent_slot_captions().len(), 99);
+        assert_eq!(catalog.slots.len(), 308);
+        assert_eq!(catalog.slots[&0x63959F4D].as_deref(), Some("Light"));
+        assert_eq!(catalog.slots[&0x6C8CDBA4].as_deref(), Some("Kit"));
+        assert_eq!(catalog.items[&494188].1.as_deref(), Some("Sight Dot 03"));
+        assert_eq!(catalog.items[&0xFA12E791].0, "variant");
+        assert_eq!(catalog.items[&0x9305B597].0, "base");
     }
 
     #[test]
@@ -849,7 +883,7 @@ mod tests {
             .find(|c| c.guid == variant).unwrap();
         assert_eq!(kit.id, unknown);
         assert_eq!(kit.depth, 1);
-        assert_eq!(kit.label(), "Kit · F1C71005");
+        assert_eq!(kit.label(), "Kit Â· F1C71005");
         assert!(!kit.is_variant());
         assert_eq!(locker_states(&reopened).unwrap()[&unknown].value, 16);
 

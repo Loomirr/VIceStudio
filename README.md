@@ -8,7 +8,9 @@ Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
 
 VIce Studio is an unofficial modified version of Save Garage by Loomirr. NotHGM doesn’t maintain, review or support VIce Studio.
 
-**Moving away from Save Garage — 85%** · I’ve replaced **44 of 52** tracked inputs. The Armory has 96 material choices and more ways to switch between parts and kits you already own on the same weapon. Eight inputs remain across inventory (3), vehicles (4) and wardrobe permissions (1). This count tracks editor data. Code review and Xbox cloud transfers are separate.
+**Moving away from Save Garage — 87%** · I’ve replaced **45 of 52** tracked inputs. Seven remain across inventory (3), vehicles (3) and wardrobe permissions (1). This counts editor data. Code review and Xbox cloud transfers are separate.
+
+**Garage update** · Pick the exact space when adding a car, or confirm the car and its current spot when replacing one. VIce checks 22 locations for owned garages and supported bays. Occupied and reserved spaces stay unavailable for new cars. The expanded locations have been tested offline. Keep a backup for in-game testing.
 
 <p align="center">
   <a href="https://github.com/Loomirr/VIceStudio/releases/latest">Windows download</a> ·

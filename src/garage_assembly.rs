@@ -30,6 +30,10 @@ fn model_bases() -> &'static HashMap<u32, ModelBase> {
     })
 }
 
+pub(in super::super) fn native_model_names() -> impl Iterator<Item = &'static str> {
+    model_bases().values().map(|base| base.name)
+}
+
 // The base kit may have a more specific name than the factory model.
 // Never apply this to emergency builds, named variants or mission presets.
 fn base_kit_label(base: ModelBase) -> Option<String> {

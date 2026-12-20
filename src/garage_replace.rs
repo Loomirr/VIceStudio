@@ -34,10 +34,16 @@ fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
         .ok_or("Replacement is available in standard owned garages.")?;
     if container.item != garage.container
         || container.slot != game_hash("slotid_garage_container")
-        || bay.item != garage.bay
-        || car.spot >= garage.capacity
+        || bay.list != 0 || container.list != 0 || prop.list != 0
+        || bay.slot != game_hash("slotid_garage")
+        || prop.slot != game_hash("slotid_property")
+        || !garage.writable_capacity(bay.item).is_some_and(|size| car.spot < size)
     {
         return Err("This garage storage layout is available for inspection only.".into());
+    }
+    let location = Space { property: prop.item, bay: bay.guid, bay_item: bay.item, index: car.spot };
+    if !available_spaces(save, inv, Some(car.guid))?.spaces.contains(&location) {
+        return Err("This parking space is reserved or its ownership could not be confirmed.".into());
     }
     let doc = save.section_json(INV)?;
     let owners = doc
@@ -45,6 +51,13 @@ fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
         .and_then(Value::as_array)
         .ok_or(LAYOUT)?;
     let vehicles = &owners[0][LISTS[1]];
+    // A delivery reservation may reference a different site from the physical mount.
+    // Never silently move that reservation during replacement.
+    if array(vehicles, CAR_COLS[14])?.get(row.pos).and_then(id) != Some(prop.item)
+        || array(vehicles, CAR_COLS[7])?.get(row.pos).and_then(id) != Some(row.slot)
+    {
+        return Err("This car has a separate parking reservation. Choose a car parked at its recorded spot.".into());
+    }
     let serial = id(&array(vehicles, CAR_COLS[8])?[row.pos]).ok_or(LAYOUT)?;
     if save.section_bytes(TRACKING).is_some() {
         let mut tracked = HashSet::new();
@@ -147,6 +160,7 @@ fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
         space: Space {
             property: prop.item,
             bay: bay.guid,
+            bay_item: bay.item,
             index: car.spot,
         },
         rows,
@@ -309,8 +323,19 @@ pub(in crate::garage) fn replace_sample(save: &mut Save, title: &str) -> u64 {
     replace_with_confirmation(save, save.revision(), car, build, "VIC 610", true, cargo).unwrap()
 }
 
+#[cfg(any(test, feature = "ui-capture"))]
 fn replace_with_confirmation(
+    save: &mut Save, revision: u64, expected: &Car, build: Build, plate: &str,
+    remove_unidentified: bool, cargo: Option<CargoChoice>,
+) -> Result<u64, String> {
+    let inv = Inventory::parse(save)?;
+    let destination = target(save, &inv, expected)?.space;
+    replace_at_destination(save, Some(destination), revision, expected, build, plate, remove_unidentified, cargo)
+}
+
+fn replace_at_destination(
     save: &mut Save,
+    destination: Option<Space>,
     revision: u64,
     expected: &Car,
     build: Build,
@@ -332,6 +357,9 @@ fn replace_with_confirmation(
         })
         .ok_or("The selected vehicle changed after the preview.")?;
     let target = target(save, &inv, car)?;
+    if destination != Some(target.space) {
+        return Err("Confirm the current garage and parking spot before replacing this car.".into());
+    }
     if !target.unknown.is_empty() && !remove_unidentified {
         return Err(format!(
             "{} attached item(s) have no verified vehicle mount. Review them before replacing.",
@@ -418,6 +446,7 @@ pub(in crate::garage) struct ReplacePanel {
     selection: Option<Build>,
     cargo: Option<CargoChoice>,
     remove_unidentified: bool,
+    confirmed_space: bool,
     search: String,
     category: Option<&'static str>,
     plate: String,
@@ -433,6 +462,7 @@ impl ReplacePanel {
         let snapshot = (save.revision(), car.guid);
         if self.snapshot != Some(snapshot) {
             self.snapshot = Some(snapshot);
+            self.confirmed_space = false;
             self.target = Some(Inventory::parse(save).and_then(|inv| target(save, &inv, car)));
             self.selection = None;
             self.cargo = None;
@@ -542,16 +572,21 @@ impl ReplacePanel {
                     }
                 }
                 let cargo_ready = !build.has_cargo_picker() || self.cargo.is_some();
+                ui.checkbox(&mut self.confirmed_space, format!(
+                    "Replace {} in {} · spot {}", car.title,
+                    shop().properties[&target.space.property].title, target.space.index + 1
+                ));
                 confirm = ui
                     .add_enabled(
-                        valid && cargo_ready && (target.unknown.is_empty() || self.remove_unidentified),
+                        self.confirmed_space && valid && cargo_ready && (target.unknown.is_empty() || self.remove_unidentified),
                         crate::studio_ui::primary("Replace in draft"),
                     )
                     .clicked();
             });
             if confirm {
-                match replace_with_confirmation(
+                match replace_at_destination(
                     save,
+                    self.confirmed_space.then_some(target.space),
                     snapshot.0,
                     car,
                     build,
@@ -834,5 +869,315 @@ mod tests {
         let labels = draw(&mut panel);
         assert!(panel.selection.is_none());
         assert!(labels.iter().any(|s| s.contains("No matching builds")));
+    }
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::*;
+
+    #[test]
+    fn every_regular_destination_round_trips_and_rechecks_bay_identity() {
+        let sample = Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
+        let original = Inventory::parse(&sample).unwrap();
+        let room = choices(&sample, &original).unwrap().spaces[0];
+        let bay = &original.rows[&room.bay];
+        let container = &original.rows[&bay.parent];
+        let prop = &original.rows[&container.parent];
+        let path = |pos: usize| format!("{INVENTORIES}/0/{}/{ITEM}/$data/{pos}", LISTS[0]);
+        let mut tested = 0;
+        for (&key, garage_info) in &shop().properties {
+            if garage_info.ambient_twin { continue; }
+            for name in ["garage_01", "garage_02"] {
+                let item = game_hash(name);
+                let Some(width) = garage_info.writable_capacity(item) else { continue };
+                let mut base = sample.clone();
+                // Move any existing fixture reservation out of this synthetic destination.
+                for row in original.rows.values().filter(|r| r.list == 0 && r.parent == prop.parent && r.guid != prop.guid && r.item == key) {
+                    base.patch_section(INV, &[(&path(row.pos), json!(12345))]).unwrap();
+                }
+                let doc = sample.section_json(INV).unwrap();
+                let vehicles = doc.pointer(&format!("{INVENTORIES}/0/{}", LISTS[1])).unwrap();
+                for row in original.rows.values().filter(|r| r.list == 1) {
+                    if id(&array(vehicles, CAR_COLS[14]).unwrap()[row.pos]) == Some(key) {
+                        let reference = format!("{INVENTORIES}/0/{}/{}/$data/{}", LISTS[1], CAR_COLS[14], row.pos);
+                        base.patch_section(INV, &[(&reference, json!(12345))]).unwrap();
+                    }
+                }
+                base.patch_section(INV, &[
+                    (&path(prop.pos), json!(key as i32)),
+                    (&path(container.pos), json!(garage_info.container as i32)),
+                    (&path(bay.pos), json!(item as i32)),
+                ]).unwrap();
+                let (inv, prior) = garage(&base).unwrap();
+                let positions = choices(&base, &inv).unwrap().spaces;
+                assert_eq!(positions.len(), width, "{}", garage_info.title);
+                for space in positions {
+                    let mut draft = base.clone();
+                    assert_eq!(space.property, key);
+                    assert_eq!(space.bay_item, item);
+                    let mut stale = space;
+                    stale.bay_item = game_hash(if width == 1 { "garage_02" } else { "garage_01" });
+                    assert!(create(&mut draft, stale, 0x08852855, "VC1 001").is_err());
+                    assert_eq!(draft.bytes(), base.bytes());
+                    let first = create(&mut draft, space, 0x08852855, "VC1 001").unwrap();
+                    let mut reopened = Save::load(&draft.bytes()).unwrap();
+                    let (inv, cars) = garage(&reopened).unwrap();
+                    assert!(!choices(&reopened, &inv).unwrap().spaces.contains(&space));
+                    let car = cars.iter().find(|c| c.guid == first).unwrap();
+                    let revision = reopened.revision();
+                    let before = reopened.bytes();
+                    for invalid in [None, Some(stale)] {
+                        assert!(replace_at_destination(&mut reopened, invalid, revision, car,
+                            Build::Special(0), "VC1 002", false, None).is_err());
+                        assert_eq!(reopened.bytes(), before);
+                    }
+                    let next = replace_at_destination(&mut reopened, Some(space), revision, car,
+                        Build::Special(0), "VC1 002", false, None)
+                        .unwrap_or_else(|e| panic!("{}: {e}", garage_info.title));
+                    let final_copy = Save::load(&reopened.bytes()).unwrap();
+                    let (after, cars) = garage(&final_copy).unwrap();
+                    let replacement = cars.iter().find(|c| c.guid == next).unwrap();
+                    assert_eq!(replacement.record.plate(), "VC1  002");
+                    assert_eq!((after.rows[&next].parent, replacement.spot), (space.bay, space.index));
+                    assert_eq!(cars.len(), prior.len() + 1);
+                    for other in &prior {
+                        assert!(cars.iter().any(|c| c.guid == other.guid && c.record.raw == other.record.raw));
+                    }
+                    tested += 1;
+                }
+            }
+        }
+        assert_eq!(tested, 33);
+    }
+}
+
+#[cfg(test)]
+mod ambient_tests {
+use super::*;
+// Append these tests inside garage_replace.rs's existing tests module.
+const AMBIENT_PROPERTIES: [u32; 2] = [0x3a65_e599, 0x8239_8b06];
+
+fn ambient_fixture(property: u32) -> (Save, Space, [u64; 5]) {
+    let mut save = Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
+    let garage = &shop().properties[&property];
+    assert!(garage.ambient_twin);
+    let container_item = garage.container;
+    let bay_item = game_hash("garage_01");
+    let inv = Inventory::parse(&save).unwrap();
+    let storage = inv
+        .rows
+        .values()
+        .find(|row| row.list == 0 && row.item == game_hash("property_storage"))
+        .unwrap()
+        .guid;
+    assert!(
+        !inv.rows
+            .values()
+            .any(|row| row.parent == storage && row.item == property)
+    );
+
+    let append = |save: &mut Save, parent: u64, slot: &str, item: u32| {
+        let inv = Inventory::parse(save).unwrap();
+        let guid = inv.free_guid().unwrap();
+        inv.add_part(save, parent, game_hash(slot), item).unwrap();
+        guid
+    };
+    let property_row = append(&mut save, storage, "slotid_property", property);
+    let regular = append(
+        &mut save,
+        property_row,
+        "slotid_garage_container",
+        container_item,
+    );
+    let bay = append(&mut save, regular, "slotid_garage", bay_item);
+    let ambient = append(
+        &mut save,
+        property_row,
+        "slotid_garage_container_ambient",
+        container_item,
+    );
+    let ambient_room = append(&mut save, ambient, "slotid_garage", bay_item);
+    let space = Space {
+        property,
+        bay,
+        bay_item,
+        index: 0,
+    };
+    (
+        save,
+        space,
+        [property_row, regular, bay, ambient, ambient_room],
+    )
+}
+
+fn assert_twin_rows(before: &Inventory, after: &Inventory, twin: [u64; 5]) {
+    for guid in twin {
+        let before = &before.rows[&guid];
+        let after = &after.rows[&guid];
+        assert_eq!(
+            (after.item, after.slot, after.parent, after.list),
+            (before.item, before.slot, before.parent, before.list),
+        );
+    }
+    assert!(!after.rows.values().any(|row| row.parent == twin[4]));
+}
+
+#[test]
+fn ambient_twin_garages_add_and_replace_only_in_the_ordinary_bay() {
+    for property in AMBIENT_PROPERTIES {
+        let (mut save, space, twin) = ambient_fixture(property);
+        let baseline = save.clone();
+        let (before, untouched) = garage(&save).unwrap();
+        let spaces: Vec<_> = choices(&save, &before)
+            .unwrap()
+            .spaces
+            .into_iter()
+            .filter(|row| row.property == property)
+            .collect();
+        assert!(spaces.as_slice() == [space]);
+
+        let build = Build::Stock(game_hash("elegy"));
+        let added = create_build(&mut save, space, build, "AMB 001").unwrap();
+        save = Save::load(&save.bytes()).unwrap();
+        let (parked, cars) = garage(&save).unwrap();
+        assert_twin_rows(&before, &parked, twin);
+        assert_eq!(cars.len(), untouched.len() + 1);
+        let old = cars.iter().find(|car| car.guid == added).unwrap();
+        assert_eq!(old.model, build.model());
+        assert_eq!(old.spot, space.index);
+        assert_eq!(old.record.plate(), "AMB  001");
+        assert_eq!(parked.rows[&added].parent, space.bay);
+        assert!(
+            choices(&save, &parked)
+                .unwrap()
+                .spaces
+                .iter()
+                .all(|row| row.property != property)
+        );
+
+        let build = Build::Stock(0xc189_e231);
+        let revision = save.revision();
+        let replacement = replace(&mut save, revision, old, build, "AMB 002").unwrap();
+        let reopened = Save::load(&save.bytes()).unwrap();
+        let (after, cars) = garage(&reopened).unwrap();
+        assert_twin_rows(&before, &after, twin);
+        assert!(
+            !cars
+                .iter()
+                .any(|car| car.guid == added && car.record.raw == old.record.raw)
+        );
+        let new = cars.iter().find(|car| car.guid == replacement).unwrap();
+        assert_eq!(new.model, build.model());
+        assert_eq!(new.spot, space.index);
+        assert_eq!(new.record.plate(), "AMB  002");
+        assert_eq!(after.rows[&replacement].parent, space.bay);
+        assert_eq!(cars.len(), untouched.len() + 1);
+        assert!(untouched.iter().all(|original| cars.iter().any(|saved| {
+            saved.guid == original.guid && saved.record.raw == original.record.raw
+        })));
+        for (section, bytes) in baseline
+            .section_bodies()
+            .filter(|(id, _)| !matches!(*id, INV | VEH))
+        {
+            assert_eq!(reopened.section_bytes(section), Some(bytes));
+        }
+    }
+}
+
+#[test]
+fn malformed_ambient_twins_block_add_and_replace_without_changes() {
+    for property in AMBIENT_PROPERTIES {
+        let (valid, space, twin) = ambient_fixture(property);
+        let mut occupied = valid.clone();
+        let build = Build::Stock(game_hash("elegy"));
+        let added = create_build(&mut occupied, space, build, "AMB 001").unwrap();
+
+        for case in 0..5 {
+            let break_twin = |save: &mut Save| {
+                let inv = Inventory::parse(save).unwrap();
+                if case == 3 {
+                    inv.add_part(save, twin[3], game_hash("slotid_garage"), space.bay_item)
+                        .unwrap();
+                } else {
+                    let (row, field, value) = match case {
+                        0 => (twin[3], SLOT, game_hash("slotid_property")),
+                        1 => (twin[3], ITEM, 12345),
+                        2 => (twin[4], ITEM, game_hash("garage_02")),
+                        4 => (
+                            twin[4],
+                            PARENT,
+                            inv.parent_ids
+                                .iter()
+                                .position(|&guid| guid == twin[0])
+                                .unwrap() as u32,
+                        ),
+                        _ => unreachable!(),
+                    };
+                    let path = format!(
+                        "{INVENTORIES}/0/{}/{field}/$data/{}",
+                        LISTS[0], inv.rows[&row].pos,
+                    );
+                    save.patch_section(INV, &[(&path, json!(value))]).unwrap();
+                }
+            };
+
+            let mut empty = valid.clone();
+            break_twin(&mut empty);
+            // A broken parent can invalidate the whole inventory before enumeration.
+            if let Ok(inv) = Inventory::parse(&empty) {
+                assert!(choices(&empty, &inv).unwrap().spaces.iter().all(|row| row.property != property));
+            }
+            let before = empty.bytes();
+            assert!(create_build(&mut empty, space, build, "AMB 003").is_err());
+            assert_eq!(empty.bytes(), before);
+
+            let mut parked = occupied.clone();
+            break_twin(&mut parked);
+            let (_, cars) = garage(&occupied).unwrap();
+            let old = cars.iter().find(|car| car.guid == added).unwrap();
+            if let Ok((inv, _)) = garage(&parked) {
+                assert!(target(&parked, &inv, old).is_err());
+            }
+            let revision = parked.revision();
+            let before = parked.bytes();
+            assert!(
+                replace(
+                    &mut parked,
+                    revision,
+                    old,
+                    Build::Stock(0xc189_e231),
+                    "AMB 004",
+                )
+                .is_err()
+            );
+            assert_eq!(parked.bytes(), before);
+        }
+    }
+}
+
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+
+    #[test]
+    fn separate_reservations_cannot_be_reassigned_on_replace() {
+        let sample = Save::load(include_bytes!("../fixtures/garage-full.jsav")).unwrap();
+        let (inv, cars) = garage(&sample).unwrap();
+        let car = &cars[0];
+        let current = target(&sample, &inv, car).unwrap().space;
+        for (column, other) in [(14, current.property ^ 1), (7, spot_ids()[(current.index + 1) % 3])] {
+            let mut altered = sample.clone();
+            let path = format!("{INVENTORIES}/0/{}/{}/$data/{}", LISTS[1], CAR_COLS[column], inv.rows[&car.guid].pos);
+            altered.patch_section(INV, &[(&path, json!(other as i32))]).unwrap();
+            let revision = altered.revision();
+            let before = altered.bytes();
+            let result = replace_at_destination(&mut altered, Some(current), revision, car,
+                Build::Special(0), "VC1 003", false, None);
+            assert!(result.unwrap_err().contains("separate parking reservation"));
+            assert_eq!(altered.bytes(), before);
+        }
     }
 }

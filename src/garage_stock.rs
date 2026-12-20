@@ -34,7 +34,7 @@ const CAR_COLS: [&str; 19] = [
 
 #[path = "garage_assembly.rs"]
 mod assembly;
-pub(super) use assembly::{fitted_label, native_equipment_identity};
+pub(super) use assembly::{fitted_label, native_equipment_identity, native_model_names};
 
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "assembly::Plan")]
@@ -628,23 +628,19 @@ pub(super) fn special_paint_reference(
 #[path = "garage_parking.rs"]
 mod parking;
 
-#[derive(Deserialize)]
 struct Shop {
-    #[serde(deserialize_with = "parking::properties")]
-    properties: HashMap<u32, parking::Garage>,
+    properties: HashMap<u32, parking::Property>,
 }
 fn shop() -> &'static Shop {
     static SHOP: OnceLock<Shop> = OnceLock::new();
-    SHOP.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/garage-stock.json"))
-            .expect("garage access rules")
-    })
+    SHOP.get_or_init(|| Shop { properties: parking::catalogue() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Space {
     property: u32,
     bay: u64,
+    bay_item: u32,
     index: usize,
 }
 #[derive(Default)]
@@ -685,6 +681,12 @@ fn spot_ids() -> [u32; 3] {
 }
 
 fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
+    available_spaces(save, inv, None)
+}
+
+// A replacement may reclaim only the selected vehicle's own reservation.
+// The ordinary Add writer checks the space again after the staged removal.
+fn available_spaces(save: &Save, inv: &Inventory, replacing: Option<u64>) -> Result<Choices, String> {
     #[cfg(test)]
     let models = (|| -> Result<_, String> {
         let discovered = listed(save).unwrap_or_default();
@@ -719,17 +721,18 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
     let parked = array(vehicles, CAR_COLS[7])?;
     let props = array(vehicles, CAR_COLS[14])?;
     let mut reserved = HashSet::new();
-    for row in inv.rows.values().filter(|r| r.list == 1) {
+    for row in inv.rows.values().filter(|r| r.list == 1 && Some(r.guid) != replacing) {
         let prop = id(&props[row.pos]).ok_or(LAYOUT)?;
         let spot = id(&parked[row.pos]).ok_or(LAYOUT)?;
         // Also reserve a delivery/edition car parked here from outside this bay.
         reserved.insert((prop, spot));
     }
-    let storage = inv
-        .rows
-        .values()
-        .find(|r| r.list == 0 && r.item == game_hash("property_storage"))
-        .ok_or(LAYOUT)?;
+    let mut storage_rows = inv.rows.values()
+        .filter(|r| r.list == 0 && r.item == game_hash("property_storage"));
+    let storage = storage_rows.next().ok_or(LAYOUT)?;
+    if storage_rows.next().is_some() {
+        return Err("Multiple property inventories were found.".into());
+    }
     let mut spaces = vec![];
     for prop in inv.rows.values().filter(|r| {
         r.list == 0 && r.parent == storage.guid && r.slot == game_hash("slotid_property")
@@ -770,7 +773,7 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
             let mut rooms = inv.rows.values().filter(|r| r.parent == ambient.guid);
             if children.len() != 2
                 || !rooms.next().is_some_and(|r| {
-                    r.list == 0 && r.item == garage.bay && r.slot == game_hash("slotid_garage")
+                    r.list == 0 && garage.writable_capacity(r.item).is_some() && r.slot == game_hash("slotid_garage")
                 })
                 || rooms.next().is_some()
             {
@@ -804,11 +807,12 @@ fn choices(save: &Save, inv: &Inventory) -> Result<Choices, String> {
                 && !inv
                     .rows
                     .values()
-                    .any(|r| r.parent == bay.guid && r.slot == spot)
+                    .any(|r| r.parent == bay.guid && r.slot == spot && Some(r.guid) != replacing)
             {
                 spaces.push(Space {
                     property: prop.item,
                     bay: bay.guid,
+                    bay_item: bay.item,
                     index,
                 });
             }
@@ -1167,7 +1171,7 @@ pub(super) struct Panel {
     search: String,
     category: Option<&'static str>,
     builds: Vec<Build>,
-    space: usize,
+    space: Option<Space>,
     message: String,
 }
 impl Panel {
@@ -1182,7 +1186,7 @@ impl Panel {
                 self.search.clear();
                 self.category = None;
                 self.builds = selectable_builds();
-                self.space = 0;
+                self.space = None;
                 self.message.clear();
             }
             let opts = match &self.options {
@@ -1208,13 +1212,14 @@ impl Panel {
             let parking = egui::ComboBox::from_id_salt("garage-add-space")
                 .width(ui.available_width().clamp(80.0, 345.0))
                 .truncate()
-                .selected_text(space_label(opts.spaces[self.space]))
+                .selected_text(self.space.map(space_label).unwrap_or_else(|| "Choose a parking space".into()))
                 .show_ui(ui, |ui| {
-                    for (i, &s) in opts.spaces.iter().enumerate() {
-                        if ui.selectable_value(&mut self.space, i, space_label(s)).changed() { self.message.clear(); }
+                    for &s in &opts.spaces {
+                        if ui.selectable_value(&mut self.space, Some(s), space_label(s)).changed() { self.message.clear(); }
                     }
                 });
-            parking.response.on_hover_text(space_label(opts.spaces[self.space]));
+            let Some(destination) = self.space else { return };
+            parking.response.on_hover_text(space_label(destination));
             let previous = self.build;
             build_picker(
                 ui,
@@ -1247,7 +1252,7 @@ impl Panel {
                 ));
                 let ready = !build.has_cargo_picker() || self.cargo.is_some();
                 if ui.add_enabled(ready, egui::Button::new("Add to parking space")).clicked() {
-                    match create_build_with_cargo(save, opts.spaces[self.space], build, &plate, self.cargo) {
+                    match create_build_with_cargo(save, destination, build, &plate, self.cargo) {
                         Ok(guid) => created = Some(guid),
                         Err(e) => self.message = e,
                     }

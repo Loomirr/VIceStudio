@@ -108,20 +108,25 @@ const UPGRADES: [(&str, &str, u32, u32); 3] = [
 fn models() -> &'static HashMap<u32, (u32, &'static str)> {
     static MAP: OnceLock<HashMap<u32, (u32, &str)>> = OnceLock::new();
     MAP.get_or_init(|| {
-        include_str!("../assets/garage-models.tsv")
-            .lines()
-            .map(|s| {
-                let mut f = s.split('\t');
-                (
-                    u32::from_str_radix(f.next().unwrap(), 16).unwrap(),
-                    (
-                        u32::from_str_radix(f.next().unwrap(), 16).unwrap(),
-                        f.next().unwrap(),
-                    ),
-                )
-            })
-            .collect()
+        let supplemental = include_str!("../assets/garage-model-supplement.txt").lines();
+        parked_model_lookup(stock::native_model_names().chain(supplemental))
+            .expect("ambiguous parked vehicle model identities")
     })
+}
+
+fn parked_model_lookup<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<HashMap<u32, (u32, &'a str)>> {
+    let mut items = HashMap::new();
+    let mut models = HashSet::new();
+    for name in names {
+        let model = game_hash(name);
+        let item = game_hash(&format!("vehiclespec_{name}_base_spec_item"));
+        if !models.insert(model) || items.insert(item, (model, name)).is_some() {
+            return None;
+        }
+    }
+    Some(items)
 }
 fn array<'a>(v: &'a Value, k: &str) -> Result<&'a [Value], String> {
     let field = v.get(k).ok_or(LAYOUT)?;
