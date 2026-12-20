@@ -138,6 +138,9 @@ impl Desk {
     fn review(&mut self, ui: &mut egui::Ui) -> Option<usize> {
         let current = self.current.clone()?;
         if self.staged {
+            if self.sent {
+                ui.label(egui::RichText::new("Sent to Xbox · verified").heading().color(studio_ui::ICE));
+            }
             ui.colored_label(studio_ui::ICE, &self.notice);
             if !self.checked && self.cloud() && !self.sent {
                 ui.label("Fully quit GTA VI on the Xbox first. Sending closes the game if it is running, and anything unsaved is lost.");
@@ -341,15 +344,19 @@ impl Panel {
         studio_ui::surface(16).show(ui,|ui|{
             ui.set_min_width(ui.available_width());
             ui.heading("Xbox Series X|S");
-            if self.worker.is_some() {return;}
+            if let Some((label,_)) = &self.worker {
+                ui.horizontal_wrapped(|ui|{ui.spinner();ui.label(*label);});
+                return;
+            }
             if self.desk.send {
                 self.desk.send = false;
                 if let Some(base) = self.desk.baseline.clone() {
                     let batch = base.path().to_owned();
+                    let slots = self.desk.changed.join(", ");
                     self.desk.cloud_job = true;
                     self.start(ui.ctx(),"Sending to Xbox… If the Xbox still has GTA VI open, this waits up to 3 minutes.",move||{
                         crate::xbox_cloud::with_xbox(|storage,data|crate::xbox_cloud::send(storage,data,&batch,&mut |_|{}))
-                            .map(|_|Report::Sent("Sent and read back from Xbox cloud storage. Start GTA VI on the Xbox and let it sync.".into()))
+                            .map(|_|Report::Sent(format!("{slots} sent and read back from Xbox cloud storage. Start GTA VI on the Xbox, let it sync, then load the slot.")))
                             .map_err(|e|e.to_string())
                     });
                     return;

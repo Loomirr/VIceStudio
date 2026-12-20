@@ -202,7 +202,7 @@ impl ReturnCheck {
             return Err("Incomplete Xbox edit list.".into());
         }
         Ok(format!(
-            "Save Garage read-back matches · {changed} edited · {} untouched story slots. Check in-game.",
+            "Read-back from the cloud matches · {changed} edited · {} untouched story slots. Check in-game.",
             base.summary.slots.len() - changed
         ))
     }
