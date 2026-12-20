@@ -334,10 +334,12 @@ impl ArmoryPanel {
         };
         ui.add_space(8.0);
         if self.view == 0 {
-            if let Some(action) =
-                self.weapons
-                    .show(ui, view, self.stage_new || self.quantity != self.initial)
-            {
+            let action = self.weapons.show(ui, view, self.stage_new || self.quantity != self.initial);
+            if self.weapons.take_ammo_request() {
+                self.view = 1;
+                ui.ctx().request_repaint();
+            }
+            if let Some(action) = action {
                 match weapons::apply(save, self.owner, action) {
                     Ok(()) => {
                         self.weapons.clear_staging();

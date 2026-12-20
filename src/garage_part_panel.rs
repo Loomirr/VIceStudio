@@ -1,4 +1,4 @@
-use super::{PartEdit, body};
+use super::{PartEdit, body, observed, shared_livery};
 use crate::studio_ui::{self, AMBER, ICE, Icon, PINK};
 use eframe::egui;
 
@@ -40,8 +40,12 @@ pub(super) struct Panel {
     zone: &'static str,
     threads: body::stitching::Browser,
     roofs: body::stitching::Browser,
+    roof_group: (u64, u32, usize),
     finishes: body::materials::Browser,
     wraps: body::livery::Browser,
+    shared_picker: shared_livery::Picker,
+    shared_checked: Option<shared_livery::Proposal>,
+    observed_checked: Option<observed::Proposal>,
     lamps: body::lights::Browser,
     colors: [Option<&'static str>;3],
 }
@@ -77,6 +81,7 @@ impl Panel {
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
+        revision: u64,
         guid: u64,
         model: u32,
         record: &super::Record,
@@ -117,6 +122,61 @@ impl Panel {
             ui.weak("This model has no mapped shop parts.");
             return None;
         }
+        if let Some(PartEdit::SharedProposal(proposal)) = *pending {
+            if !proposal.matches_target(revision, guid, model) {
+                *pending = None;
+                self.shared_checked = None;
+                ui.label("The receiving vehicle changed. Choose the livery again.");
+                return None;
+            }
+            let (index, _) = proposal.change();
+            let Some(definition) = defs.get(index) else { *pending = None; return None; };
+            return studio_ui::accent_card(ui, PINK, |ui| {
+                ui.heading(definition.label());
+                ui.label(format!("Saved · {}", installed[index].label(definition)));
+                proposal.review(ui);
+                let mut accepted = self.shared_checked == Some(proposal);
+                ui.checkbox(&mut accepted, "I want to try this livery on this vehicle");
+                self.shared_checked = accepted.then_some(proposal);
+                if ui.button("Cancel").clicked() {
+                    *pending = None;
+                    self.shared_checked = None;
+                } else if ui.add_enabled(accepted, egui::Button::new("Apply experimental livery to draft")).clicked() {
+                    *pending = None;
+                    self.shared_checked = None;
+                    return proposal.confirm(accepted).map(PartEdit::SharedConfirmed);
+                }
+                None
+            });
+        }
+        if let Some(PartEdit::ObservedProposal(proposal)) = *pending {
+            let (index, choice) = proposal.change();
+            if !proposal.matches_target(revision, guid, model) {
+                *pending = None;
+                self.observed_checked = None;
+                ui.label("The receiving vehicle changed. Choose the saved part again.");
+                return None;
+            }
+            let definition = defs.get(index)?;
+            return studio_ui::accent_card(ui, PINK, |ui| {
+                ui.heading(definition.label());
+                ui.label(format!("Saved · {}", installed[index].label(definition)));
+                ui.label(format!("Proposed · {}", definition.option_label(choice)));
+                proposal.review(ui);
+                let mut accepted = self.observed_checked == Some(proposal);
+                ui.checkbox(&mut accepted, "I want to change this saved part");
+                self.observed_checked = accepted.then_some(proposal);
+                if ui.button("Cancel").clicked() {
+                    *pending = None;
+                    self.observed_checked = None;
+                } else if ui.add_enabled(accepted, egui::Button::new("Apply part to draft")).clicked() {
+                    *pending = None;
+                    self.observed_checked = None;
+                    return proposal.confirm(accepted).map(PartEdit::ObservedConfirmed);
+                }
+                None
+            });
+        }
         if let Some(PartEdit::Body(index, word)) = *pending {
             let def = &defs[index];
             return studio_ui::accent_card(ui, PINK, |ui| {
@@ -125,6 +185,12 @@ impl Panel {
                 ui.label(format!("Proposed · {}", def.option_label(word)));
                 if def.wraps() {def.review_wrap(ui,&installed[index],word);}
                 if def.lamp() {self.lamps.review(ui,def,&installed[index],word);}
+                if def.suffix() == "lights_roof"
+                    && let Some(groups) = body::manual_roof_groups(model)
+                    && word.is_some_and(|word| body::roof_group_for_word(groups, word) != 0)
+                {
+                    ui.colored_label(AMBER, "Manual roof-light option. These lights may not fit this vehicle.");
+                }
                 if def.roof_color() {
                     let part=&installed[index];
                     ui.colored_label(AMBER,"Experimental roof paint. Check a spare copy in-game.");
@@ -344,14 +410,14 @@ impl Panel {
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.set_width(right);
-                            self.variants(ui, guid, model, installed, defs, pending);
+                            self.variants(ui, revision, guid, model, installed, defs, pending);
                         },
                     );
                 });
             } else {
                 draw_slots(ui, self);
                 ui.separator();
-                self.variants(ui, guid, model, installed, defs, pending);
+                self.variants(ui, revision, guid, model, installed, defs, pending);
             }
         });
         None
@@ -360,6 +426,7 @@ impl Panel {
     fn variants(
         &mut self,
         ui: &mut egui::Ui,
+        revision: u64,
         guid: u64,
         model: u32,
         installed: &[body::Installed],
@@ -371,6 +438,14 @@ impl Panel {
         ui.heading(def.label());
         ui.strong(format!("Saved · {}", saved.label(def)));
         ui.weak(saved.evidence());
+        if let Some((word, _)) = saved.observed_part()
+            && let Some(product) = observed::product(word)
+            && product.2 != model
+        {
+            ui.weak("The native catalog lists this saved part for another model.");
+        }
+        let stage = |choice| observed::Proposal::new(revision, guid, model, self.slot, saved, choice)
+            .map(PartEdit::ObservedProposal).unwrap_or(PartEdit::Body(self.slot, choice));
         if saved.locked {
             ui.colored_label(
                 AMBER,
@@ -384,31 +459,35 @@ impl Panel {
         }
         if def.lamp() {
             if let Some(choice)=self.lamps.show(ui,def,saved,guid){
-                *pending=Some(PartEdit::Body(self.slot,choice));
+                *pending=Some(stage(choice));
             }
             return;
         }
         if def.wraps() {
             if let Some(choice)=self.wraps.show(ui,def,saved,guid,model){
-                *pending=Some(PartEdit::Body(self.slot,choice));
+                *pending=Some(stage(choice));
+            }
+            if let Some(proposal) = self.shared_picker.show(ui, revision, guid, model, self.slot, def) {
+                *pending = Some(PartEdit::SharedProposal(proposal));
+                self.shared_checked = None;
             }
             return;
         }
         if def.material() {
             if let Some(choice)=self.finishes.show(ui,def,saved,guid,self.colors) {
-                *pending=Some(PartEdit::Body(self.slot,choice));
+                *pending=Some(stage(choice));
             }
             return;
         }
         if def.roof_color() {
             if let Some(choice)=self.roofs.show(ui,def,saved,guid) {
-                *pending=Some(PartEdit::Body(self.slot,choice));
+                *pending=Some(stage(choice));
             }
             return;
         }
         if def.stitching() {
             if let Some(choice)=self.threads.show(ui,def,saved,guid) {
-                *pending=Some(PartEdit::Body(self.slot,choice));
+                *pending=Some(stage(choice));
             }
             return;
         }
@@ -423,6 +502,23 @@ impl Panel {
                     _ => "Existing part only. Fit varies by vehicle.",
                 },
             );
+        }
+        if (self.roof_group.0, self.roof_group.1) != (guid, model) {
+            self.roof_group = (guid, model, 0);
+        }
+        let roof_groups = (def.suffix() == "lights_roof")
+            .then(|| body::manual_roof_groups(model))
+            .flatten();
+        let previous_group = self.roof_group.2;
+        if roof_groups.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                for (index, title) in ["Roof options", "Manual set 1", "Manual set 2"].into_iter().enumerate() {
+                    ui.selectable_value(&mut self.roof_group.2, index, title);
+                }
+            });
+            if self.roof_group.2 != 0 {
+                ui.colored_label(AMBER, "These lights may not fit this vehicle.");
+            }
         }
         let search = ui.add(
             egui::TextEdit::singleline(&mut self.query)
@@ -439,11 +535,14 @@ impl Panel {
             ));
         }
         for &word in &def.options {
-            if !def.available(saved, word) {
+            let roof_group = roof_groups.map(|groups| body::roof_group_for_word(groups, word));
+            if roof_group.is_some_and(|group| group != self.roof_group.2) || !def.available(saved, word) {
                 continue;
             }
             let title = def.option_label(Some(word));
-            let detail = if def.fitting() {
+            let detail = if roof_group.is_some_and(|group| group != 0) {
+                "Manual roof-light option"
+            } else if def.fitting() {
                 if def.is_factory(word) {
                     "Seen on this model"
                 } else {
@@ -495,7 +594,7 @@ impl Panel {
             .id_salt(("vehicle-variants", guid, self.slot))
             .max_height(305.)
             .min_scrolled_height(305.);
-        if search.changed() {
+        if search.changed() || previous_group != self.roof_group.2 {
             list = list.vertical_scroll_offset(0.);
         }
         studio_ui::vice_scroll(ui, list, |ui| {
@@ -530,7 +629,7 @@ impl Panel {
                     choose.clone().on_hover_text(format!("{key}  ·  {w:08X}"));
                 }
                 if choose.clicked() && !is_current {
-                    *pending = Some(PartEdit::Body(self.slot, word));
+                    *pending = Some(stage(word));
                 }
             }
         });

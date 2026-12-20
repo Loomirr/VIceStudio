@@ -499,11 +499,12 @@ mod tests {
             panel.owner = 1;
             panel.weapons.selected = Some(recipient);
             let ctx = egui::Context::default();
+        crate::studio_ui::configure(&ctx);
 
             let render = |panel: &mut ArmoryPanel, save: &mut Save, events| {
                 ctx.run(egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO, egui::vec2(width, 920.),
+                        egui::Pos2::ZERO, egui::vec2(width, 1450.),
                     )),
                     events,
                     ..Default::default()

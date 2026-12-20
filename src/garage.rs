@@ -12,6 +12,10 @@ use std::{
 };
 #[path = "garage_parts.rs"]
 mod body;
+#[path = "garage_observed_part.rs"]
+mod observed;
+#[path = "garage_shared_livery.rs"]
+mod shared_livery;
 #[path = "garage_equipment.rs"]
 mod equipment;
 #[cfg(feature="ui-capture")]
@@ -745,6 +749,8 @@ enum Change<'a> {
     Upgrade(usize),
     Body(usize, Option<u32>),
     PackedPaint(paint::Operation),
+    SharedLivery(shared_livery::Confirmed),
+    ObservedBody(observed::Confirmed),
 }
 fn apply(save: &mut Save, expected: &Car, change: Change<'_>) -> Result<bool, String> {
     let (inv, cars) = garage(save)?;
@@ -761,6 +767,12 @@ fn apply(save: &mut Save, expected: &Car, change: Change<'_>) -> Result<bool, St
         return Err("The vehicle changed. Reopen the garage.".into());
     }
     let mut staged = save.clone();
+    let part_request = match change {
+        Change::Body(index, word) => Some((index, word)),
+        Change::SharedLivery(confirmed) => Some(confirmed.change()),
+        Change::ObservedBody(confirmed) => Some(confirmed.change()),
+        _ => None,
+    };
     match &change {
         Change::Plate(text) => {
             if !editable_plate(&car.record) {
@@ -801,19 +813,30 @@ fn apply(save: &mut Save, expected: &Car, change: Change<'_>) -> Result<bool, St
             }
             car.record.install(mod_word)?;
         }
-        Change::Body(index, part) => {
+        Change::Body(..) | Change::SharedLivery(_) | Change::ObservedBody(_) => {
+            let (index, part) = part_request.ok_or(LAYOUT)?;
             let def = body::definitions(car.model)
-                .get(*index)
+                .get(index)
                 .ok_or("Unknown vehicle part slot.")?;
-            let installed = car.body.get(*index).ok_or(LAYOUT)?;
-            if !body::edit(
+            let installed = car.body.get(index).ok_or(LAYOUT)?;
+            let authorization = match change {
+                Change::SharedLivery(proof) => Some(proof.validate(save, car.guid, car.model, &inv, def, installed)?),
+                _ => None,
+            };
+            let confirmation = match change {
+                Change::ObservedBody(proof) => Some(proof),
+                _ => None,
+            };
+            if !body::edit_with_confirmation(
                 &mut staged,
                 &inv,
                 car.guid,
                 &mut car.record,
                 def,
                 installed,
-                *part,
+                part,
+                authorization,
+                confirmation,
             )? {
                 return Ok(false);
             }
@@ -852,13 +875,13 @@ fn apply(save: &mut Save, expected: &Car, change: Change<'_>) -> Result<bool, St
         .ok_or("Vehicle missing on verification.")?;
     if verified.record.raw != car.record.raw
         || matches!(change,Change::Upgrade(i) if verified.parts[i]!=Part::Installed)
-        || matches!(change,Change::Body(i,w) if !body::verified(&body::definitions(car.model)[i],&car.body, &verified.body, i, w))
+        || part_request.is_some_and(|(i, w)| !body::verified(&body::definitions(car.model)[i], &car.body, &verified.body, i, w))
         || matches!(change, Change::RemoveTracker if verified.tracker != tracker::Tracker::Absent
             || !tracker::same_inventory(&inv, &after_inventory, expected.tracker))
     {
         return Err("The garage edit did not pass read-back.".into());
     }
-    if let Change::Body(index, _) = change {
+    if let Some((index, _)) = part_request {
         verify_vehicle_section(save, &staged, &expected.record, &car.record)?;
         body::verify_scope(
             save,
@@ -885,6 +908,10 @@ enum Mode {
 enum PartEdit {
     Body(usize, Option<u32>),
     Performance(usize),
+    SharedProposal(shared_livery::Proposal),
+    SharedConfirmed(shared_livery::Confirmed),
+    ObservedProposal(observed::Proposal),
+    ObservedConfirmed(observed::Confirmed),
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -1557,7 +1584,7 @@ impl GaragePanel {
         if self.mode == Mode::Parts {
             part_edit =
                 self.part_panel
-                    .show(ui, car.guid, car.model, &car.record, &car.body, &mut self.pending_part);
+                    .show(ui, save.revision(), car.guid, car.model, &car.record, &car.body, &mut self.pending_part);
         } else if self.mode == Mode::Customize {
             use PaintTask::*;
             #[cfg(feature = "ui-capture")]
@@ -1807,9 +1834,12 @@ impl GaragePanel {
         } else if remove_tracker {
             Some(Change::RemoveTracker)
         } else {
-            part_edit.map(|edit| match edit {
-                PartEdit::Body(index, word) => Change::Body(index, word),
-                PartEdit::Performance(index) => Change::Upgrade(index),
+            part_edit.and_then(|edit| match edit {
+                PartEdit::Body(index, word) => Some(Change::Body(index, word)),
+                PartEdit::Performance(index) => Some(Change::Upgrade(index)),
+                PartEdit::SharedConfirmed(proof) => Some(Change::SharedLivery(proof)),
+                PartEdit::ObservedConfirmed(proof) => Some(Change::ObservedBody(proof)),
+                PartEdit::SharedProposal(_) | PartEdit::ObservedProposal(_) => None,
             })
         };
         let mut changed = false;

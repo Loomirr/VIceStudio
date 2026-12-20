@@ -364,6 +364,15 @@ pub(super) fn enable_finish(
     Ok(())
 }
 
+pub(super) fn active_kit_caption(weapon: &WeaponInstance) -> Option<String> {
+    let mut active = weapon.components.iter().filter(|part| {
+        part.parent == weapon.guid && part.depth == 1 && part.installed()
+            && labels().items.get(&part.id).is_some_and(|(kind, _)| matches!(kind.as_str(), "base" | "variant"))
+    });
+    let kit = active.next()?;
+    active.next().is_none().then(|| kit.label())
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Filter {
     #[default]

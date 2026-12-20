@@ -63,11 +63,17 @@ pub(crate) fn configure(ctx: &egui::Context) {
         }
     }
     let mut ocean = headings.clone();
-    if let Some(windir) = std::env::var_os("WINDIR")
-        && let Ok(data) = std::fs::read(std::path::Path::new(&windir).join("Fonts/georgiaz.ttf"))
-    {
-        fonts.font_data.insert("ocean-title".into(),egui::FontData::from_owned(data).into());
-        ocean.insert(0,"ocean-title".into());
+    let local = std::env::var_os("VICE_TITLE_FONT").map(std::path::PathBuf::from);
+    let system = std::env::var_os("WINDIR").map(|dir|std::path::Path::new(&dir).join("Fonts/RAGE.TTF"));
+    for path in local.into_iter().chain(system) {
+        if let Ok(data) = std::fs::read(path)
+            && data.len() < 4_000_000
+            && (data.starts_with(&[0,1,0,0]) || data.starts_with(b"OTTO"))
+        {
+            fonts.font_data.insert("ocean-title".into(),egui::FontData::from_owned(data).into());
+            ocean.insert(0,"ocean-title".into());
+            break;
+        }
     }
     fonts.families.insert(FontFamily::Name("ocean".into()),ocean);
     poster.extend(headings.iter().cloned());

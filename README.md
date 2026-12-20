@@ -8,11 +8,13 @@ Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
 
 VIce Studio is an unofficial modified version of Save Garage by Loomirr. NotHGM doesn’t maintain, review or support VIce Studio.
 
-**Moving away from Save Garage — 92.3%** · VIce now handles **48 of 52** tracked inputs independently. Three vehicle tables and one wardrobe permissions table remain. This count covers editor data. The final code and artwork review is separate.
+**Moving away from Save Garage — 94.2%** · VIce now handles **49 of 52** tracked inputs independently. Two vehicle tables and one wardrobe permissions table remain. This count covers editor data. The final code and artwork review is separate.
 
 **Weaponsmith** · Pick a weapon and a build, then change fitted parts and materials or edit the kit finish. For an unfamiliar kit, select the saved kit by ID and row. Creating a weapon normally requires discovery. The experimental option asks you to confirm an early addition and leaves discovery flags alone.
 
-**Garage update** · Pick the exact space when adding a car, or confirm the car and its current spot when replacing one. VIce checks 22 locations for owned garages and supported bays. Occupied and reserved spaces stay unavailable for new cars. The expanded locations have been tested offline. Keep a backup for in-game testing.
+**Wardrobe** · The outfit board shows your selected pieces over a blurred character portrait. Hover for names. Where a matching picture is missing, VIce shows a label or marks a shape preview.
+
+**Garage update** · The shared livery catalog includes 1,652 designs. Review the design and target vehicle before applying. The 929 extra designs may fit differently across models. Use Undo to revert the draft. Pick the exact space when adding a car, or confirm the car and its current spot when replacing one. VIce checks 22 locations for owned garages and supported bays. Occupied and reserved spaces stay unavailable for new cars. The expanded locations have been tested offline. Keep a backup for in-game testing.
 
 <p align="center">
   <a href="https://github.com/Loomirr/VIceStudio/releases/latest">Windows download</a> ·

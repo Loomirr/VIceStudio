@@ -238,12 +238,18 @@ impl StoredCar {
         panel: &mut part_panel::Panel,
         pending: &mut Option<PartEdit>,
     ) -> Option<Result<bool, String>> {
-        let PartEdit::Body(index, choice) =
-            panel.show(ui, self.guid, self.model, &self.record, &self.parts, pending)?
-        else {
-            return None;
-        };
-        Some(self.apply_part(save, index, choice))
+        match panel.show(ui, save.revision(), self.guid, self.model, &self.record, &self.parts, pending)? {
+            PartEdit::Body(index, choice) => Some(self.apply_part(save, index, choice)),
+            PartEdit::SharedConfirmed(proof) => {
+                let (index, choice) = proof.change();
+                Some(self.apply_part_with_shared(save, index, choice, Some(proof)))
+            }
+            PartEdit::ObservedConfirmed(proof) => {
+                let (index, choice) = proof.change();
+                Some(self.apply_part_confirmed(save, index, choice, None, Some(proof)))
+            }
+            _ => None,
+        }
     }
 
     fn refresh(&self, save: &Save) -> Result<(Inventory, Self), String> {
@@ -279,14 +285,36 @@ impl StoredCar {
         index: usize,
         choice: Option<u32>,
     ) -> Result<bool, String> {
+        self.apply_part_confirmed(save, index, choice, None, None)
+    }
+
+    pub(super) fn apply_part_with_shared(
+        &self,
+        save: &mut Save,
+        index: usize,
+        choice: Option<u32>,
+        proof: Option<shared_livery::Confirmed>,
+    ) -> Result<bool, String> {
+        self.apply_part_confirmed(save, index, choice, proof, None)
+    }
+
+    pub(super) fn apply_part_confirmed(
+        &self,
+        save: &mut Save,
+        index: usize,
+        choice: Option<u32>,
+        proof: Option<shared_livery::Confirmed>,
+        observed: Option<observed::Confirmed>,
+    ) -> Result<bool, String> {
         let (inv, current) = self.refresh(save)?;
         let def = body::definitions(self.model)
             .get(index)
             .ok_or("Unknown vehicle part slot.")?;
         let installed = current.parts.get(index).ok_or(LAYOUT)?;
+        let authorization = proof.map(|confirmed| confirmed.validate(save, self.guid, self.model, &inv, def, installed)).transpose()?;
         let mut edited = current.record.clone();
         let mut staged = save.clone();
-        if !body::edit(
+        if !body::edit_with_confirmation(
             &mut staged,
             &inv,
             self.guid,
@@ -294,6 +322,8 @@ impl StoredCar {
             def,
             installed,
             choice,
+            authorization,
+            observed,
         )? {
             return Ok(false);
         }

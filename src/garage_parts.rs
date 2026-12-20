@@ -44,6 +44,7 @@ struct Catalogue {
     loose: HashMap<u32, usize>,
     names: HashMap<u32, String>,
     rim_groups: HashMap<u32, String>,
+    manual_roof_groups: HashMap<u32, [[u32; 2]; 2]>,
     technical_names: HashMap<u32, String>,
     fitting_labels: HashMap<u32, String>,
     partners: HashMap<u32, u32>,
@@ -51,7 +52,6 @@ struct Catalogue {
     roofs: HashMap<u32, stitching::Tone>,
     finishes: HashMap<usize, Vec<u32>>,
     packed_surfaces: HashSet<usize>,
-    shared_wraps: Vec<u32>,
     donor_names: HashMap<u32,Vec<&'static str>>,
 }
 
@@ -73,6 +73,14 @@ fn slot_index(
         }
     }
     groups.is_empty().then_some(index)
+}
+
+pub(super) fn manual_roof_groups(model: u32) -> Option<&'static [[u32; 2]; 2]> {
+    catalogue().manual_roof_groups.get(&model)
+}
+
+pub(super) fn roof_group_for_word(groups: &[[u32; 2]; 2], word: u32) -> usize {
+    groups.iter().position(|group| group.contains(&word)).map_or(0, |index| index + 1)
 }
 
 pub(super) fn saved_slot_label(word: u32) -> Option<&'static str> {
@@ -156,11 +164,13 @@ fn native_shared_memberships_preserve_the_entire_fleet() {
         format!("{:x}", hash.finalize()),
         "9e5c56bbb203d4a6660c0dc85267b442b455a7d248f99cb91b9405da7ea19436"
     );
-    for key in ["shared_models", "wheel_order"] {
-        let mut test = serde_json::json!({"exclusions": {}, "lamp_groups": {}, "recognition": []});
-        assert!(serde_json::from_value::<rules::Policy>(test.clone()).is_ok());
-        test[key] = serde_json::json!({});
-        assert!(serde_json::from_value::<rules::Policy>(test).is_err());
+    let source: Value =
+        serde_json::from_str(include_str!("../assets/garage-fitment-sources.json")).unwrap();
+    assert!(serde_json::from_value::<rules::Source>(source.clone()).is_ok());
+    for key in ["shared_models", "wheel_order", "lamp_groups", "exclusions", "recognition"] {
+        let mut modified = source.clone();
+        modified[key] = serde_json::json!({});
+        assert!(serde_json::from_value::<rules::Source>(modified).is_err());
     }
 }
 
@@ -173,9 +183,10 @@ fn native_slot_labels_do_not_grant_fitment() {
     assert!(saved_slot_label(0).is_none());
     assert!(!data.loose.contains_key(&sample));
     assert!(data.models.values().flatten().all(|row| !row.accepts_saved(sample)));
-    let mut old = serde_json::json!({"exclusions": {}, "lamp_groups": {}, "recognition": []});
-    old["loose"] = serde_json::json!({"100015406": 27});
-    assert!(serde_json::from_value::<rules::Policy>(old).is_err());
+    let mut source: Value =
+        serde_json::from_str(include_str!("../assets/garage-fitment-sources.json")).unwrap();
+    source["loose"] = serde_json::json!({"100015406": 27});
+    assert!(serde_json::from_value::<rules::Source>(source).is_err());
 }
 
 #[test]
@@ -197,14 +208,14 @@ fn every_recognized_part_retains_its_original_slot() {
     let data = base_catalogue();
     let mut pairs: Vec<_> = data.loose.into_iter().collect();
     pairs.sort_unstable();
-    assert_eq!(pairs.len(), 2_304);
+    assert_eq!(pairs.len(), 2_129);
     let mut hash = Sha256::new();
     for (word, slot) in pairs {
         assert!(slot < data.slots.len());
         hash.update(word.to_le_bytes());
         hash.update((slot as u32).to_le_bytes());
     }
-    assert_eq!(format!("{:x}", hash.finalize()), "40e3cc8de9e6247ca088159e2189b85a44da26b8fbdfe3eb0dc9d3cc7f65a67c");
+    assert_eq!(format!("{:x}", hash.finalize()), "6eb2f45bcc258672ef11088c7e5c01f15e1263e8d2cea497a2a8599308408f37");
 }
 
 #[test]
@@ -262,7 +273,7 @@ fn map_hash_collisions_use_the_verified_vehicle_identities() {
 }
 
 #[test]
-fn all_model_options_keep_their_previous_order() {
+fn native_model_options_keep_their_order() {
     use sha2::{Digest, Sha256};
     let data = base_catalogue();
     let mut models: Vec<_> = data.models.keys().copied().collect();
@@ -288,9 +299,9 @@ fn all_model_options_keep_their_previous_order() {
             }
         }
     }
-    assert_eq!(total, 172_042);
-    assert_eq!(format!("{:x}", settings.finalize()), "3a81fb2441a4e2d19c9d7036bdd1c3fc89b42d03dedfef2bf2f37f476f941455");
-    assert_eq!(format!("{:x}", hash.finalize()), "98dd26050c4589266aa6e43d78014e5f2d4ab7745d5212ca0619a0b7c5b4a8e1");
+    assert_eq!(total, 172_075);
+    assert_eq!(format!("{:x}", settings.finalize()), "985e0a0f6cbd679b123133f69de6499e461774d93bf4c3db999b2a425fddef90");
+    assert_eq!(format!("{:x}", hash.finalize()), "9fe35270be3a2ed8dba30d10d814d1ef599f2cefa6f78adb7bc7f17bf6f73a90");
 }
 
 fn catalogue() -> &'static Catalogue {
@@ -353,7 +364,16 @@ impl Definition {
         &catalogue().slots[self.kind].0
     }
     pub(super) fn accepts_saved(&self, word: u32) -> bool {
+        self.ordinary_saved(word) || self.observed_structural(word)
+    }
+
+    pub(super) fn observed_structural(&self, word: u32) -> bool {
+        observed::product(word).is_some_and(|product| product.0 == self.suffix())
+    }
+
+    fn ordinary_saved(&self, word: u32) -> bool {
         self.options.contains(&word) || catalogue().loose.get(&word) == Some(&self.kind)
+            || (self.wraps() && shared_livery::item(word).is_some())
     }
     pub(super) fn label(&self) -> &'static str {
         &catalogue().slots[self.kind].1
@@ -398,17 +418,25 @@ impl Definition {
     }
 }
 pub(super) fn shop_item(word: u32) -> Option<u32> {
-    catalogue().items.get(&word).copied()
+    shared_livery::item(word)
+        .or_else(|| catalogue().items.get(&word).copied())
+        .or_else(|| observed::product(word).map(|product| product.1))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Installed {
     pub(super) word: Option<u32>,
     pub(super) locked: bool,
+    observed: bool,
     row: Option<(u64, u32)>,
     slot: u32,
 }
 impl Installed {
+    pub(super) fn observed_part(&self) -> Option<(u32, Option<u64>)> {
+        self.word.filter(|_| self.observed).map(|word| (word, self.link_guid()))
+    }
+
+    pub(super) fn link_guid(&self) -> Option<u64> { self.row.map(|(guid, _)| guid) }
     pub(super) fn linked(&self) -> bool {
         self.row.is_some()
     }
@@ -456,8 +484,9 @@ pub(super) fn inventory(
             let mut matches = words
                 .iter()
                 .copied()
-                .filter(|w| def.options.contains(w) || shop.loose.get(w) == Some(&def.kind));
+                .filter(|&w| def.accepts_saved(w));
             let word = matches.next();
+            let observed = word.is_some_and(|word| !def.ordinary_saved(word) && def.observed_structural(word));
             let mut rows = children.iter().filter(|r| r.slot == slot);
             let row = rows.next();
             // An unfamiliar shop item can carry a modification that the slot catalogue
@@ -466,7 +495,10 @@ pub(super) fn inventory(
                 Some(w) => shop_item(w) != Some(r.item),
                 None => !def.options.iter().any(|&w| shop_item(w) == Some(r.item)),
             });
-            let locked = unknown_link
+            let ambiguous_observation = observed
+                && (words.iter().filter(|word| shop.component_slots.get(word) == Some(&def.kind)).count() != 1
+                    || row.is_some_and(|row| word.and_then(observed::product).is_none_or(|product| product.1 != row.item)));
+            let locked = unknown_link || ambiguous_observation
                 || fittings::conflict(def, word, &words, row.is_some())
                 || matches.next().is_some()
                 || rows.next().is_some()
@@ -474,6 +506,7 @@ pub(super) fn inventory(
             Installed {
                 word,
                 locked,
+                observed,
                 row: row.map(|r| (r.guid, r.item)),
                 slot,
             }
@@ -563,8 +596,27 @@ pub(super) fn edit(
     current: &Installed,
     new: Option<u32>,
 ) -> Result<bool, String> {
+    edit_with_confirmation(save, inv, guid, record, def, current, new, None, None)
+}
+
+pub(super) fn edit_with_confirmation(
+    save: &mut Save,
+    inv: &Inventory,
+    guid: u64,
+    record: &mut Record,
+    def: &Definition,
+    current: &Installed,
+    new: Option<u32>,
+    authorized: Option<shared_livery::Authorized>,
+    confirmed: Option<observed::Confirmed>,
+) -> Result<bool, String> {
     if current.locked {
         return Err("This part slot has conflicting records or owns other items.".into());
+    }
+    match confirmed {
+        Some(proof) => proof.validate(save, inv, guid, record, def, current, new)?,
+        None if current.observed => return Err("Review the observed part before changing it.".into()),
+        None => {}
     }
     if def.packed_surface() && (current.linked() || current.word.is_none_or(|w| !def.accepts_saved(w))) {
         return Err("This surface requires an existing, independent finish.".into());
@@ -572,7 +624,7 @@ pub(super) fn edit(
     let stitch = def.stitching() && current.word.is_some();
     let finish = def.material() && current.word.is_some();
     if !new.map_or(def.nullable, |word| def.options.contains(&word)
-        || (def.livery.is_some() && catalogue().shared_wraps.binary_search(&word).is_ok())
+        || (def.wraps() && authorized.is_some_and(|proof| proof.permits(word)))
         || (stitch && stitching::tone(word).is_some())
         || (finish && def.shared_finishes().contains(&word))) {
         return Err("This option is unavailable on this vehicle.".into());

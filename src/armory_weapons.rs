@@ -1010,6 +1010,9 @@ impl NativeAssemblyPicker {
     }
 }
 
+#[path = "armory_smith.rs"]
+mod smith;
+
 #[derive(Default)]
 pub(super) struct WeaponPicker {
     query: String,
@@ -1023,6 +1026,8 @@ pub(super) struct WeaponPicker {
     confirm_create: Option<(usize,Creation)>,
     equipped_only: bool,
     spares: spares::Browser,
+    smith_tab: smith::Tab,
+    ammo_requested: bool,
 }
 impl WeaponPicker {
     pub(super) fn has_pending(&self) -> bool {
@@ -1030,7 +1035,10 @@ impl WeaponPicker {
     }
     #[cfg(feature = "ui-capture")]
     pub(super) fn preview_finishes(&mut self) {
-        self.components.preview_finishes();
+        self.smith_tab = smith::Tab::Parts;
+    }
+    pub(super) fn take_ammo_request(&mut self) -> bool {
+        std::mem::take(&mut self.ammo_requested)
     }
     pub(super) fn clear_staging(&mut self) {
         self.confirm_create = None;
@@ -1244,6 +1252,9 @@ impl WeaponPicker {
             self.selected = Some(options[0].0);
             self.spares = Default::default();
         }
+        if !self.add_mode {
+            return self.smith_owned(ui, view, instances, &options, pending);
+        }
         if ui.available_width() >= 730. {
             let left = 268.;
             let gap = 15.;
@@ -1405,7 +1416,10 @@ impl WeaponPicker {
             }
             return native_builds::choose(ui,id,pending);
         }
-        let weapon = weapon?;
+        None
+    }
+
+    fn legendary_options(ui: &mut egui::Ui, weapon: &WeaponInstance, pending: bool) -> Option<Action> {
         let mut grant = None;
         let choices: Vec<_> = legendary()
             .iter()
@@ -1443,23 +1457,6 @@ impl WeaponPicker {
                 }
             });
         }
-        if grant.is_some() {
-            return grant;
-        }
-
-        if weapon.equipped {
-            ui.weak("Weapon marked equipped in this save.");
-        }
-        if let Some(action) = loadout::show(
-            ui,
-            weapon,
-            &mut self.components,
-            view,
-            pending,
-            &mut self.appearance,
-        ) {
-            return Some(action);
-        }
-        self.spares.show(ui, view.owner, weapon, pending)
+        grant
     }
 }

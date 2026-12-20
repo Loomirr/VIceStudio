@@ -1653,3 +1653,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "garage_manual_roof_tests.rs"]
+mod manual_roof_tests;

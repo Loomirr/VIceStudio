@@ -201,17 +201,25 @@ impl NpcBrowser {
                     let key=format!("{:08x}",piece.garment);
                     let photo=crate::catalog::stills::preview(ui.ctx(),&key);
                     let selected=self.chosen_piece==Some(piece);
-                    let (rect,response)=ui.allocate_exact_size(egui::vec2(w,164.),egui::Sense::click());
+                    let h=(w*0.59).clamp(112.,178.);
+                    let (rect,response)=ui.allocate_exact_size(egui::vec2(w,h+54.),egui::Sense::click());
                     let painter=ui.painter_at(rect);
                     let ice=crate::studio_ui::ICE;
                     painter.rect_filled(rect,7,if selected||response.hovered(){egui::Color32::from_rgb(43,55,72)}else{egui::Color32::from_rgb(30,35,49)});
                     if selected{painter.rect_stroke(rect,7,egui::Stroke::new(1.5,ice),egui::StrokeKind::Inside);}
-                    let center=rect.center_top()+egui::vec2(0.,57.);
+                    let center=rect.center_top()+egui::vec2(0.,h*0.5);
                     if let Some((tex,shape))=&photo {
-                        painter.image(tex.id(),egui::Rect::from_center_size(center,egui::Vec2::splat(w.min(112.))),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
+                        painter.image(tex.id(),egui::Rect::from_center_size(center,egui::Vec2::splat(w.min(h))),egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
                         if *shape {painter.text(rect.left_top()+egui::vec2(8.,7.),egui::Align2::LEFT_TOP,"Model only",egui::FontId::proportional(11.),ice);}
                     } else {painter.text(center,egui::Align2::CENTER_CENTER,row.category,egui::FontId::proportional(15.),ice);}
-                    for (label,y,size,color) in [(&title,112.,14.,egui::Color32::WHITE),(&source.title,135.,12.,ice)] {
+                    if selected {
+                        let badge=egui::Rect::from_min_size(rect.right_top()+egui::vec2(-74.,9.),egui::vec2(65.,22.));
+                        painter.rect_filled(badge,2,ice);
+                        painter.text(badge.center(),egui::Align2::CENTER_CENTER,"Selected",crate::studio_ui::display(12.),crate::ocean::NIGHT);
+                    }
+                    let short=title.replace("blue loose-fit jeans · Black cross patches","cross-patch jeans");
+                    let display=if w>=236. && title.chars().count()>40{&short}else{&title};
+                    for (label,y,size,color) in [(display,h,15.,egui::Color32::WHITE),(&source.title,h+23.,13.,ice)] {
                         let mut job=egui::text::LayoutJob::simple_singleline(label.clone(),egui::FontId::proportional(size),color);
                         job.wrap=egui::text::TextWrapping::truncate_at_width((w-20.).max(1.));
                         painter.galley(rect.left_top()+egui::vec2(10.,y),painter.layout_job(job),color);

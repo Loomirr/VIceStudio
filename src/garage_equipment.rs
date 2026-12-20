@@ -344,6 +344,14 @@ impl Overview {
                         ([w], [r]) if body::shop_item(*w) == Some(r.item) => "record + inventory",
                         _ => "inspect conflicting evidence",
                     };
+                    let via = if recorded.len() == 1 && def.observed_structural(recorded[0])
+                        && !def.options.contains(&recorded[0])
+                        && observed::product(recorded[0]).is_some_and(|product| product.2 != mh)
+                    {
+                        format!("{via} · receiving model unverified")
+                    } else {
+                        via.to_owned()
+                    };
                     let options = recorded
                         .iter()
                         .map(|&w| def.option_label(Some(w)))

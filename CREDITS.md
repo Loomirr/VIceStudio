@@ -121,7 +121,7 @@ VIce builds mount names from native component types, story inventory items and m
 
 ### VIce Studio 0.16.118 · Vehicle component labels
 
-VIce groups 11,247 component IDs by 47 unambiguous native vehicle slots. Part identification is separate from fitment. The remaining 21 menus and 233 recognition choices in garage-fitments.json still use credited Save Garage data.
+VIce groups 11,247 component IDs by 47 unambiguous native vehicle slots. Part identification is separate from fitment. VIce now builds the remaining livery and roof-light menus from game templates. The shop catalog supplies shared designs and two optional roof-light pairs. Structural parts found on a different model require review before replacement or removal. Expanded and special vehicle recipes still include credited Save Garage data.
 
 ### VIce Studio 0.16.117 · Wardrobe evidence
 

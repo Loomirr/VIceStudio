@@ -585,3 +585,36 @@ impl Inventory {
         clicked
     }
 }
+
+pub fn closet<R>(ui:&mut Ui, area:Rect, photo:Option<TextureHandle>, name:&str,
+    key:impl std::hash::Hash, draw:impl FnOnce(&mut Ui,&mut Ui,&mut Ui)->R)->R {
+    let mut image=area;
+    image.set_width((area.width()*0.326).clamp(350.,560.));
+    let p=ui.painter_at(image);
+    let face=if name=="Jason"{0.39}else{0.54};
+    if let Some(tex)=photo {
+        let uv=portrait_uv(image.aspect_ratio()/tex.aspect_ratio(),face,0.5);
+        p.image(tex.id(),image,uv,C::WHITE);
+    }
+    p.rect_filled(image,0.,C::from_rgba_unmultiplied(8,15,30,154));
+    let rail_height=(image.height()*0.40).clamp(310.,365.);
+    let top=image.bottom()-rail_height;
+    skin::fade_down(&p,Rect::from_min_max(pos2(image.left(),top-125.),pos2(image.right(),top+50.)),0,226);
+    skin::fade_down(&p,Rect::from_min_max(pos2(image.left(),top+50.),image.max),226,255);
+    let mut board=panel(ui,Rect::from_min_max(image.min+vec2(18.,16.),pos2(image.right()-18.,top-12.)),"closet-board");
+    let mut side=panel(ui,Rect::from_min_max(pos2(image.left()+22.,top),image.max-vec2(22.,12.)),"closet-options");
+    let margin=pad(area.width());
+    let mut main=panel(ui,Rect::from_min_max(pos2(image.right()+margin,area.top()+16.),area.max-vec2(margin,16.)),"closet-items");
+    for sub in [&mut main,&mut side]{
+        sub.spacing_mut().item_spacing=vec2(10.,8.);
+        sub.spacing_mut().interact_size.y=29.;
+        sub.spacing_mut().scroll.bar_width=6.;
+    }
+    skin::vice_scroll(&mut side,egui::ScrollArea::vertical().id_salt("closet-slots").auto_shrink([false,false]),|side|{
+        side.set_width(side.available_width());
+        skin::vice_scroll(&mut main,egui::ScrollArea::vertical().id_salt(("closet-fields",key)).auto_shrink([false,false]),|main|{
+            main.set_width(main.available_width());
+            draw(main,side,&mut board)
+        })
+    }).inner.inner
+}

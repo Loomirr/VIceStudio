@@ -26,24 +26,16 @@ pub(super) struct List(HashMap<u32, Info>);
 
 pub(super) fn resolve(data: &mut Catalogue) {
     // Only use a shop label when both the packed word and inventory ID agree.
+    let mut exact_labels = HashSet::new();
     for line in include_str!("../assets/garage-extra-labels.tsv").lines() {
         let mut cols = line.split('\t');
         let word = u32::from_str_radix(cols.next().unwrap(), 16).unwrap();
         let item = u32::from_str_radix(cols.next().unwrap(), 16).unwrap();
         assert_eq!(data.items.get(&word), Some(&item));
-        assert!(
-            data.names
-                .insert(word, cols.next().unwrap().into())
-                .is_none()
-        );
+        assert!(exact_labels.insert(word));
+        data.names.insert(word, cols.next().unwrap().into());
     }
     let kind = data.slots.iter().position(|(s, _)| s == "livery").unwrap();
-    data.shared_wraps = data
-        .loose
-        .iter()
-        .filter_map(|(&word, &k)| (k == kind).then_some(word))
-        .collect();
-    data.shared_wraps.sort_unstable();
     let mut entries: HashMap<u32, List> = HashMap::new();
     for (&model, defs) in &data.models {
         if let Some(d) = defs.iter().find(|d| d.kind == kind) {
@@ -126,7 +118,7 @@ impl Definition {
     fn info(&self, id: u32) -> Option<&Info> {
         self.livery.as_ref()?.0.get(&id)
     }
-    fn aliases(&self, id: u32) -> &[&'static str] {
+    pub(in crate::garage) fn aliases(&self, id: u32) -> &[&'static str] {
         self.info(id)
             .map(|x| x.names.as_slice())
             .or_else(|| catalogue().donor_names.get(&id).map(Vec::as_slice))
@@ -225,36 +217,21 @@ impl Definition {
 pub(in crate::garage) struct Browser {
     target: Option<(u64, u32)>,
     group: usize,
-    named_only: bool,
     query: String,
     page: usize,
 }
 impl Browser {
     fn choices(&self, def: &Definition, active: Option<u32>) -> Vec<u32> {
         let q = self.query.trim().to_lowercase();
-        let mut ids: Vec<_> = if self.group == 3 {
-            catalogue()
-                .shared_wraps
-                .iter()
-                .copied()
-                .filter(|&w| def.info(w).is_none())
-                .filter(|&w| {
-                    !self.named_only
-                        || catalogue().names.contains_key(&w)
-                        || !def.aliases(w).is_empty()
-                })
-                .collect()
-        } else {
-            def.options
-                .iter()
-                .copied()
-                .filter(|&id| match self.group {
-                    1 => !def.aliases(id).is_empty(),
-                    2 => def.info(id).is_some_and(|i| i.stickers.unwrap_or(0) > 0),
-                    _ => true,
-                })
-                .collect()
-        };
+        let mut ids: Vec<_> = def.options
+            .iter()
+            .copied()
+            .filter(|&id| match self.group {
+                1 => !def.aliases(id).is_empty(),
+                2 => def.info(id).is_some_and(|i| i.stickers.unwrap_or(0) > 0),
+                _ => true,
+            })
+            .collect();
         if !q.is_empty() {
             ids.retain(|&w| {
                 def.wrap_title(w).to_lowercase().contains(&q)
@@ -297,7 +274,7 @@ impl Browser {
         let active = def.current(saved);
         let last = self.group;
         ui.horizontal_wrapped(|ui| {
-            for (idx, title) in ["This model", "By car", "Stickers", "Shared"]
+            for (idx, title) in ["This model", "By car", "Stickers"]
                 .into_iter()
                 .enumerate()
             {
@@ -319,18 +296,7 @@ impl Browser {
             self.page = 0;
             self.query.clear();
         }
-        if self.group == 3 {
-            ui.colored_label(
-                AMBER,
-                "Other shared shop designs. Fit and appearance are unverified.",
-            );
-            if ui
-                .checkbox(&mut self.named_only, "Named designs only")
-                .changed()
-            {
-                self.page = 0;
-            }
-        } else if self.group == 1 {
+        if self.group == 1 {
             ui.weak("Named builds with a matching design. Their paint and parts are separate.");
         }
         if ui
@@ -377,7 +343,7 @@ impl Browser {
                 (Some(alias), Some(label)) if self.group == 1 => {
                     (alias.to_string(), format!("{label}  /  {id:08X}"))
                 }
-                (Some(alias), Some(_)) if self.group != 3 => {
+                (Some(alias), Some(_)) => {
                     (def.wrap_title(id), format!("{alias}  /  {}", def.note(id)))
                 }
                 _ => (def.wrap_title(id), def.note(id)),

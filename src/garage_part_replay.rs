@@ -78,7 +78,7 @@ pub(in crate::garage) fn compare(model: u32, base: &[u32], actual: &[u32]) -> Op
         }
         if let Some(id) = new
             && !(def.options.contains(&id)
-                || (def.wraps() && catalogue().shared_wraps.binary_search(&id).is_ok())
+                || (def.wraps() && shared_livery::item(id).is_some())
                 || (old.is_some()
                     && ((def.stitching() && stitching::tone(id).is_some())
                         || (def.material() && def.shared_finishes().contains(&id)))))

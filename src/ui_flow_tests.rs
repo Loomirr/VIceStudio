@@ -1179,16 +1179,16 @@ fn kodak_pendant_shortcut_stages_one_item_for_each_fit_and_undoes() {
         screen.app.run_action(Action::Sample(Example::Wardrobe));
         let original = screen.app.draft.as_ref().unwrap().save.bytes();
         if jason {
-            screen.click(|s| s == "Jason");
+            screen.click(|s| matches!(s, "Jason" | "Switch to Jason"));
         }
         screen.click(|s| s == "Build outfit");
         screen.click(|s| s == "NPC jewelry");
         screen.click(|s| s == "Find Kodak’s chain");
         if !jason {
-            assert!(!screen.labels.iter().any(|(s, _)| s == "Test piece"));
+            assert!(!screen.labels.iter().any(|(s, _)| s == "Add to outfit"));
             screen.click(|s| s == "Other body fit");
         }
-        screen.click(|s| s == "Test piece");
+        screen.click(|s| s == "Add to outfit");
         assert_eq!(screen.app.pending(), Some("Wardrobe"));
         screen.click(|s| s == "Apply outfit to draft");
         assert!(screen.app.draft.as_ref().unwrap().save.bytes() != original);
@@ -1210,7 +1210,7 @@ fn npc_trousers_picker_stages_one_item_and_undoes() {
         screen.app.run_action(Action::Sample(Example::Wardrobe));
         let original = screen.app.draft.as_ref().unwrap().save.bytes();
         assert!(screen.app.page == Page::Wardrobe);
-        screen.click(|s| s == "Jason");
+        screen.click(|s| matches!(s, "Jason" | "Switch to Jason"));
         screen.click(|s| s == "Build outfit");
         screen.click(|s| s == "NPC clothing");
         if individual {
@@ -1229,7 +1229,7 @@ fn npc_trousers_picker_stages_one_item_and_undoes() {
         if individual {
             let card = screen.labels.iter().find(|(s, _)| s == name).expect("pants card").1;
             screen.press_at(card);
-            screen.click(|s| s == "Test piece");
+            screen.click(|s| s == "Add to outfit");
         } else {
             let y = screen.labels.iter().find(|(s, _)| s == name).expect("pants name").1.y;
             let pos = screen.labels.iter()
@@ -1274,7 +1274,7 @@ fn selected_outfit_controls_stage_apply_export_and_reopen() {
     let before_bytes = draft.save.bytes();
 
     screen.click(|s| s == "Wardrobe");
-    screen.click(|s| s == "Jason");
+    screen.click(|s| matches!(s, "Jason" | "Switch to Jason"));
     screen.click(|s| s == "Browse presets");
     screen.click(|s| s.starts_with("Stage Mascot "));
     assert_eq!(screen.app.pending(), Some("Wardrobe"));
@@ -1398,7 +1398,7 @@ fn closet_matches_filter_and_open_player_versions() {
     screen.size=vec2(1190.,1080.);
     screen.app.run_action(Action::Sample(Example::Wardrobe));
     let original=screen.app.draft.as_ref().unwrap().save.bytes();
-    screen.click(|s|s=="Jason");
+    screen.click(|s| matches!(s, "Jason" | "Switch to Jason"));
     screen.click(|s|s=="Clothing inventory");
     screen.click(|s|s=="NPC pieces");
     screen.click(|s|s=="Exact matches");
@@ -1420,7 +1420,7 @@ fn npc_inventory_marks_invisible_records_and_requires_explicit_trial(){
     screen.size=vec2(1190.,1080.);
     screen.app.run_action(Action::Sample(Example::Wardrobe));
     let original=screen.app.draft.as_ref().unwrap().save.bytes();
-    screen.click(|s|s=="Jason");
+    screen.click(|s| matches!(s, "Jason" | "Switch to Jason"));
     screen.click(|s|s=="Clothing inventory");
     screen.click(|s|s=="NPC pieces");
     screen.click(|s|s=="Kodak’s pendant");
@@ -1440,7 +1440,7 @@ fn npc_alternatives_stay_in_the_player_catalogue_without_changing_a_save(){
     screen.size=vec2(1050.,940.);
     screen.app.run_action(Action::Sample(Example::Wardrobe));
     let original=screen.app.draft.as_ref().unwrap().save.bytes();
-    screen.click(|s|s=="Jason");
+    screen.click(|s| matches!(s, "Jason" | "Switch to Jason"));
     screen.click(|s|s=="Clothing inventory");
     screen.click(|s|s=="NPC pieces");
     screen.click(|s|s=="Kodak’s pendant");
