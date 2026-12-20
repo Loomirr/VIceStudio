@@ -217,7 +217,13 @@ fn original_layout(mut read: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Result
             continue;
         }
         let header = atom_names.remove(HEADER).ok_or("A story container is missing Save Game Header.")?;
-        let slot = xbox_slot(&bytes, &read(&header, 0x128)?)?;
+        // Real Xbox downloads also hold ASAV profile containers (Player, SettingsProfileSettings). A container that
+        // isn't named as a story slot and doesn't read as one isn't a story slot. Named SARC slots stay strict.
+        let slot = match xbox_slot(&bytes, &read(&header, 0x128)?) {
+            Ok(slot) => slot,
+            Err(_) if !named => continue,
+            Err(e) => return Err(e.into()),
+        };
         if named && slot.name != prefix {
             return Err("A story container name and its ASAV slot disagree.".into());
         }

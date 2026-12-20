@@ -60,8 +60,18 @@ impl Cloud {
                 cloud.atoms.insert(id.to_ascii_lowercase(), bytes);
                 atoms.push((name.to_owned(), format!("{id},binary")));
             }
-            cloud.containers.insert(format!("SGTA6{n:04},savedGame"), Saved { display: format!("Slot {n}"), etag: 1, atoms });
+            cloud.containers.insert(format!("SARC{n:04},savedgame"), Saved { display: format!("SARC{n:04}"), etag: 1, atoms });
         }
+        // Real downloads also hold ASAV profile containers that aren't story slots.
+        let mut profile = b"ASAV\x02\x00\x00\x00".to_vec();
+        profile.resize(2012, 7);
+        let mut atoms = vec![];
+        for (k, (name, bytes)) in [("Save Game Data", profile), ("Save Game Header", vec![6; 296])].into_iter().enumerate() {
+            let id = format!("FFFFFFFF-0000-4000-8000-{k:012X}");
+            cloud.atoms.insert(id.to_ascii_lowercase(), bytes);
+            atoms.push((name.to_owned(), format!("{id},binary")));
+        }
+        cloud.containers.insert("Player,savedgame".into(), Saved { display: "Player".into(), etag: 1, atoms });
         cloud
     }
 
@@ -120,7 +130,7 @@ impl Wire for Cloud {
             }
             ("PUT", p) if p.starts_with("/savedgames/") => {
                 assert!(ours(self), "an update without our lock");
-                let name = format!("{},savedGame", unquote(&p["/savedgames/".len()..]));
+                let name = format!("{},savedgame", unquote(&p["/savedgames/".len()..]));
                 let c = self.containers.get_mut(&name).unwrap();
                 if header("If-Match") != Some(format!("\"{}\"", c.etag)) {
                     return Ok(reply(412, vec![], &[]));
@@ -170,7 +180,7 @@ fn storage<'a>(cloud: &'a mut Cloud, data: &Path) -> Storage<'a> {
 /// Edits one story slot's editable copy the way staging does: a valid ASAV file with new contents.
 fn edit(batch: &Path, slot: u32, payload: u8) {
     let w = read_json(&batch.join("workspace.json")).unwrap();
-    let c = w["containers"].as_array().unwrap().iter().find(|c| c["name"] == format!("SGTA6{slot:04},savedGame")).unwrap();
+    let c = w["containers"].as_array().unwrap().iter().find(|c| c["name"] == format!("SARC{slot:04},savedgame")).unwrap();
     let (data, head) = fixture_with_payload(slot, payload);
     for (name, bytes) in [("Save Game Data", data.as_slice()), ("Save Game Header", head.as_slice())] {
         let f = c["files"].as_array().unwrap().iter().find(|f| f["name"] == name).unwrap();
@@ -187,7 +197,7 @@ fn helpers_match_python() {
         let data: Vec<u8> = (0..n).map(|i| i.wrapping_mul(37)).collect();
         assert_eq!(b64_decode(&b64_encode(&data)).unwrap(), data);
     }
-    assert_eq!(quote("SGTA60001,savedGame", ",._-"), "SGTA60001,savedGame");
+    assert_eq!(quote("SARC0001,savedgame", ",._-"), "SARC0001,savedgame");
     assert_eq!(quote("a b/c", ""), "a%20b%2Fc");
     assert_eq!(urlencode(&[("blockid", "AAAAAA=="), ("displayName", "Slot 1 + 2")]), "blockid=AAAAAA%3D%3D&displayName=Slot+1+%2B+2");
     assert_eq!(canonical(&json!({"b": 1, "a": [2, {"d": "é", "c": null}]})), r#"{"a":[2,{"c":null,"d":"é"}],"b":1}"#.as_bytes());
@@ -254,17 +264,17 @@ fn download_writes_a_set_vice_opens() {
 fn send_replaces_only_edited_files_and_reads_them_back() {
     let dir = tempfile::tempdir().unwrap();
     let mut cloud = Cloud::new(&[(1, 10), (2, 20)]);
-    let untouched = cloud.data_of("SGTA60002,savedGame", "Save Game Data");
-    let header = cloud.data_of("SGTA60001,savedGame", "Save Game Header");
+    let untouched = cloud.data_of("SARC0002,savedgame", "Save Game Data");
+    let header = cloud.data_of("SARC0001,savedgame", "Save Game Header");
     let batch = download(&mut storage(&mut cloud, dir.path()), dir.path()).unwrap();
     edit(&batch, 1, 99);
     let mut notes = vec![];
     let after = send(&mut storage(&mut cloud, dir.path()), dir.path(), &batch, &mut |s| notes.push(s.to_owned())).unwrap();
 
-    assert_eq!(cloud.data_of("SGTA60001,savedGame", "Save Game Data"), fixture_with_payload(1, 99).0);
-    assert_eq!(cloud.data_of("SGTA60001,savedGame", "Save Game Header"), fixture_with_payload(1, 99).1.to_vec());
+    assert_eq!(cloud.data_of("SARC0001,savedgame", "Save Game Data"), fixture_with_payload(1, 99).0);
+    assert_eq!(cloud.data_of("SARC0001,savedgame", "Save Game Header"), fixture_with_payload(1, 99).1.to_vec());
     assert_ne!(header, fixture_with_payload(1, 99).1.to_vec());
-    assert_eq!(cloud.data_of("SGTA60002,savedGame", "Save Game Data"), untouched);
+    assert_eq!(cloud.data_of("SARC0002,savedgame", "Save Game Data"), untouched);
     assert_eq!(cloud.updates, 1);
     assert_eq!((cloud.lock_puts, cloud.lock_deletes, cloud.locked.clone()), (1, 1, None));
     assert!(!read_json(&dir.path().join("locks.json")).unwrap().as_object().unwrap().contains_key(&format!("{XUID}/{GTA6_SCID}")));
@@ -275,7 +285,7 @@ fn send_replaces_only_edited_files_and_reads_them_back() {
     crate::xbox_backup::Download::open(after.clone()).unwrap();
     let journal = fs::read_dir(dir.path().join("transfers")).unwrap().next().unwrap().unwrap().path().join("journal.json");
     assert_eq!(read_json(&journal).unwrap()["outcome"], "verified");
-    assert!(notes.iter().any(|n| n.starts_with("Sending SGTA60001")));
+    assert!(notes.iter().any(|n| n.starts_with("Sending SARC0001")));
 
     // Sending the same download again finds nothing new to write... and the read-back has nothing to send.
     assert!(send(&mut storage(&mut cloud, dir.path()), dir.path(), &after, &mut |_| {}).unwrap_err().to_string().starts_with("Nothing to send"));
@@ -287,13 +297,13 @@ fn send_refuses_a_cloud_that_changed_since_download() {
     let mut cloud = Cloud::new(&[(1, 10)]);
     let batch = download(&mut storage(&mut cloud, dir.path()), dir.path()).unwrap();
     edit(&batch, 1, 77);
-    cloud.containers.get_mut("SGTA60001,savedGame").unwrap().etag += 1;
-    let before = cloud.data_of("SGTA60001,savedGame", "Save Game Data");
+    cloud.containers.get_mut("SARC0001,savedgame").unwrap().etag += 1;
+    let before = cloud.data_of("SARC0001,savedgame", "Save Game Data");
     let err = send(&mut storage(&mut cloud, dir.path()), dir.path(), &batch, &mut |_| {}).unwrap_err().to_string();
     assert!(err.contains("changed since this download"), "{err}");
     assert!(err.contains("Nothing was written"), "{err}");
     assert_eq!(cloud.updates, 0);
-    assert_eq!(cloud.data_of("SGTA60001,savedGame", "Save Game Data"), before);
+    assert_eq!(cloud.data_of("SARC0001,savedgame", "Save Game Data"), before);
     assert_eq!(cloud.locked, None, "the lock is given back after a refusal");
 }
 
@@ -307,10 +317,10 @@ fn send_stops_when_the_game_saves_during_the_send() {
     struct Late<'a>(&'a mut Cloud, u32);
     impl Wire for Late<'_> {
         fn signed(&mut self, m: &str, u: &str, h: &[(String, String)], b: &[u8], r: bool) -> Result<Reply> {
-            if m == "GET" && u.ends_with(",savedGame") {
+            if m == "GET" && u.ends_with("/SARC0001,savedgame") {
                 self.1 += 1;
                 if self.1 == 3 {
-                    self.0.sync_on_read = Some("SGTA60001,savedGame".into());
+                    self.0.sync_on_read = Some("SARC0001,savedgame".into());
                 }
             }
             self.0.signed(m, u, h, b, r)
