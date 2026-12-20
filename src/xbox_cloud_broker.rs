@@ -107,7 +107,8 @@ impl Broker {
         fs::write(&launcher, LAUNCHER)?;
         fs::write(session.join("native_storage_broker.ps1"), BROKER)?;
         let metadata = session.join("metadata.json");
-        fs::write(&metadata, serde_json::to_vec(&json!({ "scid": scid }))?)?;
+        // The broker fills in "xuid" (the signed-in account), so the key must be there.
+        fs::write(&metadata, serde_json::to_vec(&json!({ "scid": scid, "xuid": "" }))?)?;
         let ready = session.join("state.json");
         for p in [&launcher, &metadata, &ready] {
             if p.to_string_lossy().contains(['"', '\r', '\n']) {

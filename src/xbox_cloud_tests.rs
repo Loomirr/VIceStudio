@@ -360,3 +360,26 @@ fn send_refuses_another_account() {
     let err = send(&mut s, dir.path(), &batch, &mut |_| {}).unwrap_err().to_string();
     assert!(err.contains("different account"), "{err}");
 }
+
+/// A real, read-only download through this PC's Xbox app: no lock, nothing written to the cloud. Run with
+/// VICE_XBOX_LIVE_DIR set to an empty folder outside the repository:
+/// cargo test --release live_download -- --ignored --nocapture
+#[test]
+#[ignore = "signs in through this PC's Xbox app and downloads real cloud saves (read-only)"]
+fn live_download() {
+    let data = PathBuf::from(std::env::var_os("VICE_XBOX_LIVE_DIR").expect("set VICE_XBOX_LIVE_DIR"));
+    let started = std::time::Instant::now();
+    let mut link = broker::Broker::start(&data, GTA6_SCID).unwrap_or_else(|e| panic!("sign-in: {e}"));
+    println!("signed in through the Xbox app in {:.1} s", started.elapsed().as_secs_f32());
+    let xuid = link.xuid.clone();
+    let mut s = Storage::new(&mut link, &xuid, None).unwrap();
+    let folder = download(&mut s, &data).unwrap_or_else(|e| panic!("download: {e}"));
+    let b = read_json(&folder.join("backup.json")).unwrap();
+    println!("downloaded {} containers, {} files, in {:.1} s", b["containers"].as_array().unwrap().len(),
+             b["files"].as_object().unwrap().len(), started.elapsed().as_secs_f32());
+    let opened = crate::xbox_backup::Download::open(folder).unwrap_or_else(|e| panic!("VIce couldn't open it: {e}"));
+    println!("VIce opened it: {} story slots", opened.summary.slots.len());
+    for slot in &opened.summary.slots {
+        println!("  {} · {} · {:.2}%", slot.name, slot.mission, slot.percent);
+    }
+}

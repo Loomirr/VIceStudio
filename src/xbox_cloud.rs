@@ -214,7 +214,7 @@ impl std::fmt::Display for ServiceError {
             ("AcquireLock", 409) => write!(f, "GTA VI's cloud saves are in use on another device. Fully quit GTA VI on your Xbox, wait for it to sync, then try again."),
             ("UpdateSavedGame", 412) => write!(f, "The Xbox cloud save changed while sending. Nothing more was written. Download again before editing."),
             (_, 401 | 403) => write!(f, "Xbox Live refused the Xbox app's sign-in ({}). Open the Xbox app, check the account, then try again.", self.stage),
-            (_, 404) if self.stage == "ListContainers" => write!(f, "This Xbox account has no GTA VI cloud saves yet. Play and save on the Xbox, let it sync, then try again."),
+            (_, 404) if self.stage == "ListContainers" => write!(f, "The Xbox app's account has no GTA VI cloud saves. Check the Xbox app is signed in to the account you play GTA VI on, or save on the Xbox and let it sync."),
             _ => write!(f, "{}: Xbox cloud storage answered HTTP {}{}.", self.stage, self.status, self.code.as_ref().map(|c| format!(", code {c}")).unwrap_or_default()),
         }
     }
