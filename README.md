@@ -75,11 +75,17 @@ For a lost autosave, open **PS5 transfer → Downloads & manual tools → Autosa
 
 ### Xbox Series X|S · Experimental
 
-VIce edits downloaded files and prepares local backups. [Save Garage](https://savegarage.dev/guide#xbox-series-x-and-s) handles Xbox sign-in, cloud downloads and uploads.
+On Windows, VIce downloads your GTA VI cloud saves and sends edited slots back through the **Xbox app** on your PC. You don't need a separate tool.
 
-Fully quit GTA VI and let it sync. Download a fresh set, then use **PC & Xbox saves → Open Xbox download** in VIce. Pick the dated folder, choose **Edit in VIce** and follow the prompt for the [ASAV reference](https://github.com/alfizari/GTA-6-Save-decrypt/blob/ea3b8f4b83cd50c49c253016258994c5e912d7a9/gta6_save_tool.py). VIce reads the reference as text.
+1. Sign in to the Xbox app on this PC with the account you play GTA VI on. On the Xbox, save, fully quit GTA VI and let it sync.
+2. Open **PC & Xbox saves → Download from Xbox cloud**. VIce keeps an untouched copy and an editable copy in `Local/xbox-cloud/downloads/<date>` next to the program.
+3. Choose **Edit in VIce** on a slot and follow the prompt for the [ASAV reference](https://github.com/alfizari/GTA-6-Save-decrypt/blob/ea3b8f4b83cd50c49c253016258994c5e912d7a9/gta6_save_tool.py). VIce reads the reference as text. Make your changes and choose **Prepare for Xbox**.
+4. Review the slots, stage them, then choose **Send to Xbox**. VIce takes the cloud's lock, backs up the cloud again (`Local/xbox-cloud/transfers`), refuses if a save changed since your download, replaces only the staged slots and reads them back to check them. Then it downloads the cloud again and checks that the untouched slots are still the same.
+5. Sending closes GTA VI if it is running on the Xbox, and anything unsaved is lost. If another device holds the saves, VIce waits up to three minutes.
 
-Choose **Prepare for Xbox** to keep original and edited copies outside your download. Review the selected slots before staging them. Confirm the account and pending changes in the cloud tool before sending. If the cloud changed or verification fails, keep your backups and download again before retrying.
+How it works: a PowerShell script runs inside the Xbox app's package as you, never as administrator. It signs each request with the Xbox app's own sign-in and sends it. No password, token or cookie reaches VIce or is written to disk. It only reads and writes GTA VI's cloud storage (title `7952987A`) for the signed-in account. Microsoft doesn't offer this to other apps, so it may stop working at any time, and Microsoft doesn't support replacing cloud saves this way. Keep a backup. The approach is LotteWS's from Save Garage (see [Credits](CREDITS.md)).
+
+Downloads from [Save Garage](https://savegarage.dev/guide#xbox-series-x-and-s) still work: use **Open Xbox download** or **Watch downloads**, then send from Save Garage as before.
 
 ### PC ports
 
