@@ -4,6 +4,10 @@
 
 Thanks to [Save Garage by NotHGM](https://github.com/NotHGM/save-garage), [Kerosene](https://kerosene.gg/) by ACDevkit and contributors, LeonidaPedia and the researchers credited below. The [notice](NOTICE), [additional terms](notices/Save-Garage/NOTICE), [GPLv3](LICENSE) and [Kerosene MIT notice](notices/Kerosene/LICENSE.txt) remain in place.
 
+### Weapon components and saved kits
+
+VIce uses native component definitions, fitted parts, shop entries and slot names to label weapon parts and identify kit roles. Some display names are inferred. The editor checks the selected weapon and its saved kit again before applying a finish. Remaining inherited weapon models and extra recipes are still covered by the credits above.
+
 ### Garage locations and parked vehicles
 
 VIce matches native property links, location descriptions and saved bay types against the selected inventory. It checks the actual parking spot again before writing. La Perle Garage and Salton Garage (SS50) are location descriptions. The previous aliases could not be linked to these exact property records. The parked vehicle lookup derives model and item IDs from 327 native base names, a police handling alias and a train carriage identifier corroborated by the GTAZone published Train catalogue.

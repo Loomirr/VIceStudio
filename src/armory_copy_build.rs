@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn generic_copy_excludes_surface_slots_even_without_item_classification() {
-        let uncatalogued = [
+        let newly_typed = [
             (0x5DD5E66D, 0x8CF182E6, 0x2B816636),
             (0x5EA6E528, 0x8CF182E6, 0xD2B0E851),
             (0x63701876, 0x06FF21B4, 0xDE512F86),
@@ -185,10 +185,11 @@ mod tests {
                     assert!(surface, "non-attachment in a generic copy slot");
                     classified += 1;
                 }
-                if kind.is_none() && surface {
-                    if matches!(part.slot, 0x8CF182E6 | 0x06FF21B4) {
+                if surface {
+                    if newly_typed.contains(&(model.gun, part.slot, part.id)) {
+                        assert!(matches!(kind, Some("finish" | "camo")));
                         found.push((model.gun, part.slot, part.id));
-                    } else {
+                    } else if kind.is_none() {
                         unclassified_native_channels += 1;
                     }
                 }
@@ -196,9 +197,9 @@ mod tests {
         }
         found.sort_unstable();
         assert_eq!(surface_count, 101);
-        assert_eq!(classified, 17);
-        assert_eq!(unclassified_native_channels, 25);
-        assert_eq!(found.as_slice(), &uncatalogued[..]);
+        assert_eq!(classified, 21);
+        assert_eq!(unclassified_native_channels, 80);
+        assert_eq!(found.as_slice(), &newly_typed[..]);
     }
 
     #[test]

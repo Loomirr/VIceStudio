@@ -298,6 +298,56 @@ fn channel(slot: u32) -> &'static str {
             .map_or("Unknown surface", |s| s.label.as_str()),
     }
 }
+// Derive display text only for parts with one consistent fitted name.
+pub(super) fn add_fitted_names(labels: &mut Labels) {
+    let mut names = BTreeMap::<u32, BTreeSet<&str>>::new();
+    for part in &surfaces().presets {
+        names.entry(part.id).or_default().insert(&part.label);
+    }
+    for (id, captions) in names {
+        if captions.len() == 1 {
+            let name = captions.first().unwrap();
+            labels.items.entry(id).or_insert_with(|| ("attachment".into(), Some((*name).into())));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KitChoice {
+    guid: u64,
+    item: u32,
+    slot: u32,
+}
+
+impl KitChoice {
+    fn of(kit: &Component) -> Self {
+        Self { guid: kit.guid, item: kit.id, slot: kit.slot }
+    }
+}
+
+fn unidentified(w: &WeaponInstance, c: &Component) -> bool {
+    static DEFINED: OnceLock<BTreeSet<u32>> = OnceLock::new();
+    let defined = DEFINED.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/native-component-ids.json"))
+            .expect("native component identifiers")
+    });
+    c.parent == w.guid && c.depth == 1 && c.quantity == 1 && c.id != 0 && c.slot != 0
+        && !defined.contains(&c.id)
+        && !labels().items.contains_key(&c.id)
+}
+
+fn chosen_kit(w: &WeaponInstance, choice: Option<KitChoice>) -> Option<&Component> {
+    let Some(choice) = choice else { return base_kit(w) };
+    if w.components.iter().any(|c| c.parent == w.guid
+        && labels().items.get(&c.id).is_some_and(|(role, _)| role == "base")) {
+        return None;
+    }
+    let mut matches = w.components.iter()
+        .filter(|c| unidentified(w, c) && KitChoice::of(c) == choice);
+    let kit = matches.next()?;
+    matches.next().is_none().then_some(kit)
+}
+
 fn base_kit(w: &WeaponInstance) -> Option<&Component> {
     let mut found = w.components.iter().filter(|c| {
         c.parent == w.guid && labels().items.get(&c.id).is_some_and(|(k, _)| k == "base")
@@ -382,7 +432,17 @@ fn saved_choices(
     out: &mut SavedChoices,
 ) {
     for donor in others.iter().filter(|d| d.guid != w.guid && d.id == w.id) {
-        let Some(base) = base_kit(donor).filter(|b| b.id == kit.id && b.installed()) else {
+        let donor_base = if unidentified(w, kit) {
+            let mut same = donor.components.iter().filter(|c| {
+                c.id == kit.id && c.slot == kit.slot && c.installed() && unidentified(donor, c)
+            });
+            let Some(first) = same.next() else { continue };
+            if same.next().is_some() { continue; }
+            chosen_kit(donor, Some(KitChoice::of(first)))
+        } else {
+            base_kit(donor)
+        };
+        let Some(base) = donor_base.filter(|b| b.id == kit.id && b.installed()) else {
             continue;
         };
         for r in donor
@@ -404,6 +464,7 @@ pub(in crate::armory) struct MaterialChange {
     weapon: u64,
     model: u32,
     kit: u64,
+    choice: Option<KitChoice>,
     slot: u32,
     from: Option<(u64, u32)>,
     to: Option<u32>,
@@ -414,13 +475,23 @@ pub(in crate::armory) struct MaterialChange {
 fn plan(w: &WeaponInstance, slot: u32, to: Option<u32>) -> Result<MaterialChange, String> {
     plan_with_saved(w, slot, to, &SavedChoices::default())
 }
+#[cfg(test)]
 fn plan_with_saved(
     w: &WeaponInstance,
     slot: u32,
     to: Option<u32>,
     saved: &SavedChoices,
 ) -> Result<MaterialChange, String> {
-    let kit = base_kit(w).ok_or("This weapon has no uniquely identified base kit.")?;
+    plan_for_kit(w, None, slot, to, saved)
+}
+fn plan_for_kit(
+    w: &WeaponInstance,
+    choice: Option<KitChoice>,
+    slot: u32,
+    to: Option<u32>,
+    saved: &SavedChoices,
+) -> Result<MaterialChange, String> {
+    let kit = chosen_kit(w, choice).ok_or("Choose a kit on this weapon again.")?;
     let rows = rows_for(w, kit, slot)?;
     let from = rows.iter().find(|c| c.equipped).map(|c| (c.guid, c.id));
     if surfaces()
@@ -451,6 +522,7 @@ fn plan_with_saved(
         weapon: w.guid,
         model: w.id,
         kit: kit.guid,
+        choice,
         slot,
         from,
         to,
@@ -501,13 +573,13 @@ pub(in crate::armory) fn apply_material(
             .ok_or("The source weapon changed.")?;
         saved_choices(
             weapon,
-            base_kit(weapon).ok_or(LAYOUT)?,
+            chosen_kit(weapon, change.choice).ok_or(LAYOUT)?,
             donor.owner,
             std::slice::from_ref(observed),
             &mut saved,
         );
     }
-    if plan_with_saved(weapon, change.slot, change.to, &saved)? != change {
+    if plan_for_kit(weapon, change.choice, change.slot, change.to, &saved)? != change {
         return Err("The saved appearance changed. Select it again.".into());
     }
     let base_path = format!("{PLAYERS}/{}", view.player);
@@ -571,7 +643,7 @@ pub(in crate::armory) fn apply_material(
         .iter()
         .find(|w| w.guid == change.weapon)
         .ok_or(LAYOUT)?;
-    let actual = rows_for(w, base_kit(w).ok_or(LAYOUT)?, change.slot)?;
+    let actual = rows_for(w, chosen_kit(w, change.choice).ok_or(LAYOUT)?, change.slot)?;
     if actual.iter().find(|c| c.equipped).map(|c| c.id) != change.to {
         return Err("Appearance failed read-back.".into());
     }
@@ -611,6 +683,7 @@ fn editable_channels(w: &WeaponInstance, kit: &Component, saved: &SavedChoices) 
 pub(in crate::armory) struct Materials {
     pending: Option<(MaterialChange, String)>,
     source: Option<u64>,
+    choice: Option<KitChoice>,
     selected_channel: Option<u32>,
     query: String,
     page: usize,
@@ -669,10 +742,36 @@ impl Materials {
         view: &Armory,
         pending: bool,
     ) -> Option<Action> {
-        let Some(kit) = base_kit(w) else {
-            ui.weak("A recorded base kit is required for metal and camouflage.");
-            return None;
-        };
+        if self.source != Some(w.guid) {
+            self.source = Some(w.guid);
+            self.choice = None;
+            self.selected_channel = None;
+            self.query.clear();
+            self.page = 0;
+        }
+        if base_kit(w).is_none() {
+            let mut any = false;
+            for c in w.components.iter().filter(|c| unidentified(w, c)) {
+                let key = KitChoice::of(c);
+                if chosen_kit(w, Some(key)).is_none() { continue; }
+                if !any {
+                    ui.strong("Choose a saved kit");
+                    ui.weak("Use a kit already on this weapon for finish edits. This leaves ownership and locker settings unchanged.");
+                }
+                any = true;
+                let text = format!("Kit {:08X} · {} · row {}", c.id, c.state(), c.index + 1);
+                if ui.add_enabled(!pending, egui::Button::new(text).selected(self.choice == Some(key))).clicked() {
+                    self.choice = Some(key);
+                    self.selected_channel = None;
+                    self.query.clear();
+                    self.page = 0;
+                }
+            }
+            if !any { ui.weak("No unique base kit or eligible saved kit on this weapon."); }
+        } else {
+            self.choice = None;
+        }
+        let kit = chosen_kit(w, self.choice)?;
         let mut saved = SavedChoices::new();
         if let Ok(instances) = &view.instances {
             saved_choices(w, kit, view.owner, instances, &mut saved);
@@ -684,12 +783,6 @@ impl Materials {
             &view.other_character_guns,
             &mut saved,
         );
-        if self.source != Some(w.guid) {
-            self.source = Some(w.guid);
-            self.selected_channel = None;
-            self.query.clear();
-            self.page = 0;
-        }
         if !kit.installed() {
             ui.colored_label(crate::studio_ui::PINK, "This kit is stored. Its finishes appear only when active.");
         }
@@ -767,7 +860,7 @@ impl Materials {
             || "Base appearance".into(),
             |id| item_label(w, kit, slot, id),
         );
-        ui.label(format!("Current Â· {current}"));
+        ui.label(format!("Current · {current}"));
         let mut choices: BTreeMap<u32, String> = presets(w, kit, slot)
             .map(|(key, label)| (key, label.to_owned()))
             .collect();
@@ -775,7 +868,7 @@ impl Materials {
             if s == slot && !rows.iter().any(|r| r.id == id) {
                 choices.entry(id).or_insert_with(|| {
                     format!(
-                        "{} Â· from {}",
+                        "{} · from {}",
                         item_label(w, kit, slot, id),
                         OWNER[donor.owner]
                     )
@@ -855,7 +948,7 @@ impl Materials {
                     response
                 };
                 if response.clicked()
-                    && let Ok(change) = plan_with_saved(w, slot, id, saved)
+                    && let Ok(change) = plan_for_kit(w, self.choice, slot, id, saved)
                 {
                     let note = if id.is_some() && change.owned.is_none() {
                         " Adds the preset to this kit."
@@ -865,9 +958,10 @@ impl Materials {
                     self.pending = Some((
                         change,
                         format!(
-                            "{} Â· {}\n{current} â†’ {label}.{note}",
+                            "{} · {}{}\n{current} → {label}.{note}",
                             name(w.id),
-                            channel(slot)
+                            channel(slot),
+                            change.choice.map(|c| format!(" · kit {:08X}", c.item)).unwrap_or_default()
                         ),
                     ));
                     self.scroll_to_review = true;
@@ -1316,6 +1410,26 @@ mod tests {
                 );
             }
         }
+        {
+            let (mut imported, id, key) = imported_fixture();
+            let original = imported.bytes();
+            let mut picker = ArmoryPanel::default();
+            picker.owner = 1;
+            picker.weapons.selected = Some(id);
+            picker.weapons.components.filter = Filter::Appearance;
+            let ui = egui::Context::default();
+            let entries = render(&ui, &mut picker, &mut imported, vec![]);
+            let kit = entries.iter().find(|(label, _)| label.starts_with("Kit 9305B597")).unwrap();
+            click(&ui, &mut picker, &mut imported, &kit.0);
+            click(&ui, &mut picker, &mut imported, "Base appearance");
+            assert!(picker.has_pending());
+            assert_eq!(original, imported.bytes());
+            click(&ui, &mut picker, &mut imported, "Apply appearance to draft");
+            let result = view(&imported, 1);
+            let gun = result.iter().find(|w| w.guid == id).unwrap();
+            let root = chosen_kit(gun, Some(key)).unwrap();
+            assert!(!rows_for(gun, root, METAL).unwrap()[0].equipped);
+        }
         click(&ctx, &mut panel, &mut s, &format!("Extra Dark \u{b7} {METAL_ID:08X}"));
         assert!(panel.has_pending());
         assert_eq!(s.bytes(), before);
@@ -1372,4 +1486,61 @@ mod tests {
     }
 
 
+    fn imported_fixture() -> (Save, u64, KitChoice) {
+        let (mut save, first, _, _, _) = super::super::tests::two_copies();
+        let data = save.section_json(INV).unwrap();
+        let armory = Armory::read(&data, 1).unwrap();
+        let mut inv = data.pointer(&format!("{PLAYERS}/{}", armory.player)).unwrap().clone();
+        let weapon = armory.instances.as_ref().unwrap().iter().find(|w| w.guid == first).unwrap();
+        let root = base_kit(weapon).unwrap();
+        let mut key = KitChoice::of(root);
+        key.item = 0x9305B597;
+        array_mut(&mut inv[LISTS[0]], ITEM).unwrap()[root.index] = json!(key.item);
+        let guid = armory.next_guid(&data).unwrap().0;
+        add_child(&mut inv, guid, root.guid, METAL_ID, METAL, 1, true).unwrap();
+        save.patch_section(INV, &[(&format!("{PLAYERS}/{}", armory.player), inv)]).unwrap();
+        (save, first, key)
+    }
+
+    #[test]
+    fn only_an_explicit_local_kit_can_edit_imported_finishes() {
+        let (original, first, key) = imported_fixture();
+        let source = Source::sample("Imported kit", &original.bytes()).unwrap();
+        let mut draft = Draft::load(&source, 0).unwrap();
+        let before = draft.save.bytes();
+        let ws = view(&draft.save, 1);
+        let weapon = ws.iter().find(|w| w.guid == first).unwrap();
+        assert!(base_kit(weapon).is_none());
+        assert!(plan(weapon, METAL, None).is_err());
+        let kit = chosen_kit(weapon, Some(key)).unwrap();
+        assert_eq!(kit.id, key.item);
+        assert!(!kit.is_variant());
+        let other = ws.iter().find(|w| w.guid != first).unwrap();
+        assert!(chosen_kit(other, Some(key)).is_none());
+        assert!(chosen_kit(other, Some(KitChoice::of(base_kit(other).unwrap()))).is_none());
+        let change = plan_for_kit(weapon, Some(key), METAL, None, &SavedChoices::new()).unwrap();
+        assert!(plan_for_kit(weapon, Some(key), METAL, Some(0x12345678), &SavedChoices::new()).is_err());
+        for invalid in [None, Some(KitChoice { slot: key.slot ^ 1, ..key }),
+            Some(KitChoice { item: key.item ^ 1, ..key }), Some(KitChoice { guid: other.guid, ..key })] {
+            assert!(apply(&mut draft.save, 1, Action::Material(MaterialChange {
+                choice: invalid, ..change
+            })).is_err());
+            assert_eq!(draft.save.bytes(), before);
+        }
+        apply(&mut draft.save, 1, Action::Material(change)).unwrap();
+        draft.changed();
+        let mut reopened = Save::load(&draft.save.bytes()).unwrap();
+        let after = view(&reopened, 1);
+        let w = after.iter().find(|w| w.guid == first).unwrap();
+        let root = chosen_kit(w, Some(key)).unwrap();
+        let metal = rows_for(w, root, METAL).unwrap();
+        assert_eq!(metal.len(), 1);
+        assert!(!metal[0].equipped);
+        let restore = plan_for_kit(w, Some(key), METAL, Some(METAL_ID), &SavedChoices::new()).unwrap();
+        assert_eq!(restore.owned, Some(metal[0].guid));
+        apply(&mut reopened, 1, Action::Material(restore)).unwrap();
+        assert_eq!(reopened.bytes(), before);
+        draft.undo().unwrap();
+        assert_eq!(draft.save.bytes(), before);
+    }
 }

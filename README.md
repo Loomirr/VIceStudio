@@ -8,7 +8,9 @@ Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
 
 VIce Studio is an unofficial modified version of Save Garage by Loomirr. NotHGM doesn’t maintain, review or support VIce Studio.
 
-**Moving away from Save Garage — 87%** · I’ve replaced **45 of 52** tracked inputs. Seven remain across inventory (3), vehicles (3) and wardrobe permissions (1). This counts editor data. Code review and Xbox cloud transfers are separate.
+**Moving away from Save Garage — 88%** · I’ve replaced **46 of 52** tracked inputs. Six remain across inventory (2), vehicles (3) and wardrobe permissions (1). This counts editor data. Code review and Xbox cloud transfers are separate.
+
+**Armory update** · The Duke grip now uses its in-game name, Standard Polymer. If VIce cannot identify the base kit on an imported weapon, open its appearance controls and pick the saved kit by ID and row. Selecting a kit leaves ownership and locker access unchanged.
 
 **Garage update** · Pick the exact space when adding a car, or confirm the car and its current spot when replacing one. VIce checks 22 locations for owned garages and supported bays. Occupied and reserved spaces stay unavailable for new cars. The expanded locations have been tested offline. Keep a backup for in-game testing.
 
