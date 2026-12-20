@@ -1,4 +1,5 @@
-//! Xbox handoff uses only files chosen by the player. No access to Xbox sign-in.
+//! Xbox handoff. Cloud downloads and sends go through crate::xbox_cloud (the Xbox app's sign-in on this PC); VIce
+//! never sees a password or token. Folders from Save Garage or chosen by the player work as before.
 use super::*;
 use crate::{
     session::Source, xbox_asav::codec::Parameters, xbox_backup::Download,
@@ -22,6 +23,11 @@ pub(crate) struct Desk {
     watch: Option<Watch>,
     checked: bool,
     warning: String,
+    /// Send to Xbox was clicked; the panel starts the job.
+    send: bool,
+    sent: bool,
+    /// The running job is a cloud download or send (its error isn't about the ASAV file).
+    pub cloud_job: bool,
 }
 
 impl Desk {
@@ -73,6 +79,20 @@ impl Desk {
         Ok(())
     }
 
+    /// This download came from VIce's own Xbox cloud folder, so VIce can send it back itself.
+    fn cloud(&self) -> bool {
+        let Some(base) = &self.baseline else { return false };
+        crate::xbox_cloud::data_dir().is_ok_and(|d| base.path().starts_with(d.join("downloads")))
+    }
+
+    pub(super) fn sent(&mut self, message: String) {
+        self.sent = true;
+        self.notice = message;
+        if self.watch.is_none() && !self.checked {
+            self.monitor_return();
+        }
+    }
+
     fn monitor_return(&mut self) {
         self.warning.clear();
         let Some(inbox) = self.receipts.clone() else {
@@ -98,7 +118,9 @@ impl Desk {
                 .request_repaint_after(std::time::Duration::from_secs(1));
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
-                ui.label(if self.staged {
+                ui.label(if self.staged && self.cloud() {
+                    if self.sent { "Checking the saves read back from Xbox…" } else { "Staged. Ready to send." }
+                } else if self.staged {
                     "Waiting for Save Garage’s post-send download…"
                 } else {
                     "Waiting for a new download. Choose Download saves in Save Garage."
@@ -117,7 +139,13 @@ impl Desk {
         let current = self.current.clone()?;
         if self.staged {
             ui.colored_label(studio_ui::ICE, &self.notice);
-            if !self.checked {
+            if !self.checked && self.cloud() && !self.sent {
+                ui.label("Fully quit GTA VI on the Xbox first. Sending closes the game if it is running, and anything unsaved is lost.");
+                ui.label("VIce takes the cloud's lock, backs up the cloud again, refuses if a save changed since this download, replaces only the staged slots, then reads them back to check them.");
+                if ui.add(studio_ui::primary("Send to Xbox")).clicked() {
+                    self.send = true;
+                }
+            } else if !self.checked && !self.cloud() {
                 ui.label("Check the Xbox account and match the pending slots above in Save Garage. Only then choose Send to Xbox there. Keep GTA VI closed until verification finishes.");
                 if self.receipts.is_none() {
                     ui.weak("This copy is outside the live downloads folder. Check the send in Save Garage.");
@@ -132,9 +160,14 @@ impl Desk {
         }
         let mut edit = None;
         let ready = !self.edited.is_empty();
+        let cloud = self.cloud();
         if ready {
-            ui.colored_label(studio_ui::ICE, "Ready for Save Garage");
-            ui.label("Finish all edits first. Stage once, then confirm the send in Save Garage.");
+            ui.colored_label(studio_ui::ICE, if cloud { "Ready for Xbox" } else { "Ready for Save Garage" });
+            ui.label(if cloud {
+                "Finish all edits first. Stage once, then choose Send to Xbox."
+            } else {
+                "Finish all edits first. Stage once, then confirm the send in Save Garage."
+            });
             ui.collapsing("Manual file handoff", |ui| {
                 ui.label("In Save Garage, use Open a save from this computer → Choose a file. Paste the copied path and match Slot to replace to the same ID. Repeat for each edit. Do not mix manual imports with batch staging.");
             });
@@ -236,10 +269,12 @@ impl Desk {
                         .collect::<Vec<_>>();
                     ui.strong(format!("Stage local edits · {}", labels.join(", ")));
                     ui.label(format!(
-                        "{} other story slots stay as downloaded. No cloud write from VIce.",
+                        "{} other story slots stay as downloaded. Staging writes nothing to the cloud.",
                         current.summary.slots.len() - labels.len()
                     ));
-                    ui.label("Check this is the active download in Save Garage. Keep the game closed and leave the Save Garage editor idle.");
+                    if !cloud {
+                        ui.label("Check this is the active download in Save Garage. Keep the game closed and leave the Save Garage editor idle.");
+                    }
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Stage selected files").clicked() {
                             self.review_set = None;
@@ -251,8 +286,9 @@ impl Desk {
                                     self.receipts = inbox;
                                     self.staged = true;
                                     self.notice = format!(
-                                        "Staged locally · {}. Awaiting cloud confirmation.",
-                                        changes.join(", ")
+                                        "Staged locally · {}. {}",
+                                        changes.join(", "),
+                                        if cloud { "Nothing has been sent yet." } else { "Awaiting cloud confirmation." }
                                     );
                                     self.changed = changes;
                                 }
@@ -306,11 +342,41 @@ impl Panel {
             ui.set_min_width(ui.available_width());
             ui.heading("Xbox Series X|S");
             if self.worker.is_some() {return;}
+            if self.desk.send {
+                self.desk.send = false;
+                if let Some(base) = self.desk.baseline.clone() {
+                    let batch = base.path().to_owned();
+                    self.desk.cloud_job = true;
+                    self.start(ui.ctx(),"Sending to Xbox… If the Xbox still has GTA VI open, this waits up to 3 minutes.",move||{
+                        crate::xbox_cloud::with_xbox(|storage,data|crate::xbox_cloud::send(storage,data,&batch,&mut |_|{}))
+                            .map(|_|Report::Sent("Sent and read back from Xbox cloud storage. Start GTA VI on the Xbox and let it sync.".into()))
+                            .map_err(|e|e.to_string())
+                    });
+                    return;
+                }
+            }
             if !self.desk.staged && self.desk.current.is_none() {
-                ui.label("Quit GTA VI and connect your Xbox account in Save Garage. Watch xbox-cloud → downloads before downloading, or open one dated folder afterwards.");
+                ui.label("Sign in to the Xbox app on this PC with the account you play GTA VI on. On the Xbox, save, fully quit GTA VI and let it sync. Then download.");
+                ui.weak("Experimental and Windows only. It uses the Xbox app's own sign-in; Microsoft doesn't support replacing cloud saves this way. Keep a backup.");
             }
             if !self.desk.staged {self.desk.monitor_ui(ui);}
             if self.desk.watch.is_none() && self.desk.open.is_none() {
+                ui.horizontal_wrapped(|ui|{
+                    if ui.add(studio_ui::primary("Download from Xbox cloud")).clicked() {
+                        self.source=None;
+                        self.desk=Desk{cloud_job:true,..Desk::default()};
+                        self.start(ui.ctx(),"Signing in through the Xbox app and downloading GTA VI cloud saves…",move||{
+                            let folder=crate::xbox_cloud::with_xbox(|storage,data|crate::xbox_cloud::download(storage,data)).map_err(|e|e.to_string())?;
+                            Download::open(folder).map(|download|Report::Download(Arc::new(download))).map_err(|e|e.to_string())
+                        });
+                    }
+                    if ui.button("Open cloud downloads").clicked()
+                        && let Ok(data)=crate::xbox_cloud::data_dir() {
+                        let folder=data.join("downloads");
+                        let _=std::fs::create_dir_all(&folder);
+                        let _=std::process::Command::new("explorer.exe").arg(folder).spawn();
+                    }
+                });
                 ui.horizontal_wrapped(|ui|{
                     if ui.button("Watch downloads…").clicked()
                         && let Some(folder)=rfd::FileDialog::new().set_title("Select xbox-cloud → downloads").pick_folder() {
@@ -324,7 +390,7 @@ impl Panel {
                             Err(e)=>self.desk.warning=e.to_string(),
                         }
                     }
-                    if ui.add(studio_ui::primary("Open Xbox download…")).clicked()
+                    if ui.button("Open Xbox download…").clicked()
                         && let Some(root)=rfd::FileDialog::new().set_title("Choose the Xbox backup folder or story set").pick_folder() {
                         self.source=None;
                         self.desk=Desk::default();

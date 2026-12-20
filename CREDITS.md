@@ -4,6 +4,10 @@
 
 Thanks to [Save Garage by NotHGM](https://github.com/NotHGM/save-garage), [Kerosene](https://kerosene.gg/) by ACDevkit and contributors, LeonidaPedia and the researchers credited below. The [notice](NOTICE), [additional terms](notices/Save-Garage/NOTICE), [GPLv3](LICENSE) and [Kerosene MIT notice](notices/Kerosene/LICENSE.txt) remain in place.
 
+### Xbox cloud saves
+
+VIce's Xbox cloud download and send (`src/xbox_cloud.rs`, `src/xbox_cloud_broker.rs` and the two scripts in `assets/xbox-cloud`) are adapted from Save Garage's `engine/xbox_cloud`, written by [LotteWS](https://github.com/LotteWS) for [Save Garage by NotHGM](https://github.com/NotHGM/save-garage) ([#120](https://github.com/NotHGM/save-garage/pull/120)) under the GPL v3. That includes the broker that signs requests with the Xbox app's own sign-in, the Connected Storage calls, the cloud lock handling, and the backup, workspace and send layout. VIce writes the same folder layout, so a download works in either app.
+
 ### Weapon components and saved kits
 
 VIce uses native component definitions, fitted parts, shop entries and slot names to label weapon parts and identify kit roles. Some display names are inferred. The editor checks the selected weapon and its saved kit again before applying a finish. Remaining inherited weapon models and extra recipes are still covered by the credits above.

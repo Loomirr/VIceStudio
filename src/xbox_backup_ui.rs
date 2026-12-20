@@ -24,6 +24,8 @@ enum Report {
     Comparison(Vec<SlotDifference>),
     #[cfg(windows)]
     XboxSelected(crate::xbox_conversion::XboxSelection),
+    #[cfg(windows)]
+    Sent(String),
 }
 
 type JobResult = Result<Report, String>;
@@ -183,6 +185,12 @@ impl Panel {
                     self.result = None;
                 }
                 #[cfg(windows)]
+                Ok(Ok(Report::Sent(message))) => {
+                    self.worker = None;
+                    self.desk.sent(message);
+                    self.result = None;
+                }
+                #[cfg(windows)]
                 Ok(Ok(Report::XboxSelected(selection))) => {
                     self.worker = None;
                     self.conversion.xbox = Some(selection);
@@ -190,7 +198,9 @@ impl Panel {
                 }
                 Ok(result) => {
                     #[cfg(windows)]
-                    if result.is_err() { self.conversion.parameters = None; }
+                    if result.is_err() && !self.desk.cloud_job { self.conversion.parameters = None; }
+                    #[cfg(windows)]
+                    { self.desk.cloud_job = false; }
                     self.worker = None;
                     self.result = Some(result);
                 }
@@ -204,7 +214,7 @@ impl Panel {
 
         ui.colored_label(
             crate::studio_ui::ICE,
-            "VIce edits local copies. Save Garage handles Xbox cloud downloads and sends.",
+            "VIce edits local copies. On Windows it can also download and send Xbox cloud saves through the Xbox app (experimental).",
         );
         ui.add_space(12.0);
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
@@ -305,7 +315,7 @@ impl Panel {
             }
             Some(Ok(Report::Comparison(differences))) => show_comparison(ui, differences),
             #[cfg(windows)]
-            Some(Ok(Report::XboxSelected(_) | Report::Download(_) | Report::Edit(_))) => {}
+            Some(Ok(Report::XboxSelected(_) | Report::Download(_) | Report::Edit(_) | Report::Sent(_))) => {}
             Some(Err(message)) => {
                 ui.colored_label(studio_ui::PINK, crate::privacy::message(message));
             }

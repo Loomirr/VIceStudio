@@ -50,6 +50,8 @@ mod xbox_asav;
 mod xbox_backup;
 mod xbox_backup_ui;
 #[cfg(windows)]
+mod xbox_cloud;
+#[cfg(windows)]
 mod xbox_conversion;
 
 fn main() -> eframe::Result<()> {
