@@ -1,8 +1,7 @@
-//! Switch one existing inventory selection. The model/slot table comes from the
-//! game-written recipes and observed variants/extra parts in Save Garage 1.52.0
-//! gundata.py and gunvariants.py. itemcatalog.py additionally identifies each
-//! stock kit and attachment by its model and slot. The reference grants extras unequipped. The
-//! switch itself is native VIce logic, validated offline against saved loadouts.
+//! Select between two items already attached to this same weapon.
+//! Native profiles, fitted records and registered inventory observations
+//! provide the compatibility map. Component classifications still use
+//! attributed inventory data. Selection never creates items or locker flags.
 use super::*;
 
 #[derive(Deserialize)]
@@ -14,7 +13,7 @@ struct ModelSlots {
 fn slots() -> &'static BTreeMap<u32, ModelSlots> {
     static TABLE: OnceLock<BTreeMap<u32, ModelSlots>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/armory-loadout-slots.json"))
+        serde_json::from_str(include_str!("../assets/native-switches.json"))
             .expect("packaged weapon compatibility")
     })
 }
@@ -245,6 +244,7 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    include!("armory_switch_roundtrip.rs");
     fn loadouts(save: &Save, owner: usize) -> Vec<WeaponInstance> {
         Armory::read(&save.section_json(INV).unwrap(), owner)
             .unwrap()
@@ -436,8 +436,8 @@ fn packed_switch_contexts_preserve_every_slot_and_kit() {
             }
         }
     }
-    assert_eq!(slots().len(), 68);
-    assert_eq!(totals, (155, 67, 1832, 3));
+    assert_eq!(slots().len(), 60);
+    assert_eq!(totals, (187, 55, 1479, 0));
     assert_eq!(format!("{:x}", digest.finalize()),
-        "99d970398da9e4eebead9d03d567337fd616d42a2d404f23a36d8a40da7efca0");
+        "92c86d9c424fa7260bb13e3ea7bfcced3547067dbdd94a2434e5f0654964a031");
 }

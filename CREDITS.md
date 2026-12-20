@@ -12,6 +12,12 @@ The 96 choices in `native-materials.json` include 95 exact catalogue matches and
 
 Save Garage credits still apply to the earlier inventory format research, remaining armory tables and other parts of the editor.
 
+### Owned weapon switches
+
+`native-switches.json` combines Kerosene fitted parts, game profiles, observed inventory relationships and the LeonidaPedia menu index. VIce checks model, kit and part identifiers, including standard numbered part families. A kit’s slot can be inferred from its model. The editor requires two distinct items on the same weapon and checks shared locker flags for named kits. The switch changes only two equipped flags.
+
+Save Garage’s item-name research informed the naming investigation. Earlier switch behavior is the comparison baseline. Component classifications, grants and other inventory features still use attributed data.
+
 ### Costume browser
 
 - `costume-picker-choices.tsv` contains 4,072 profiles from game variations, item bundles and shop data, plus 12 experimental Lucia combinations. VIce pairs five pieces of a caped costume with compatible gloves and boots. These fitted combinations support manual layer order. Their appearance in game still needs testing.
