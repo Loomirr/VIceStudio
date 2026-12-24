@@ -58,6 +58,8 @@ fn examples(model: u32) -> &'static [Set] {
             });
         }
         for rows in map.values_mut() {
+            rows.sort_by_key(|s| (s.fields, s.panes, s.name));
+            rows.dedup_by_key(|s| (s.fields, s.panes));
             rows.sort_by_key(|s| s.name);
         }
         map
@@ -91,15 +93,16 @@ struct Layout {
 
 impl Layout {
     fn read(car: &Vehicle) -> Option<Self> {
+        Self::read_layout(car, false)
+    }
+
+    fn read_layout(car: &Vehicle, parked: bool) -> Option<Self> {
         if !car.appearance_editable() {
             return None;
         }
         let words = &car.words;
         let at = positions(words)?;
         let rows = examples(car.model?);
-        if rows.is_empty() {
-            return None;
-        }
         let fields = at.map(|i| words[i]);
         // Permit earlier mixer edits of the first two fields only on a
         // matching recorded second pair. No cross-model profile inference.
@@ -109,14 +112,14 @@ impl Layout {
                     && PAIRS.contains(&[s.fields[0], s.fields[1]])
                     && PAIRS.contains(&[fields[0], fields[1]]))
         });
-        if !supported {
-            return None;
-        }
         let shades = match indices(words).ok()? {
             [Some(f), Some(r), Some(other), ..] => Some([f, r, other]),
             [None, None, None, ..] => None,
             _ => return None,
         };
+        if !supported && !(parked && shades.is_some()) {
+            return None;
+        }
         Some(Self {
             positions: at,
             fields,
@@ -129,6 +132,10 @@ impl Layout {
         if !self.rows.contains(&source) {
             return None;
         }
+        self.render_effect(car, source, scope)
+    }
+
+    fn render_effect(&self, car: &Vehicle, source: Set, scope: Scope) -> Option<Vec<u32>> {
         let mut out = car.words.clone();
         if scope != Scope::Adjacent {
             let panes = source.panes?;
@@ -164,8 +171,23 @@ impl Layout {
     }
 }
 
-pub(super) fn available(car: &Vehicle) -> bool {
-    Layout::read(car).is_some_and(|l| l.rows.iter().any(|s| s.fields != l.fields))
+pub(super) fn available(car: &Vehicle, overview: &Overview) -> bool {
+    Layout::read(car).is_some_and(|layout| layout.rows.iter().any(|source| source.fields != layout.fields))
+        || overview.vehicles.iter().any(|donor| [Scope::Complete, Scope::Adjacent, Scope::Shades].into_iter()
+            .any(|scope| Review::from_parked(car, donor, scope, Purchase::Keep).is_some()))
+}
+
+fn parked_source(car: &Vehicle, donor: &Vehicle) -> Option<Set> {
+    if car.guid == donor.guid || car.model? != donor.model? || !donor.appearance_editable() {
+        return None;
+    }
+    let at = positions(&donor.words)?;
+    let panes = match pane_words(&donor.words).ok()? {
+        [Some(front), Some(rear), Some(extra)] => Some([front, rear, extra]),
+        [None, None, None] => None,
+        _ => return None,
+    };
+    Some(Set { name: "Parked same-model vehicle", fields: at.map(|i| donor.words[i]), panes })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -183,6 +205,7 @@ struct Review {
     before: Vec<u32>,
     after: Vec<u32>,
     source: Set,
+    donor: Option<u64>,
     scope: Scope,
     old: Option<u32>,
     matched: Option<u32>,
@@ -193,9 +216,18 @@ struct Review {
 
 impl Review {
     fn new(car: &Vehicle, source: Set, scope: Scope, purchase: Purchase) -> Option<Self> {
-        let layout = Layout::read(car)?;
+        Self::from_source(car, source, None, scope, purchase)
+    }
+
+    fn from_parked(car: &Vehicle, donor: &Vehicle, scope: Scope, purchase: Purchase) -> Option<Self> {
+        Self::from_source(car, parked_source(car, donor)?, Some(donor.guid), scope, purchase)
+    }
+
+    fn from_source(car: &Vehicle, source: Set, donor: Option<u64>, scope: Scope, purchase: Purchase) -> Option<Self> {
+        let layout = Layout::read_layout(car, donor.is_some())?;
         let old = film::previous(car.appearance.get(shop::TINT)?).ok()?;
-        let after = layout.render(car, source, scope)?;
+        let after = if donor.is_some() { layout.render_effect(car, source, scope)? }
+            else { layout.render(car, source, scope)? };
         let matched = mixer::exact_film(&after);
         match purchase {
             Purchase::Match if matched.is_none() || old == matched => return None,
@@ -213,6 +245,7 @@ impl Review {
             before: car.words.clone(),
             after,
             source,
+            donor,
             scope,
             old,
             matched,
@@ -222,7 +255,13 @@ impl Review {
         })
     }
     fn apply(&self, save: &mut Save, view: &Vehicle) -> Result<(), String> {
-        if Self::new(view, self.source, self.scope, self.purchase).as_ref() != Some(self) {
+        let live = if let Some(guid) = self.donor {
+            let snapshot = mixer::snapshot(save)?;
+            snapshot.car(guid).and_then(|donor| Self::from_parked(view, donor, self.scope, self.purchase))
+        } else {
+            Self::new(view, self.source, self.scope, self.purchase)
+        };
+        if live.as_ref() != Some(self) {
             return Err("This vehicle changed. Review the set again.".into());
         }
         let sync = if self.purchase == Purchase::Match {
@@ -256,9 +295,12 @@ impl Browser {
         ui: &mut egui::Ui,
         save: &mut Save,
         car: &Vehicle,
+        overview: &Overview,
         enabled: bool,
     ) -> Option<Result<(), String>> {
-        let layout = Layout::read(car)?;
+        let ordinary = Layout::read(car);
+        let has_factory_sets = ordinary.is_some();
+        let layout = ordinary.or_else(|| Layout::read_layout(car, true))?;
         #[cfg(feature = "ui-capture")]
         if self.review.is_none()
             && std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() == Ok("Factory sets")
@@ -276,7 +318,7 @@ impl Browser {
                 );
                 return None;
             }
-            for &source in layout.rows {
+            for &source in if has_factory_sets { layout.rows } else { &[] } {
                 ui.push_id(source.name,|ui|studio_ui::surface(10).show(ui,|ui|{
                     ui.set_min_width(ui.available_width());
                     let count=source.fields.iter().zip(layout.fields).filter(|(a,b)|**a!=*b).count();
@@ -305,6 +347,25 @@ impl Browser {
                         }
                     });
                 }));
+            }
+            let donors: Vec<_> = overview.vehicles.iter().filter(|donor| parked_source(car, donor).is_some()).collect();
+            if !donors.is_empty() {
+                ui.collapsing("Parked same-model vehicles", |ui| {
+                    for donor in donors {
+                        ui.push_id(donor.guid, |ui| {
+                            ui.label(&donor.title);
+                            ui.horizontal_wrapped(|ui| {
+                                for scope in [Scope::Complete, Scope::Shades, Scope::Adjacent] {
+                                    let Some(review) = Review::from_parked(car, donor, scope, Purchase::Keep) else { continue };
+                                    if ui.add_enabled(enabled, egui::Button::new(scope.label())).clicked() {
+                                        self.review = Some(review);
+                                        self.approved = false;
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
             }
             return None;
         };

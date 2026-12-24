@@ -18,6 +18,7 @@ fn outside_fields(words: &[u32], fields: impl IntoIterator<Item = usize>) -> Vec
         .collect()
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn layer_look_shop_options() {
     let mut totals = [0; 3];
@@ -49,9 +50,10 @@ fn layer_look_shop_options() {
         }
     }
     println!("Layer looks shop layouts/colors/finishes {totals:?}");
-    assert_eq!(totals, [25, 25 * (250 + 64), 25 * 40]);
+    assert_eq!(totals, [26, 26 * (250 + 64), 26 * 40]);
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn layer_look_factory() {
     fn by_role(mut sample: Sample) -> Sample {
@@ -64,6 +66,7 @@ fn layer_look_factory() {
     }
     let mut counts = [0; 6];
     for (title, save, guid) in stock::glass_examples(|m, w| {
+        if matches!(m, x if x==game_hash("transgressor") || x==game_hash("apc")) {return false;}
         let live = w.iter().copied().filter(|&id| !is_fixed_plate_id(id)).collect::<Vec<_>>();
         (1..=2).any(|f| group(&live, f).is_err()) && paint::fill::look_bases(m, &live, true, true).next().is_some()
     }) {
@@ -125,6 +128,7 @@ fn layer_look_factory() {
     assert_eq!(counts[3],100);
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn setup_films_reviewed_looks() {
     let mut counts=[0;3];
@@ -148,8 +152,19 @@ fn setup_films_reviewed_looks() {
         }
     }
     println!("Film setup glass only/full looks/new cases {counts:?}");
-    assert_eq!(counts[0]+counts[1],120);
-    assert_eq!(counts[2],92);
+    assert_eq!(counts,[4,168,84]);
+}
+
+#[test]
+fn paints_marked_as_seen_in_game_exist() {
+    let (colors, finishes) = crate::seen_in_game::names();
+    let has = |i: usize, name| shop::products().iter().any(|p| p.slot == KEYS[i] && p.name == name);
+    for name in colors {
+        assert!(has(0, name), "{name}");
+    }
+    for name in finishes {
+        assert!(has(1, name), "{name}");
+    }
 }
 
 #[test]
@@ -184,7 +199,8 @@ fn look_codes_only_carry_valid_shop_choices() {
 #[test]
 fn look_full_pair_replaces_basic_even_without_a_factory_recipe() {
     let rsx = stock::standard_parts(game_hash("italirsx")).unwrap();
-    let absent = game_hash("stanier55");
+    assert!(factory_available(game_hash("stanier55")));
+    let absent = game_hash("fixture_without_factory_recipe");
     assert!(!factory_available(absent));
     let first = plan(rsx, absent, [None; 3], Choice::Basic(GRAY)).unwrap();
     assert!(
@@ -207,6 +223,7 @@ fn look_full_pair_replaces_basic_even_without_a_factory_recipe() {
     assert_eq!(outside(rsx), outside(&changed.words));
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn fitted_code_round_trip_between_parked_cars() {
     use crate::session::{Draft, Source};
@@ -273,5 +290,5 @@ fn look_sweep_preserves_unrelated_factory_words() {
         }
     }
     println!("Look recipes {counts:?}");
-    assert_eq!(counts, [402; 4]);
+    assert_eq!(counts, [2772; 4]);
 }

@@ -958,6 +958,9 @@ impl StatsPanel {
             self.filter();
         }
         let table = self.table.as_ref().unwrap().as_ref().unwrap();
+        if self.query.is_empty() && self.selected.is_none() && self.owner_filter == 0 && self.category.is_empty() && !self.editable_only {
+            highlights(ui, table);
+        }
         ui.small(format!(
             "{} matching · {} total",
             self.results.len(),
@@ -1058,18 +1061,10 @@ impl StatsPanel {
             } else {
                 ""
             };
-            let name = format!(
-                "{}  ·  {}  ·  {}{}",
-                row.title,
-                row.owner,
-                row.value.token(),
-                locked
-            );
-            let button = egui::Button::new(egui::RichText::new(name).size(13.))
-                .selected(self.selected == Some(index))
-                .wrap();
+            let detail = format!("{}{locked}", row.owner);
             if ui
-                .add_enabled(!pending, button)
+                .add_enabled_ui(!pending, |ui| crate::studio_ui::value_row(ui, &row.title, &detail, &row.value.token().to_string(), self.selected == Some(index)))
+                .inner
                 .on_hover_text(&row.title)
                 .clicked()
             {
@@ -1084,6 +1079,59 @@ impl StatsPanel {
             heading.scroll_to_me(Some(egui::Align::Min));
         }
         applied
+    }
+}
+
+/// The save's biggest shared totals, then how the same stat splits between the two.
+fn highlights(ui: &mut egui::Ui, table: &Table) {
+    use crate::studio_ui::{self as skin, MUTED, PINK, SKY, WHITE};
+    let number = |row: &Row| match row.value {
+        Scalar::Int(n) => Some(n as f64),
+        Scalar::Float(n) => Some(n),
+        Scalar::Flag(_) => None,
+    };
+    // Raw identifiers aren't headlines.
+    let named = |row: &Row| row.title.starts_with(|c: char| c.is_ascii_uppercase()) && !row.title.contains(" / ") && !row.title.contains("0x");
+    let text = |n: f64| {
+        let whole = skin::dollars(n.round() as i64);
+        whole.trim_start_matches('$').to_owned()
+    };
+    let mut totals: Vec<(&Row, f64)> = table.rows.iter().filter(|r| r.owner == "Story" && named(r)).filter_map(|r| Some((r, number(r).filter(|n| *n >= 1.)?))).collect();
+    totals.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.title.cmp(&b.0.title)));
+    totals.dedup_by(|a, b| a.0.title == b.0.title);
+    totals.truncate(4);
+    if !totals.is_empty() {
+        ui.columns(totals.len().max(4), |cols| {
+            for (ui, (row, n)) in cols.iter_mut().zip(&totals) {
+                let top = ui.cursor().min;
+                ui.painter().hline(top.x..=top.x + ui.available_width() - 14., top.y, egui::Stroke::new(2., skin::EDGE));
+                ui.add_space(10.);
+                let shown = skin::counted(ui.ctx(), ui.make_persistent_id(("total", &row.title)), *n);
+                ui.label(egui::RichText::new(text(shown)).font(skin::display(36.)).color(WHITE));
+                ui.add(egui::Label::new(egui::RichText::new(&row.title).color(MUTED)).truncate());
+            }
+        });
+        ui.add_space(8.);
+    }
+    let of = |title: &str, owner: &str| table.rows.iter().find(|r| r.owner == owner && r.title == title).and_then(number);
+    let mut pairs: Vec<_> = table.rows.iter().filter(|r| r.owner == "Lucia" && named(r))
+        .filter_map(|r| Some((r.title.as_str(), number(r)?, of(&r.title, "Jason")?)))
+        .filter(|(_, l, j)| l + j >= 1.).collect();
+    pairs.sort_by(|a, b| (b.1 + b.2).total_cmp(&(a.1 + a.2)).then(a.0.cmp(b.0)));
+    pairs.dedup_by(|a, b| a.0 == b.0);
+    pairs.truncate(5);
+    if !pairs.is_empty() {
+        skin::group(ui, "Who did what", |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(PINK, "●  Lucia");
+                ui.add_space(10.);
+                ui.colored_label(SKY, "●  Jason");
+            });
+            for (title, lucia, jason) in pairs {
+                skin::split_bar(ui, ("who", title), title, lucia, jason, &format!("{} / {}", text(lucia), text(jason)));
+            }
+        });
+        ui.add_space(8.);
     }
 }
 

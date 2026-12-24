@@ -81,3 +81,4 @@ __pycache__/
 *.rpf
 *.bak
 *.tmp
+!assets/native-kit-rows.zip

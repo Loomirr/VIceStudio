@@ -1,39 +1,47 @@
-//! Append-only visibility from native region polygons. Earlier save handling
-//! references Save Garage 1.52.0, engine/fog.py, fogdata.py and fogleave.py.
-//! Story visit flags stay in Stats.
+//! Add map exploration entries to one story slot. Region IDs, cells and masks come
+//! from native level data. Entries already in the slot are never removed.
 use crate::save::Save;
 use eframe::egui;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::BTreeSet;
-use std::sync::OnceLock;
+use std::{collections::HashSet, sync::OnceLock};
 
-const FOG: u32 = 0x6ac593ca;
+const FOG: u32 = 0x6ac5_93ca; // FogOfWar
+const VERSION: u32 = 9;
+const CELL: u32 = 1;
+const REGION: u32 = 2;
+const UNSUPPORTED: &str = "This slot has an unsupported exploration map.";
 
+/// `entries` pairs each ID with the regions it does not touch, one bit per region.
 #[derive(Deserialize)]
-struct MapData {
-    // Names are in the game's discovery roster order.
+#[serde(deny_unknown_fields)]
+struct Atlas {
     names: Vec<(u32, String)>,
-    // Bit i is set only if the cell polygon is disjoint from named region i.
-    extra: u32,
     entries: Vec<(u32, u64)>,
+    extra: u32,
 }
-fn catalogue() -> &'static MapData {
-    static DATA: OnceLock<MapData> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/map-regions.json"))
-            .expect("built-in region catalogue")
-    })
-}
-impl MapData {
-    fn name_index(&self, id: u32) -> Option<usize> {
-        self.names.iter().position(|(named, _)| *named == id)
+
+impl Atlas {
+    fn kind(&self, id: u32) -> Option<u32> {
+        if self.names.iter().any(|(region, _)| *region == id) {
+            Some(REGION)
+        } else {
+            self.entries.iter().any(|(cell, _)| *cell == id).then_some(CELL)
+        }
     }
 }
+
+fn atlas() -> &'static Atlas {
+    static ATLAS: OnceLock<Atlas> = OnceLock::new();
+    ATLAS.get_or_init(|| {
+        serde_json::from_str(include_str!("../assets/map-regions.json")).expect("map regions")
+    })
+}
+
 #[derive(Deserialize)]
-struct Document<'a> {
+struct Root<'a> {
     #[serde(borrow, rename = "$0x7a47cb05")]
-    code: Block<'a>,
+    block: Block<'a>,
 }
 #[derive(Deserialize)]
 struct Block<'a> {
@@ -48,302 +56,339 @@ struct Fog<'a> {
     #[serde(borrow, rename = "$0x31bfd061")]
     list: &'a RawValue,
 }
-#[derive(Deserialize, Serialize, Clone, Copy, Eq, PartialEq, Debug)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Debug)]
 #[serde(deny_unknown_fields)]
-struct Region {
+struct Entry {
     #[serde(rename = "$0xbf2c8a79")]
     id: u32,
     #[serde(rename = "$0x9e96c714")]
-    kind: u8,
+    kind: u32,
 }
-struct Map {
-    order: Vec<Region>,
-    present: BTreeSet<u32>,
-    known: usize,
-    // Byte offset of the list's closing bracket in the original section.
-    insert: usize,
+
+struct Explored {
+    entries: Vec<Entry>,
+    ids: HashSet<u32>,
+    /// Where new entries go in the section: just after the last one.
+    insert_at: usize,
 }
-impl Map {
-    fn read(bytes: &[u8]) -> Result<Self, String> {
-        let doc: Document =
-            serde_json::from_slice(bytes).map_err(|_| "Unsupported world map layout.")?;
-        if doc.code.fog.version != 9 {
-            return Err("This world map uses an unsupported save version.".into());
+
+impl Explored {
+    fn parse(body: &[u8]) -> Result<Self, String> {
+        let text = std::str::from_utf8(body).map_err(|_| UNSUPPORTED)?;
+        let root: Root = serde_json::from_str(text).map_err(|_| UNSUPPORTED)?;
+        let fog = root.block.fog;
+        if fog.version != VERSION {
+            return Err(UNSUPPORTED.into());
         }
-        let raw = doc.code.fog.list.get();
-        let order: Vec<Region> =
-            serde_json::from_str(raw).map_err(|_| "Unrecognized saved map region.")?;
-        let data = catalogue();
-        let mut present = BTreeSet::new();
-        let mut known = 0;
-        let types = data
-            .entries
-            .iter()
-            .map(|(id, _)| (*id, if data.name_index(*id).is_some() { 2 } else { 1 }))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        for entry in &order {
-            if !present.insert(entry.id) {
-                return Err("A region appears twice in the save.".into());
-            }
-            if ![1, 2].contains(&entry.kind) {
-                return Err("A region has an unknown type.".into());
-            }
-            if let Some(&kind) = types.get(&entry.id) {
-                if kind != entry.kind {
-                    return Err("A known region has a different saved type.".into());
-                }
-                known += 1;
+        let list = fog.list.get();
+        let entries: Vec<Entry> = serde_json::from_str(list).map_err(|_| UNSUPPORTED)?;
+        let mut ids = HashSet::new();
+        for entry in &entries {
+            let known = atlas().kind(entry.id).unwrap_or(entry.kind);
+            if ![CELL, REGION].contains(&entry.kind) || known != entry.kind || !ids.insert(entry.id) {
+                return Err(UNSUPPORTED.into());
             }
         }
-        let insert = raw.as_ptr() as usize - bytes.as_ptr() as usize + raw.len() - 1;
-        Ok(Self {
-            order,
-            present,
-            known,
-            insert,
-        })
+        let start = list.as_ptr() as usize - text.as_ptr() as usize;
+        let filled = list.strip_suffix(']').ok_or(UNSUPPORTED)?.trim_end().len();
+        Ok(Self { entries, ids, insert_at: start + filled })
     }
-    fn additions(&self, leave: Option<usize>, extra: bool) -> Result<Vec<Region>, String> {
-        let data = catalogue();
-        if let Some(index) = leave {
-            let (id, _) = data.names.get(index).ok_or("Unknown region.")?;
-            if self.present.contains(id) {
-                return Err("This region is already revealed.".into());
+
+    fn read(save: &Save) -> Option<Result<Self, String>> {
+        save.section_bytes(FOG).map(Self::parse)
+    }
+
+    /// Known entries revealed so far, and how many there are. The extra cell is not counted.
+    fn progress(&self) -> (usize, usize) {
+        let mut standard = atlas().entries.iter().filter(|(id, _)| *id != atlas().extra);
+        let total = standard.clone().count();
+        (standard.by_ref().filter(|(id, _)| self.ids.contains(id)).count(), total)
+    }
+
+    fn plan(&self, choice: Choice) -> Result<Vec<Entry>, String> {
+        let covered = match choice.leave {
+            Some(index) => {
+                let (id, _) = atlas().names.get(index).ok_or("Choose a map region.")?;
+                if self.ids.contains(id) {
+                    return Err("That region is already revealed.".into());
+                }
+                Some((*id, 1u64 << index))
             }
-        }
-        Ok(data
+            None => None,
+        };
+        Ok(atlas()
             .entries
             .iter()
-            .filter_map(|&(id, mask)| {
-                if self.present.contains(&id) || (id == data.extra && (!extra || leave.is_some())) {
-                    return None;
-                }
-                let named = data.name_index(id);
-                if let Some(index) = leave {
-                    if named == Some(index) || (named.is_none() && mask & (1u64 << index) == 0) {
-                        return None;
-                    }
-                }
-                Some(Region {
-                    id,
-                    kind: if named.is_some() { 2 } else { 1 },
-                })
+            .filter(|(id, _)| !self.ids.contains(id) && (choice.extra || *id != atlas().extra))
+            .filter_map(|&(id, clear_of)| {
+                let kind = atlas().kind(id)?;
+                let wanted = covered.is_none_or(|(region, bit)| match kind {
+                    REGION => id != region,
+                    _ => clear_of & bit != 0,
+                });
+                wanted.then_some(Entry { id, kind })
             })
             .collect())
     }
 }
-fn apply(save: &mut Save, leave: Option<usize>, extra: bool) -> Result<bool, String> {
-    let bytes = save
-        .section_bytes(FOG)
-        .ok_or("No exploration map in this slot.")?;
-    let old = Map::read(bytes)?;
-    let additions = old.additions(leave, extra)?;
-    if additions.is_empty() {
-        return Ok(false);
-    }
-    let mut next = Vec::with_capacity(bytes.len() + additions.len() * 50);
-    next.extend_from_slice(&bytes[..old.insert]);
-    for (i, entry) in additions.iter().enumerate() {
-        if !old.order.is_empty() || i > 0 {
-            next.push(b',');
-        }
-        serde_json::to_writer(&mut next, entry).map_err(|e| e.to_string())?;
-    }
-    next.extend_from_slice(&bytes[old.insert..]);
-    let checked = Map::read(&next)?;
-    if checked.order.strip_prefix(old.order.as_slice()) != Some(additions.as_slice())
-        || !checked.additions(leave, extra)?.is_empty()
-    {
-        return Err("The revealed map failed verification.".into());
-    }
-    save.replace_section(FOG, next)?;
-    Ok(true)
-}
-#[derive(Default)]
-pub(crate) struct Panel {
-    cache: Option<(u64, Result<Map, String>)>,
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Choice {
     leave: Option<usize>,
     extra: bool,
 }
+
+/// Returns how many entries were added. Any failure leaves the draft untouched.
+fn reveal(save: &mut Save, choice: Choice) -> Result<usize, String> {
+    let body = save.section_bytes(FOG).ok_or("No exploration map in this slot.")?;
+    let before = Explored::parse(body)?;
+    let added = before.plan(choice)?;
+    if added.is_empty() {
+        return Ok(0);
+    }
+    let mut text = String::new();
+    for (index, entry) in added.iter().enumerate() {
+        if index > 0 || !before.entries.is_empty() {
+            text.push(',');
+        }
+        text += &format!(r#"{{"$0xbf2c8a79":{},"$0x9e96c714":{}}}"#, entry.id, entry.kind);
+    }
+    let mut next = body.to_vec();
+    next.splice(before.insert_at..before.insert_at, text.bytes());
+
+    let mut staged = save.clone();
+    staged.replace_section(FOG, next)?;
+    let staged = Save::load(&staged.bytes())?;
+    let after = Explored::parse(staged.section_bytes(FOG).ok_or(UNSUPPORTED)?)?;
+    let expected = before.entries.iter().chain(&added);
+    if !after.entries.iter().eq(expected) || !after.plan(choice)?.is_empty() {
+        return Err("The map changed unexpectedly. Nothing was applied.".into());
+    }
+    save.replace_section(FOG, staged.section_bytes(FOG).ok_or(UNSUPPORTED)?.to_vec())?;
+    Ok(added.len())
+}
+
+#[derive(Default)]
+pub(crate) struct Panel {
+    revision: Option<u64>,
+    explored: Option<Result<Explored, String>>,
+    choice: Choice,
+}
+
 impl Panel {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> Result<bool, String> {
-        let version = save.revision();
-        if self.cache.as_ref().map(|v| v.0) != Some(version) {
-            self.cache = Some((
-                version,
-                save.section_bytes(FOG)
-                    .ok_or_else(|| "No exploration map in this slot.".to_string())
-                    .and_then(Map::read),
-            ));
-            self.leave = None;
-            self.extra = false;
+        if self.revision != Some(save.revision()) {
+            self.revision = Some(save.revision());
+            self.explored = Explored::read(save);
+            self.choice = Choice::default();
         }
-        ui.heading("Map exploration");
-        let map = match self.cache.as_ref().unwrap().1.as_ref() {
-            Ok(map) => map,
-            Err(message) => {
-                ui.weak(message);
+        let explored = match &self.explored {
+            None => {
+                ui.label("No exploration map in this slot.");
                 return Ok(false);
             }
+            Some(Err(message)) => return Err(message.clone()),
+            Some(Ok(explored)) => explored,
         };
-        let data = catalogue();
-        ui.label(format!(
-            "{} of {} map regions and cells revealed",
-            map.known - usize::from(map.present.contains(&data.extra)),
-            data.entries.len() - 1
-        ));
-        ui.weak("This changes map visibility. You can still visit locations and progress the story yourself.");
-        if map.known == data.entries.len() {
+        let atlas = atlas();
+        let mut confirmed = false;
+        crate::studio_ui::surface(13).show(ui, |ui| {
+            ui.set_min_width(ui.available_width().min(430.));
+            ui.heading("Map exploration");
+            let (seen, total) = explored.progress();
+            ui.label(format!("{seen} of {total} map regions and cells revealed"));
+            ui.weak("This changes map visibility. You can still visit locations and progress the story yourself.");
+            let title = |leave: Option<usize>| match leave {
+                Some(index) => format!("Leave {} covered", atlas.names[index].1),
+                None => "Reveal all known regions".to_owned(),
+            };
+            egui::ComboBox::from_label("Map coverage")
+                .selected_text(title(self.choice.leave))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.choice.leave, None, title(None));
+                    for (index, (id, _)) in atlas.names.iter().enumerate() {
+                        if !explored.ids.contains(id) {
+                            let leave = Some(index);
+                            ui.selectable_value(&mut self.choice.leave, leave, title(leave));
+                        }
+                    }
+                });
+            if self.choice.leave.is_some() {
+                ui.weak("Keeps the selected region and any touching or overlapping cells covered. Previously discovered areas stay visible.");
+            }
+            if !explored.ids.contains(&atlas.extra) {
+                ui.checkbox(&mut self.choice.extra, "Include extra Vice City cell");
+                ui.weak("This map shape occurs in older edited saves. Its discovery type is unconfirmed. Leave it unchecked for the standard map.");
+            }
+            let count = explored.plan(self.choice).map_or(0, |added| added.len());
+            confirmed = ui
+                .add_enabled(
+                    count > 0,
+                    crate::studio_ui::primary(&format!("Reveal {count} map entries in draft")),
+                )
+                .clicked();
+        });
+        if !confirmed {
             return Ok(false);
         }
-        egui::ComboBox::from_label("Map coverage")
-            .selected_text(self.leave.map_or("Reveal all known regions".into(), |i| {
-                format!("Leave {} covered", data.names[i].1)
-            }))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.leave, None, "Reveal all known regions");
-                let mut options: Vec<_> = data.names.iter().enumerate().collect();
-                options.sort_unstable_by_key(|(_, (_, name))| name);
-                for (i, (id, name)) in options {
-                    if !map.present.contains(id) {
-                        ui.selectable_value(
-                            &mut self.leave,
-                            Some(i),
-                            format!("Leave {name} covered"),
-                        );
-                    }
-                }
-            });
-        if self.leave.is_some() {
-            self.extra = false;
-            ui.weak("Keeps the selected region and any touching or overlapping cells covered. Previously discovered areas stay visible.");
-        } else if !map.present.contains(&data.extra) {
-            ui.checkbox(&mut self.extra, "Include extra Vice City cell")
-                .on_hover_text("This map shape occurs in older edited saves. Its discovery type is unconfirmed. Leave it unchecked for the standard map.");
-        }
-        let added = map.additions(self.leave, self.extra)?.len();
-        if ui
-            .add_enabled(
-                added > 0,
-                egui::Button::new(format!("Reveal {added} map entries in draft")),
-            )
-            .clicked()
-        {
-            return apply(save, self.leave, self.extra);
-        }
-        Ok(false)
+        reveal(save, self.choice).map(|added| added > 0)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample() -> Save {
-        // Keep all of the synthetic story fixture's other sections as sentinels.
+
+    const EMPTY: &str = "[ ]";
+    const MIXED: &str = r#"[ {"$0xbf2c8a79":42, "$0x9e96c714":1} ]"#;
+
+    fn section(version: u32, list: &str) -> Vec<u8> {
+        format!(r#"{{"$0x7a47cb05":{{"$0x6ac593ca":{{"$0x3521b964":{version},"$0x31bfd061":{list}}}}}}}"#)
+            .into_bytes()
+    }
+
+    /// The synthetic world slot with one of its sections renamed to hold a map.
+    fn slot(body: Vec<u8>) -> Save {
         let mut bytes = include_bytes!("../fixtures/world-story.jsav").to_vec();
-        let n = u32::from_le_bytes(bytes[8..12].try_into().unwrap())
-            + u32::from_le_bytes(bytes[12..16].try_into().unwrap());
-        let pos = (0..n as usize)
-            .map(|i| 16 + i * 20)
-            .find(|&i| bytes[i..i + 4] == 0x765fb4e3u32.to_le_bytes())
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let at = (0..(word(8) + word(12)) as usize)
+            .map(|row| 16 + row * 20)
+            .find(|&at| word(at) == 0x765f_b4e3)
             .unwrap();
-        bytes[pos..pos + 4].copy_from_slice(&FOG.to_le_bytes());
-        let mut s = Save::load(&bytes).unwrap();
-        s.replace_section(FOG,br#"{"$0x7a47cb05":{"$0x6ac593ca":{"$0x3521b964":9,"$0x31bfd061":[ {"$0xbf2c8a79":42, "$0x9e96c714":1} ]}}}"#.to_vec()).unwrap();
-        s
+        bytes[at..at + 4].copy_from_slice(&FOG.to_le_bytes());
+        let mut save = Save::load(&bytes).unwrap();
+        save.replace_section(FOG, body).unwrap();
+        save
     }
+
+    fn entries(save: &Save) -> Vec<Entry> {
+        Explored::read(save).unwrap().unwrap().entries
+    }
+
+    fn leave(index: usize) -> Choice {
+        Choice { leave: Some(index), extra: false }
+    }
+
     #[test]
-    fn complete_map_preserves_existing_cells_and_all_other_sections() {
-        let mut save = sample();
-        let original = save.clone();
-        assert!(apply(&mut save, None, true).unwrap());
-        let mut reopened = Save::load(&save.bytes()).unwrap();
-        let map = Map::read(reopened.section_bytes(FOG).unwrap()).unwrap();
-        assert_eq!((map.order.len(), map.known), (890, 889));
-        assert_eq!(map.order[0], Region { id: 42, kind: 1 });
-        let original = original.section_bodies().filter(|(id, _)| *id != FOG);
-        for (id, data) in original {
-            assert_eq!(reopened.section_bytes(id), Some(data));
+    fn catalogue_has_one_kind_per_id_and_masks_only_for_cells() {
+        let ids: HashSet<_> = atlas().entries.iter().map(|(id, _)| *id).collect();
+        assert_eq!((ids.len(), atlas().entries.len(), atlas().names.len()), (889, 889, 52));
+        assert!(atlas().names.iter().all(|(id, _)| ids.contains(id)));
+        assert_eq!(atlas().kind(atlas().extra), Some(CELL));
+        assert!(atlas().entries.iter().all(|&(id, mask)| mask >> 52 == 0
+            && (atlas().kind(id) == Some(CELL) || mask == 0)));
+    }
+
+    #[test]
+    fn full_reveal_keeps_old_text_and_other_sections_and_repeats_cleanly() {
+        let original = slot(section(9, MIXED));
+        let mut save = original.clone();
+        assert_eq!(reveal(&mut save, Choice::default()), Ok(888));
+        let reopened = Save::load(&save.bytes()).unwrap();
+        let list = entries(&reopened);
+        assert_eq!((list.len(), list[0]), (889, Entry { id: 42, kind: CELL }));
+        assert!(!list.iter().any(|entry| entry.id == atlas().extra));
+        let old = original.section_bytes(FOG).unwrap();
+        let at = Explored::parse(old).unwrap().insert_at;
+        let new = reopened.section_bytes(FOG).unwrap();
+        assert!(new.starts_with(&old[..at]) && new.ends_with(&old[at..]));
+        for (id, body) in original.section_bodies().filter(|(id, _)| *id != FOG) {
+            assert_eq!(reopened.section_bytes(id), Some(body));
         }
-        let result = reopened.bytes();
-        assert!(!apply(&mut reopened, None, true).unwrap());
-        assert_eq!(result, reopened.bytes());
+        let bytes = save.bytes();
+        assert_eq!(reveal(&mut save, Choice::default()), Ok(0));
+        assert_eq!(save.bytes(), bytes);
     }
+
     #[test]
-    fn leave_keeps_region_and_uncertain_cells_and_never_rehides() {
-        let data = catalogue();
-        let key = data
-            .names
-            .iter()
-            .position(|(_, n)| n == "Frampton Islands")
-            .unwrap();
-        let mut save = sample();
-        assert!(apply(&mut save, Some(key), false).unwrap());
-        let map = Map::read(save.section_bytes(FOG).unwrap()).unwrap();
-        assert!(!map.present.contains(&data.names[key].0));
-        assert!(map.known < 888 && map.known >= 51);
-        for &(id, mask) in &data.entries {
-            if data.name_index(id).is_none() {
-                assert_eq!(map.present.contains(&id), mask & (1u64 << key) != 0);
+    fn every_leave_choice_covers_its_region_and_only_grows_afterwards() {
+        for (index, (region, name)) in atlas().names.iter().enumerate() {
+            let mut save = slot(section(9, EMPTY));
+            let added = reveal(&mut save, leave(index)).unwrap();
+            let list = entries(&save);
+            assert_eq!(added, list.len(), "{name}");
+            assert!(!list.iter().any(|entry| entry.id == *region), "{name}");
+            assert_eq!(list.iter().filter(|entry| entry.kind == REGION).count(), 51);
+            for &(id, mask) in &atlas().entries {
+                if atlas().kind(id) == Some(CELL) && id != atlas().extra {
+                    let shown = list.iter().any(|entry| entry.id == id);
+                    assert_eq!(shown, mask >> index & 1 == 1, "{name} {id:08x}");
+                }
             }
-        }
-        assert!(!apply(&mut save, Some(key), false).unwrap());
-        assert!(apply(&mut save, None, true).unwrap());
-        let old = save.bytes();
-        assert!(apply(&mut save, Some(key), false).is_err());
-        assert_eq!(old, save.bytes());
-    }
-    #[test]
-    fn standard_map_preserves_optional_cell_and_reopens() {
-        let mut save = sample();
-        let data = catalogue();
-        assert_eq!((data.names.len(), data.entries.len()), (52, 889));
-        assert!(apply(&mut save, None, false).unwrap());
-        let mut reopened = Save::load(&save.bytes()).unwrap();
-        let map = Map::read(reopened.section_bytes(FOG).unwrap()).unwrap();
-        assert_eq!(map.known, 888);
-        assert!(!map.present.contains(&data.extra));
-        assert!(!apply(&mut reopened, None, false).unwrap());
-        assert!(apply(&mut reopened, None, true).unwrap());
-        let after = Map::read(reopened.section_bytes(FOG).unwrap()).unwrap();
-        assert_eq!(after.order.strip_prefix(map.order.as_slice()), Some([Region { id: data.extra, kind: 1 }].as_slice()));
-    }
-    #[test]
-    fn all_boundaries_exclude_their_own_region_and_keep_existing_entries() {
-        let data = catalogue();
-        for (index, (region, _)) in data.names.iter().enumerate() {
-            let mut draft = sample();
-            assert!(apply(&mut draft, Some(index), true).unwrap());
-            let reopened = Save::load(&draft.bytes()).unwrap();
-            let map = Map::read(reopened.section_bytes(FOG).unwrap()).unwrap();
-            assert_eq!(map.order[0], Region { id: 42, kind: 1 });
-            assert!(!map.present.contains(region));
-            assert!(!map.present.contains(&data.extra));
-            assert_eq!(map.order.iter().filter(|r| r.kind == 2).count(), 51);
-            assert!(map.additions(Some(index), false).unwrap().is_empty());
-            assert!(map.known < 887 && map.known > 51);
-        }
-    }
-    #[test]
-    fn malformed_map_rejected_atomically() {
-        for list in [
-            "[{\"$0xbf2c8a79\":2,\"$0xbf2c8a79\":3,\"$0x9e96c714\":1}]".into(),
-            "[{\"$0xbf2c8a79\":2,\"$0x9e96c714\":3}]".into(),
-            "[{\"$0xbf2c8a79\":2,\"$0x9e96c714\":1},{\"$0xbf2c8a79\":2,\"$0x9e96c714\":1}]".into(),
-            format!(
-                "[{{\"$0xbf2c8a79\":{},\"$0x9e96c714\":1}}]",
-                catalogue().names[0].0
-            ),
-        ] {
-            let mut save = sample();
-            let doc = format!(
-                "{{\"$0x7a47cb05\":{{\"$0x6ac593ca\":{{\"$0x3521b964\":9,\"$0x31bfd061\":{list}}}}}}}"
-            );
-            save.replace_section(FOG, doc.into_bytes()).unwrap();
-            let before = save.bytes();
-            assert!(apply(&mut save, None, true).is_err());
-            assert_eq!(before, save.bytes());
+            reveal(&mut save, Choice::default()).unwrap();
+            let full = entries(&save);
+            assert!(full.starts_with(&list));
+            assert_eq!(full.len(), 888);
         }
     }
 
+    #[test]
+    fn revealed_or_unknown_regions_are_refused_without_changes() {
+        let (region, _) = atlas().names[3];
+        let list = format!(r#"[{{"$0xbf2c8a79":{region},"$0x9e96c714":2}}]"#);
+        let mut save = slot(section(9, &list));
+        let bytes = save.bytes();
+        for index in [3, 52, usize::MAX] {
+            assert!(reveal(&mut save, leave(index)).is_err());
+            assert_eq!(save.bytes(), bytes);
+        }
+    }
+
+    #[test]
+    fn extra_cell_is_opt_in_kept_and_never_counted() {
+        let extra = atlas().extra;
+        let mut save = slot(section(9, EMPTY));
+        assert_eq!(reveal(&mut save, Choice { leave: None, extra: true }), Ok(889));
+        assert!(entries(&save).contains(&Entry { id: extra, kind: CELL }));
+        let list = format!(r#"[{{"$0xbf2c8a79":{extra},"$0x9e96c714":1}}]"#);
+        let mut save = slot(section(9, &list));
+        assert_eq!(Explored::read(&save).unwrap().unwrap().progress(), (0, 888));
+        assert_eq!(reveal(&mut save, Choice::default()), Ok(888));
+        assert_eq!(entries(&save)[0].id, extra);
+    }
+
+    #[test]
+    fn malformed_maps_are_refused_without_changes() {
+        let region = atlas().names[0].0;
+        let entry = |id: u32, kind: u32| format!(r#"{{"$0xbf2c8a79":{id},"$0x9e96c714":{kind}}}"#);
+        let mut cases = vec![section(8, EMPTY), b"{}".to_vec(), br#"{"$0x7a47cb05":{}}"#.to_vec()];
+        for list in [
+            format!("[{},{}]", entry(42, 1), entry(42, 1)),
+            format!("[{}]", entry(42, 3)),
+            format!("[{}]", entry(region, 1)),
+            r#"[{"$0xbf2c8a79":42}]"#.into(),
+            r#"[{"$0xbf2c8a79":42,"$0x9e96c714":1,"x":0}]"#.into(),
+            r#"[{"$0xbf2c8a79":-1,"$0x9e96c714":1}]"#.into(),
+            r#"{}"#.into(),
+            r#"[],"x":0"#.into(),
+            r#"[],"$0x31bfd061":[]"#.into(),
+        ] {
+            cases.push(section(9, &list));
+        }
+        for body in cases {
+            let shown = String::from_utf8_lossy(&body).into_owned();
+            let mut save = slot(body);
+            let bytes = save.bytes();
+            assert!(reveal(&mut save, Choice::default()).is_err(), "{shown}");
+            assert_eq!(save.bytes(), bytes, "{shown}");
+        }
+        let mut none = Save::load(include_bytes!("../fixtures/world-story.jsav")).unwrap();
+        let bytes = none.bytes();
+        assert!(reveal(&mut none, Choice::default()).is_err());
+        assert_eq!(none.bytes(), bytes);
+    }
+
+    #[test]
+    fn draft_undo_restores_the_exact_slot() {
+        use crate::session::{Draft, Source};
+        let bytes: &'static [u8] = Box::leak(slot(section(9, MIXED)).bytes().into_boxed_slice());
+        let source = Source::sample("Map exploration", bytes).unwrap();
+        let mut draft = Draft::load(&source, 0).unwrap();
+        let before = draft.save.bytes();
+        reveal(&mut draft.save, leave(0)).unwrap();
+        draft.changed();
+        assert_ne!(draft.save.bytes(), before);
+        draft.undo().unwrap();
+        assert_eq!(draft.save.bytes(), before);
+    }
 }

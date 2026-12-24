@@ -40,6 +40,10 @@ impl Setup {
         if film::trial_available(car.model?,&car.words){Some(Self::Compact(id))}
         else if old==Some(id) && manufacturer::film_base(&car.words,car.model?).is_some(){
             Some(Self::Purchased(id))
+        } else if old.is_none() && film::trial::reviewed_basis(car.model?, &car.words).is_some() {
+            let trial = Self::Compact(id);
+            trial.preview(&car.words, car.model?, links).ok()?;
+            Some(trial)
         } else {None}
     }
     fn choice(self)->film::Choice{
@@ -655,13 +659,15 @@ impl Panel {
         let missing = current.iter().all(Option::is_none) && direct.is_none();
         let recovery = missing.then(|| manufacturer::missing_glass(v)).flatten();
         let starters=missing && v.model.is_some_and(|model|!film::pane_options(&v.words,model,&v.appearance[shop::TINT]).is_empty());
-        let has_sets = sets::available(v);
+        let has_sets = sets::available(v, overview);
         let trial=missing && v.model.is_some_and(|model|film::trial_available(model,&v.words));
         let purchased=missing && matches!(film::previous(&v.appearance[shop::TINT]),Ok(Some(_)))
             && v.model.is_some_and(|m|manufacturer::film_base(&v.words,m).is_some() || trial);
         let films_only=trial || purchased || direct.is_some() && v.model.is_some_and(|model|
             film::can_remove_trial(model,&v.words,&v.appearance[shop::TINT]));
-        if missing && recovery.is_none() && !starters && !has_sets && !films_only {
+        let reviewed_trial = missing && v.model.is_some_and(|model| film::trial::reviewed_basis(model, &v.words).is_some());
+        let importable_panes = missing && film::accepts_imported_panes(&v.words, &[]);
+        if missing && recovery.is_none() && !starters && !has_sets && !films_only && !reviewed_trial && !importable_panes {
                 if v.model.is_some_and(|model|!film::pane_options(&v.words,model,&[]).is_empty()){
                     ui.weak("The saved shop purchase conflicts with adding panes. Check Tint purchase before changing it.");
                 } else {
@@ -672,7 +678,9 @@ impl Panel {
         let pending = self.has_pending();
         if films_only { self.tab=Tab::Linked; }
         else if self.tab==Tab::Auto {
-            self.tab=if missing && recovery.is_none() && !starters {Tab::Sets}
+            self.tab=if missing && recovery.is_none() && !starters {
+                    if has_sets { Tab::Sets } else { Tab::Linked }
+                }
                 else if missing {Tab::Mix} else {Tab::Linked};
         }
         let enabled = enabled || pending;
@@ -710,7 +718,7 @@ impl Panel {
             if !missing && self.tab==Tab::Starters {self.tab=Tab::Mix;}
             if !has_sets && self.tab==Tab::Sets {self.tab=Tab::Mix;}
             if self.sets.pending() {
-                set_edit=self.sets.show(ui,save,v,enabled);
+                set_edit=self.sets.show(ui,save,v,overview,enabled);
                 return;
             }
             if self.tab==Tab::Linked && (!pending || self.experiment.pending()) {
@@ -749,7 +757,7 @@ impl Panel {
                 Tab::Auto => unreachable!("initial tab selected above"),
                 Tab::Sets => {
                     if self.has_pending() {ui.weak("Apply or discard your mix in Mix panes.");}
-                    else {set_edit=self.sets.show(ui,save,v,enabled);}
+                    else {set_edit=self.sets.show(ui,save,v,overview,enabled);}
                 }
                 Tab::Linked | Tab::Starters => {
                     if self.mixer.pair_pending() || self.staged.iter().any(Option::is_some) {
@@ -1010,6 +1018,24 @@ pub(super) fn tint_preview(word: u32) -> ([u8; 3], u8) {
     ([0; 3], 0)
 }
 
+/// What a shop film does to the front and rear windows, for a drawn sample.
+/// Smoke films save no level of their own, so theirs follow the order of their names.
+pub(super) fn film_sample(id: u32) -> [([u8; 3], u8); 2] {
+    if let Some((values, _)) = linked(id) {
+        return [tint_preview(values[0]), tint_preview(values[1])];
+    }
+    let hide = match shop::find(shop::TINT, id).map_or("", |p| p.name) {
+        "Light Smoke" => 80,
+        "Medium Smoke" => 118,
+        "Dark Smoke" => 156,
+        "Deep Smoke" => 184,
+        "Limo Tint" => 216,
+        "Blackout" => 246,
+        _ => 0,
+    };
+    [([5, 6, 12], hide); 2]
+}
+
 fn displayed_shade(word: u32) -> String {
     let glass = &WORDS[&word];
     if glass.observed {
@@ -1033,6 +1059,13 @@ fn shade_label(shade: Shade, observed: bool) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn every_shop_film_has_its_own_sample() {
+        let films: Vec<_> = shop::products().iter().filter(|p| p.slot == shop::TINT).collect();
+        let seen: std::collections::BTreeSet<_> = films.iter().map(|p| film_sample(p.id)).collect();
+        assert_eq!((films.len(), seen.len()), (20, 20));
+        assert!(seen.iter().flatten().all(|&(_, hide)| hide > 0));
+    }
+    #[test]
     fn glass_neighbors_are_preserved_without_assigning_pane_names() {
         let before = [Shade::Black(40).word(0), Shade::Black(20).word(1)];
         for key in RELATED {
@@ -1045,7 +1078,7 @@ mod tests {
             assert_eq!(mixed, [before[0], key, new]);
         }
         let counts = RELATED.map(|k| stock::glass_sources().filter(|(_, _, w)| w.contains(&k)).count());
-        assert_eq!(counts, [1, 11, 10, 335, 10, 26, 286]);
+        assert_eq!(counts, [1, 117, 83, 2321, 77, 241, 1851]);
     }
 
     #[test]
@@ -1061,8 +1094,11 @@ mod tests {
                 };
                 let id=shade.word(ch);
                 assert_eq!(id,shop::extend(seed,&token));
-                assert_eq!(observed.contains(&id),WORDS[&id].observed);
-                counts[ch]+=usize::from(observed.contains(&id));
+                assert_eq!(ch, WORDS[&id].ch);
+                if WORDS[&id].observed {
+                    assert!(observed.contains(&id), "Prior verified shade {id:08X} missing from native sources");
+                    counts[ch] += 1;
+                }
             }
         }
         assert_eq!(counts,[19,19,18]);
@@ -1190,11 +1226,30 @@ mod tests {
     }
 
     #[test]
-    fn factory_glass_groups_cover_418_of_525_builds() {
+    fn factory_glass_groups_preserve_every_native_source_and_pane_role() {
         let groups = factory_presets();
-        assert_eq!(stock::glass_sources().count(), 525);
-        assert_eq!(groups.values().map(Vec::len).sum::<usize>(), 418);
-        assert_eq!(groups.len(), 48);
+        assert_eq!(stock::glass_sources().count(), 3791);
+        let mut expected = BTreeMap::new();
+        for (model, title, words) in stock::glass_sources() {
+            let mut positions = [Vec::new(), Vec::new(), Vec::new()];
+            for word in words.iter().copied() {
+                if let Some(word_info) = WORDS.get(&word) {
+                    positions[word_info.ch].push(word);
+                }
+            }
+            if let [[front], [rear], [third]] = positions.each_ref().map(Vec::as_slice)
+                && indices(words).is_ok()
+            {
+                expected.entry([*front, *rear, *third]).or_insert_with(Vec::new).push((title, model));
+            }
+        }
+        assert_eq!(groups.values().map(Vec::len).sum::<usize>(), expected.values().map(Vec::len).sum::<usize>());
+        assert_eq!(groups.len(), expected.len());
+        for (roles, mut sources) in expected {
+            sources.sort_unstable();
+            let actual: Vec<_> = groups[&roles].iter().map(|source| (source.title, source.model)).collect();
+            assert_eq!(actual, sources);
+        }
         for (&words, sources) in groups {
             assert!(!sources.is_empty());
             assert_eq!(pane_words(&words).unwrap(), words.map(Some));
@@ -1207,3 +1262,7 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+#[path = "tint_oracle.rs"]
+pub(in crate::garage::equipment) mod tint_oracle;

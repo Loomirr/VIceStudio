@@ -52,6 +52,10 @@ const OPTIONS: [Throwable; 4] = [
     },
 ];
 
+pub(super) fn contains(item: u32) -> bool {
+    OPTIONS.iter().any(|choice| game_hash(choice.spec) == item)
+}
+
 struct Inventory<'a> {
     armory: Armory,
     root: String,
@@ -274,6 +278,29 @@ pub(in crate::armory) struct Panel {
     message: String,
 }
 
+fn tile(ui: &mut egui::Ui, width: f32, choice: &Throwable, line: &str, on: bool) -> egui::Response {
+    use studio_ui::{self as skin, ICE, MUTED, WHITE};
+    let (r, response) = ui.allocate_exact_size(egui::vec2(width, 178.), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, choice.name));
+    let lit = skin::glow(ui.ctx(), response.id.with("lit"), response.hovered() || response.has_focus());
+    if on {
+        ui.painter().add(skin::gradient_box(r.expand(1.5), 12.5));
+    }
+    ui.painter().rect_filled(r, 11, egui::Color32::from_rgb(18, 25, 40).lerp_to_gamma(skin::ACTIVE, if on { 0.6 } else { lit }));
+    if !on {
+        ui.painter().rect_stroke(r, 11, egui::Stroke::new(1., skin::EDGE.lerp_to_gamma(ICE, lit)), egui::StrokeKind::Inside);
+    }
+    let picture = egui::Rect::from_min_max(r.min + egui::vec2(14., 12.), r.max - egui::vec2(14., 58.));
+    let p = ui.painter_at(r.shrink(1.));
+    skin::haze(&p, picture.center(), picture.size() * egui::vec2(0.5, 0.8), ICE.gamma_multiply(0.14));
+    if super::smith::weapon_art(&p, game_hash(choice.spec), picture.scale_from_center(1. + 0.05 * lit), 1.2).is_none() {
+        skin::icon(&p, picture.center(), skin::Icon::Target, ICE);
+    }
+    p.text(r.left_bottom() + egui::vec2(15., -31.), egui::Align2::LEFT_BOTTOM, choice.name, skin::display(16.), WHITE);
+    p.text(r.left_bottom() + egui::vec2(15., -12.), egui::Align2::LEFT_BOTTOM, line, egui::FontId::proportional(12.5), MUTED);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 impl Panel {
     fn refresh(&mut self, save: &Save, owner: usize) {
         if self
@@ -341,7 +368,14 @@ impl Panel {
         let old = self.selected;
         let rows = &self.cached.as_ref().unwrap().2;
         ui.add_enabled_ui(!self.has_pending(), |ui| {
+            let columns = if ui.available_width() >= 760. { 4 } else { 2 };
+            let gap = 10.;
+            let width = (ui.available_width() - 4. - gap * (columns - 1) as f32) / columns as f32;
+            egui::Grid::new("throwables").spacing([gap, gap]).show(ui, |ui| {
             for (index, choice) in OPTIONS.iter().enumerate() {
+                if index > 0 && index % columns == 0 {
+                    ui.end_row();
+                }
                 let subtitle = match rows[index] {
                     Ok(Status {
                         weapon: Some(_),
@@ -358,18 +392,11 @@ impl Panel {
                     Ok(_) => "Not carried".into(),
                     Err(_) => "Save layout unverified".into(),
                 };
-                if studio_ui::record_row(
-                    ui,
-                    choice.name,
-                    &subtitle,
-                    studio_ui::Icon::Target,
-                    self.selected == index,
-                )
-                .clicked()
-                {
+                if tile(ui, width, choice, &subtitle, self.selected == index).clicked() {
                     self.selected = index;
                 }
             }
+            });
         });
         if old != self.selected {
             self.choose_count(&rows[self.selected].clone());
@@ -386,6 +413,7 @@ impl Panel {
         ui.add_space(10.0);
         let mut action = None;
         studio_ui::surface(13).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.heading(choice.name);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Count");

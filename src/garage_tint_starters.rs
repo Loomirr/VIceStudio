@@ -9,11 +9,18 @@ mod tests;
 pub(in crate::garage::equipment::tint) struct Starter {
     pub(in crate::garage::equipment::tint) name: &'static str,
     parts: [u32; 3],
+    imported_for: Option<u32>,
+    imported_group: Option<[u32; 5]>,
 }
 
-fn catalogue() -> &'static HashMap<u32, Vec<Starter>> {
-    static DATA: LazyLock<HashMap<u32, Vec<Starter>>> = LazyLock::new(|| {
-        let mut found: HashMap<u32, Vec<Starter>> = HashMap::new();
+struct Catalogues {
+    shades: HashMap<u32, Vec<Starter>>,
+    ordered: HashMap<u32, Vec<Starter>>,
+}
+
+fn catalogue() -> &'static Catalogues {
+    static DATA: LazyLock<Catalogues> = LazyLock::new(|| {
+        let mut found = Catalogues { shades: HashMap::new(), ordered: HashMap::new() };
         for (model, name, source) in stock::glass_sources() {
             if direct(source).is_some() || group_sites(source).is_err() {
                 continue;
@@ -33,12 +40,16 @@ fn catalogue() -> &'static HashMap<u32, Vec<Starter>> {
             else {
                 continue;
             };
-            let options = found.entry(model).or_default();
+            let ordered = found.ordered.entry(model).or_default();
+            if !ordered.iter().any(|entry| entry.parts == parts) {
+                ordered.push(Starter { name, parts, imported_for: None, imported_group: None });
+            }
+            let options = found.shades.entry(model).or_default();
             if !options
                 .iter()
                 .any(|s| pane_words(&s.parts).ok() == Some(panes))
             {
-                options.push(Starter { name, parts });
+                options.push(Starter { name, parts, imported_for: None, imported_group: None });
             }
         }
         found
@@ -51,40 +62,75 @@ pub(in crate::garage::equipment::tint) fn choices(
     model: u32,
     links: &[u32],
 ) -> &'static [Starter] {
-    if words.is_empty() {
-        return &[];
-    }
-    let Ok([None, None, None, d, e]) = indices(words) else {
-        return &[];
-    };
+    choices_from(words, model, links, &catalogue().shades)
+}
+
+pub(in crate::garage::equipment::tint) fn ordered_choices(words: &[u32], model: u32, links: &[u32]) -> &'static [Starter] {
+    choices_from(words, model, links, &catalogue().ordered)
+}
+
+fn choices_from(words: &[u32], model: u32, links: &[u32], choices: &'static HashMap<u32, Vec<Starter>>) -> &'static [Starter] {
+    if accepts_start(words, links) { choices.get(&model).map_or(&[], Vec::as_slice) } else { &[] }
+}
+
+pub(in crate::garage::equipment::tint) fn accepts_start(words: &[u32], links: &[u32]) -> bool {
+    if words.is_empty() { return false; }
+    let Ok([None, None, None, d, e]) = indices(words) else { return false; };
     if d.is_some_and(|i| words[i] != PAIRS[0][0]) || e.is_some_and(|i| words[i] != PAIRS[0][1]) {
-        return &[];
+        return false;
     }
     let mut films = words.iter().filter_map(|w| direct(&[*w]));
     let current = films.next();
     if films.next().is_some()
         || (!links.is_empty() && !matches!(links,[id] if current.is_some_and(|p|p.id==*id)))
     {
-        return &[];
+        return false;
     }
-    catalogue().get(&model).map_or(&[], Vec::as_slice)
+    true
 }
 
 impl Starter {
+    pub(in crate::garage::equipment::tint) fn configured(model: u32, path: &std::path::Path) -> Result<Self, String> {
+        let words = stock::packed_source(path, model)?;
+        let parts: [u32; 3] = words.iter().copied().filter(|word| WORDS.contains_key(word)).collect::<Vec<_>>()
+            .try_into().map_err(|_| "Choose a same-model configuration containing three pane values.")?;
+        if !matches!(pane_words(&parts), Ok([Some(_), Some(_), Some(_)])) {
+            return Err("Choose a configuration with one value for each pane.".into());
+        }
+        let group: Vec<_> = words.into_iter().filter(|word| WORDS.contains_key(word)
+            || PAIRS.iter().flatten().any(|pair_word| pair_word == word)).collect();
+        let imported_group = match indices(&group)? {
+            [Some(_), Some(_), Some(_), Some(a), Some(b)] if PAIRS.contains(&[group[a], group[b]]) => {
+                Some(group.try_into().map_err(|_| "The imported glass group is incomplete.")?)
+            }
+            [Some(_), Some(_), Some(_), None, None] => None,
+            _ => return Err("Choose a complete linked pair or a pane-only configuration.".into()),
+        };
+        Ok(Self { name: "Imported configuration", parts, imported_for: Some(model), imported_group })
+    }
+
     pub(in crate::garage::equipment::tint) fn assemble(
         self,
         words: &[u32],
         model: u32,
         links: &[u32],
     ) -> Result<Vec<u32>, String> {
-        if !choices(words, model, links).contains(&self) {
+        let valid = if let Some(owner) = self.imported_for {
+            model == owner && accepts_start(words, links)
+        } else {
+            ordered_choices(words, model, links).contains(&self)
+        };
+        if !valid {
             return Err("This vehicle no longer matches the pane preview.".into());
         }
+        let include_pair = matches!(indices(words)?, [None, None, None, None, None]);
+        let group = self.imported_group.as_ref().filter(|_| include_pair)
+            .map_or(self.parts.as_slice(), |group| group.as_slice());
         let mut next = words.to_vec();
         if let Some(at) = words.iter().position(|w| direct(&[*w]).is_some()) {
-            next.splice(at..=at, self.parts);
+            next.splice(at..=at, group.iter().copied());
         } else {
-            next.extend(self.parts);
+            next.extend_from_slice(group);
         }
         if next.len() > 65535
             || direct(&next).is_some()

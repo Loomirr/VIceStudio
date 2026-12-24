@@ -521,7 +521,7 @@ fn preserves_known_parts(
             || paint::trim_name(word).is_some()
             || colorways::label(word).is_some()
             || word == paint::CHASSIS_PAINT_WORD
-            || crate::garage::mounts::record_word_name(word).is_some()
+            || crate::garage::mounts::physical_part(word)
     };
     before.iter().filter(known).eq(after.iter().filter(known))
 }

@@ -1,5 +1,4 @@
 //! Named story outfits in the PlayerAppearance section. An edit changes one record.
-//! Format reference: Save Garage 1.52.0, outfits.py, equip.py and wearstates.py.
 use crate::save::Save;
 pub(crate) use clothing::item_unlock;
 use serde_json::{Value, json};
@@ -113,10 +112,16 @@ fn story_titles() -> &'static BTreeMap<u32, &'static str> {
 // Only the named costume menu uses this rule. Ordinary story looks carry
 // their own inventory requirements.
 fn costume_requirements(owner: Owner, pieces: &[Piece], roster: &[u32]) -> Vec<u32> {
+    // Keep the Police duty shirt on the owned-only route for costume edits.
+    // This is an editor safeguard for the registered uniform, not a story unlock.
+    const DUTY_SHIRT: u32 = 0x2432_3a74;
     let garments = clothing::catalogue();
     assert!(roster.iter().all(|id| pieces.iter().any(|p| p.garment == *id)));
     pieces.iter().map(|p| p.garment)
-        .filter(|id| roster.contains(id) || garments.get(id).is_some_and(|g| g.fits(owner)))
+        .filter(|id| roster.contains(id) || garments.get(id).is_some_and(|g| g.fits(owner) && (
+            !g.unclassified() || (owner == Owner::Jason && *id == DUTY_SHIRT)
+            || presets().iter().any(|p| p.owner == owner && p.required.contains(id))
+        )))
         .collect()
 }
 
@@ -559,6 +564,7 @@ impl Wardrobe {
                 })
             })
             .or_else(|| costume_picker::find(self.owner, outfit))
+            .or_else(|| mascot::variation(self.owner, outfit))
     }
 }
 
@@ -605,7 +611,7 @@ mod tests {
         assert_eq!(costume_requirements(Owner::Lucia, &pieces, &shared), shared);
         // The hoop earring belongs to the roster and is outside the clothing menu.
         let hoop = Piece { garment: 0x4f4a1246, state: 0x44e21c90 };
-        assert!(clothing::catalogue().get(&hoop.garment).is_none());
+        assert!(clothing::catalogue()[&hoop.garment].unclassified());
         assert_eq!(costume_requirements(Owner::Lucia, &[hoop], &[0x4f4a1246]), [0x4f4a1246]);
     }
 
@@ -613,7 +619,7 @@ mod tests {
     fn gallery_shortcuts_only_authorize_complete_native_profiles() {
         let mut unique = BTreeSet::new();
         for p in gallery_costumes() {
-            assert!(unique.insert((p.owner, p.outfit.pieces.clone())));
+            assert!(unique.insert((p.owner, p.outfit.pieces.clone(), p.outfit.label)), "{} {}", p.id, p.name);
             let v = costume_picker::find(p.owner, &p.outfit).unwrap();
             assert_eq!(p.required, v.required);
             let mut invalid = p.outfit.clone();
@@ -626,7 +632,7 @@ mod tests {
             invalid.label = 0;
             assert!(costume_picker::find(p.owner, &invalid).is_none());
         }
-        assert_eq!(unique.len(), 49);
+        assert_eq!(unique.len(), 2623);
     }
 
     #[test]
@@ -675,7 +681,7 @@ mod tests {
             let target = view.slots.iter().find(|s| s.key != view.active && !s.record.empty())
                 .or_else(|| view.slots.iter().find(|s| s.key != view.active)).unwrap();
             for preset in gallery_costumes().filter(|p| p.owner == owner) {
-                assert!(checked.insert(preset.id));
+                assert!(checked.insert((preset.id, preset.outfit.label)));
                 let mut edit = original.clone();
                 let outcome = view.apply(&mut edit, target.key, &target.record, &preset.outfit);
                 if let Some(missing) = preset.required.iter().find(|id| !view.owned.contains_key(id)) {
@@ -689,9 +695,8 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked.len(), 49);
-        assert_eq!(written, 23);
-        eprintln!("Special looks {written} reopened, {} missing ownership", 49 - written);
+        assert_eq!((checked.len(), written), (2623, 243));
+        eprintln!("Special looks {written} reopened, {} missing ownership", checked.len() - written);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::{
 type Stamp = (u64, SystemTime);
 #[cfg(windows)]
 #[path = "garlic_direct.rs"]
-mod direct;
+pub(super) mod direct;
 fn list(dir: &Path, target: &str) -> Result<BTreeMap<PathBuf, Stamp>, String> {
     if !library::plain_dir(dir) {
         return Err("Select a VIce saves folder in Settings first.".into());

@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn stitch_catalogue() {
     let data = catalogue();
@@ -50,7 +51,7 @@ fn stitch_catalogue() {
     assert_eq!(options.len(), 172);
     let mut present = 0;
     let mut conflict = 0;
-    for (_, _, words) in stock::glass_sources() {
+    for (_, _, words) in stock::legacy_appearance_sources() {
         let n = words
             .iter()
             .filter(|w| data.threads.contains_key(w))

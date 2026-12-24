@@ -193,11 +193,13 @@ impl Panel {
         Ok(())
     }
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> Result<bool, String> {
-        ui.heading("Tattoos");
+        use crate::studio_ui as skin;
         let previous = self.owner;
         ui.horizontal_wrapped(|ui| {
             for (i, name) in ["Lucia", "Jason"].iter().enumerate() {
-                ui.selectable_value(&mut self.owner, i, *name);
+                if skin::pill(ui, self.owner == i, name, "").clicked() {
+                    self.owner = i;
+                }
             }
         });
         if previous != self.owner {
@@ -211,12 +213,6 @@ impl Panel {
                 .section_json(INVENTORY)
                 .and_then(|inv| Snapshot::read(&inv, &save.section_json(APPEARANCE)?, self.owner));
             self.cached = Some((save.revision(), self.owner, read));
-        }
-        if ui.button("Learn tattoos from another slot…").on_hover_text("Read this character’s owned tattoos that appear in every populated story look in a single-slot export.").clicked()
-          && let Some(path)=rfd::FileDialog::new().set_title("Choose one readable story slot or single-slot ZIP").pick_file() {
-            if let Err(e) = self.learn(&path) {
-                self.message = e;
-            }
         }
         if !self.message.is_empty() {
             ui.weak(&self.message);
@@ -235,15 +231,15 @@ impl Panel {
             .collect();
         ids.extend(&self.learned[self.owner]);
         ids.extend(&state.owned);
-        ui.label(format!(
-            "{} owned · {} known for {}",
-            state.owned.len(),
-            ids.len(),
-            ["Lucia", "Jason"][self.owner]
-        ));
+        let known = ids.len();
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search tattoos"));
-            ui.checkbox(&mut self.only_owned, "Owned only");
+            skin::search_field(ui, &mut self.search, "Search tattoos, shops or body parts", 330.);
+            if skin::pill(ui, !self.only_owned, "All", &known.to_string()).clicked() {
+                self.only_owned = false;
+            }
+            if skin::pill(ui, self.only_owned, "Owned", &state.owned.len().to_string()).clicked() {
+                self.only_owned = true;
+            }
         });
         let term = self.search.trim().to_lowercase();
         let mut options: Vec<_> = ids
@@ -268,40 +264,37 @@ impl Panel {
             .collect();
         options.sort();
         if options.is_empty() {
-            ui.weak("No matching designs.");
+            skin::empty(ui, skin::Icon::Search, "No matching tattoos", "Try another word or show all of them.");
             return Ok(false);
         }
         if !options.iter().any(|x| Some(x.2) == self.selected) {
             self.selected = Some(options[0].2);
         }
-        let current = self.selected.unwrap();
-        egui::ComboBox::from_id_salt("tattoo_design")
-            .selected_text(title(current))
-            .width(280.0_f32.min(ui.available_width()))
-            .show_ui(ui, |ui| {
-                for (unowned, name, id) in &options {
-                    let suffix = if *unowned { "" } else { " · owned" };
-                    let variant = DESIGNS
-                        .get(id)
-                        .filter(|d| !d.style.is_empty())
-                        .map_or(String::new(), |d| format!(" · {}", d.style));
-                    ui.selectable_value(
-                        &mut self.selected,
-                        Some(*id),
-                        format!("{name}{variant}{suffix} · {id:08X}"),
-                    );
-                }
-            });
+        let room = (ui.available_height() - 178.).clamp(120., 470.);
+        skin::tile_grid(ui, ("tattoo-designs", self.owner), options.len(), 236., skin::CHOICE_HEIGHT, room, |ui, i, width| {
+            let (unowned, name, id) = &options[i];
+            let design = DESIGNS.get(id);
+            let zone = design.and_then(|d| d.location).map_or("", |(_, _, zone)| zone);
+            let style = design.map_or("", |d| d.style);
+            let detail: Vec<_> = [zone, style].into_iter().filter(|s| !s.is_empty()).collect();
+            let detail = if detail.is_empty() { format!("{id:08X}") } else { detail.join(" · ") };
+            let mark = if *unowned { "" } else { "Owned" };
+            if skin::choice_tile(ui, width, name, &detail, mark, self.selected == Some(*id)).on_hover_text(format!("{id:08X}")).clicked() {
+                self.selected = Some(*id);
+            }
+        });
+        ui.add_space(6.);
         let item = self.selected.unwrap();
         let (owned, worn) = state.state(item);
         let total = state.population();
+        ui.label(egui::RichText::new(title(item)).font(skin::display(18.)).color(skin::WHITE));
         if let Some((key, shop, zone)) = DESIGNS.get(&item).and_then(|d| d.location) {
             let parts: Vec<_> = [zone, shop].into_iter().filter(|s| !s.is_empty()).collect();
             let mut caption = parts.join(" · ");
             if let Some((_, variant)) = key.rsplit_once('_') {
                 caption.push_str(&format!(" · variant {variant}"));
             }
-            ui.label(caption);
+            ui.colored_label(skin::ICE, caption);
         }
         let evidence = if owned {
             "Read from this character’s wardrobe"
@@ -315,30 +308,30 @@ impl Panel {
                 _ => "Recorded in the edited-save catalogue",
             }
         };
-        ui.label(format!(
+        ui.weak(format!(
             "{evidence} · present in {worn} of {total} populated looks"
         ));
-        if ui
-            .add_enabled(
-                !owned || worn != total,
-                egui::Button::new("Apply tattoo to draft"),
-            )
-            .clicked()
-        {
-            return Ok(self.apply_selection(save, item, true));
-        }
         let locked = state.elsewhere.contains(&item);
-        if ui
-            .add_enabled(
-                (owned || worn != 0) && !locked,
-                egui::Button::new("Remove tattoo from draft"),
-            )
-            .on_disabled_hover_text(
-                "Another saved look or outfit references this item.",
-            )
-            .clicked()
-        {
-            return Ok(self.apply_selection(save, item, false));
+        let (mut add, mut remove) = (false, false);
+        let mut learn = None;
+        ui.horizontal_wrapped(|ui| {
+            add = ui.add_enabled(!owned || worn != total, skin::primary("Apply tattoo to draft")).clicked();
+            remove = ui
+                .add_enabled((owned || worn != 0) && !locked, egui::Button::new("Remove tattoo from draft"))
+                .on_disabled_hover_text("Another saved look or outfit references this item.")
+                .clicked();
+            if ui.button("Learn tattoos from another slot…").on_hover_text("Read this character’s owned tattoos that appear in every populated story look in a single-slot export.").clicked() {
+                learn = rfd::FileDialog::new().set_title("Choose one readable story slot or single-slot ZIP").pick_file();
+            }
+        });
+        if let Some(path) = learn {
+            if let Err(e) = self.learn(&path) {
+                self.message = e;
+            }
+            return Ok(false);
+        }
+        if add || remove {
+            return Ok(self.apply_selection(save, item, add));
         }
         Ok(false)
     }

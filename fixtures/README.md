@@ -12,9 +12,10 @@ Run `python -B tools/check_examples.py` from the project root. It builds the exa
 | Character | character_examples | Capacity, skills, relationship and physique |
 | Inventory | armory_examples | Game inventory, discovery and an expected inventory document |
 | Appearance, statistics, world and completion | more_examples | Synthetic slot state, linked counters, timers, contacts and progress |
+| Practice loadout, looks and story | write_armory_sample and write_appearance_sample tests, private generator | Built from the fixtures above with made-up progress |
 
 The ZIP contains two distinct Caught Slipping slots with separate metadata, stamped 21:06 and 21:07 Eastern on December 6, 2026. Export tests compare the untouched sibling.
 
 [Garage fixture details](../tools/garage_examples/README.md) explain the independent edit digests. The separate `garage-build-digests.json` freezes three VIce output hashes for each of 75 stock builds and seven replacements. These snapshots catch changes to VIce’s own output.
 
-Earlier releases used test material from [Save Garage by NotHGM](https://github.com/NotHGM/save-garage). See [Credits](../CREDITS.md) and [Notice](../NOTICE) for the project’s remaining sources.
+See [Credits](../CREDITS.md) and [Notice](../NOTICE) for the project’s sources.

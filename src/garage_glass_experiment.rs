@@ -25,10 +25,18 @@ impl Edit {
 // Two actual three-word factory runs, with different serialized orders.
 // Do not copy neighboring parts or assign the donor's model to the target.
 const EXAMPLES: [&str; 2] = ["'79 Youga XL", "Hauler"];
+const NATIVE_EXAMPLES: [(u32, u32, u32); 2] = [
+    (0x1779bdf3, 0x3c77d337, 0x15d40ed3),
+    (0x5a82f9ae, 0xd05ceb56, 0x063350f7),
+];
 fn template(which: usize) -> Option<[u32; 3]> {
     static TEMPLATES: LazyLock<[Option<[u32; 3]>; 2]> = LazyLock::new(|| {
         std::array::from_fn(|i| {
-            let (_, _, w) = stock::glass_sources().find(|(_, title, _)| *title == EXAMPLES[i])?;
+            let (model, spec, configuration) = NATIVE_EXAMPLES[i];
+            let mut candidates = stock::native_trial_layouts().filter(|&(owner, base, key, _)|
+                (owner, base, key) == (model, spec, configuration));
+            let (_, _, _, w) = candidates.next()?;
+            if candidates.next().is_some() { return None; }
             let at = trio(w)?;
             w[at..at + 3].try_into().ok()
         })
@@ -106,8 +114,8 @@ impl Plan {
             }
             let mut rest = w.clone();
             rest.drain(at..at + 3);
-            if !film::trial_available(model, &rest)
-                || (at < rest.len() && !film::trial_available(model, &rest[..at]))
+            if film::trial::reviewed_basis(model, &rest).is_none()
+                || !film::trial::verified_trial_tail(model, &rest, at)
                 || paint_context(w)? != rest
             {
                 return None;
@@ -121,7 +129,7 @@ impl Plan {
                     at,
                 )
             } else {
-                if !links.is_empty() || !film::trial_available(model, w) {
+                if !links.is_empty() || film::trial::reviewed_basis(model, w).is_none() {
                     return None;
                 }
                 (w.clone(), w.len())

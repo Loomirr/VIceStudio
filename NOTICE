@@ -1,6 +1,11 @@
 VIce Studio by Loomirr
 
 See LICENSE for the project license and CREDITS.md for sources and authors.
-The original upstream terms and attribution are preserved in notices/Save-Garage/NOTICE.
-Include that file with every distribution containing the covered material.
+Third-party notices are in notices/, THIRD-PARTY.txt and assets/garage-hash-index-LICENSE.txt.
 Artwork credits are in assets/IMAGE-CREDITS.md.
+
+Xbox cloud prototype and independent rewrite by Hawkloon. The private editor adds a UI bridge. Live account transfer has not been verified.
+
+Earlier versions of VIce Studio were a modified version of Save Garage.
+Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
+The original terms are preserved in notices/Save-Garage/NOTICE. NotHGM doesn't maintain, review or support VIce Studio.

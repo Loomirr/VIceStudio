@@ -306,7 +306,10 @@ fn native_model_options_keep_their_order() {
 
 fn catalogue() -> &'static Catalogue {
     static DATA: OnceLock<Catalogue> = OnceLock::new();
-    DATA.get_or_init(|| {
+    DATA.get_or_init(|| catalogue_with_livery(stock::ordinary_livery_sources()))
+}
+
+fn catalogue_with_livery(sources: impl Iterator<Item = (u32, &'static str, &'static [u32], Option<u32>, bool)>) -> Catalogue {
         let mut data = base_catalogue();
         #[derive(Deserialize)]
         struct Shop {
@@ -321,11 +324,11 @@ fn catalogue() -> &'static Catalogue {
             .flat_map(|def| def.options.iter().chain(&def.stock)).copied().collect();
         data.items = shop.items.into_iter().filter(|(id, _)|
             fitted.contains(id) || data.loose.contains_key(id)).collect();
-        data.names = shop.names.into_iter().filter(|(id, _)| fitted.contains(id)).collect();
+        data.names = shop.names.into_iter().filter(|(id, _)| data.items.contains_key(id)).collect();
         fittings::extend(&mut data);
         stitching::resolve(&mut data);
         materials::resolve(&mut data);
-        livery::resolve(&mut data);
+        livery::resolve_sources(&mut data, sources);
         lights::resolve(&mut data);
         roof::resolve(&mut data);
         // Two map strings collide with vehicle hashes. The livery's model,
@@ -335,7 +338,6 @@ fn catalogue() -> &'static Catalogue {
             data.names.entry(0x666d1064).or_insert_with(|| "Shifter livery".into());
         }
         data
-    })
 }
 
 pub(super) fn definitions(model: u32) -> &'static [Definition] {
@@ -373,7 +375,7 @@ impl Definition {
 
     fn ordinary_saved(&self, word: u32) -> bool {
         self.options.contains(&word) || catalogue().loose.get(&word) == Some(&self.kind)
-            || (self.wraps() && shared_livery::item(word).is_some())
+            || (self.wraps() && (shared_livery::item(word).is_some() || self.factory_only(word).is_some()))
     }
     pub(super) fn label(&self) -> &'static str {
         &catalogue().slots[self.kind].1

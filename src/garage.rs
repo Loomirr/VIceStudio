@@ -1,4 +1,5 @@
-//! Parked vehicle inventory and record layout documented by Save Garage 1.52.0.
+//! Parked vehicle inventory and record layout. Header constants and the CRC-32 of the raw
+//! record were checked against parked cars in game-written saves.
 //! A performance part is represented in both the vehicle record and the owner's inventory.
 use crate::{
     catalog,
@@ -20,8 +21,12 @@ mod shared_livery;
 mod equipment;
 #[cfg(feature="ui-capture")]
 pub(crate) use equipment::preview_added_film;
+#[path = "garage_condition.rs"]
+mod condition;
 #[path = "garage_mounts.rs"]
 mod mounts;
+#[path = "garage_power.rs"]
+mod power;
 #[path = "garage_paint.rs"]
 pub(crate) mod paint;
 #[path = "garage_part_panel.rs"]
@@ -629,6 +634,20 @@ struct Car {
     body: Vec<body::Installed>,
     tracker: tracker::Tracker,
 }
+fn base_ratings(name: &str) -> Option<[f32; 5]> {
+    static SCORES: OnceLock<HashMap<String, [f32; 5]>> = OnceLock::new();
+    SCORES.get_or_init(|| serde_json::from_str(include_str!("../assets/vehicle-base-ratings.json"))
+        .expect("vehicle base ratings")).get(name).copied()
+}
+
+#[test]
+fn base_scores_match_the_vehicle_menu() {
+    let scores = base_ratings("baller8").unwrap();
+    assert_eq!(scores.map(|n| (10. * n).round() as u16), [53,64,42,50,30]);
+    assert_eq!(base_ratings("italirsx").unwrap()[0],7.5);
+    assert!(base_ratings("unknown").is_none());
+}
+
 fn garage(save: &Save) -> Result<(Inventory, Vec<Car>), String> {
     let inv = Inventory::parse(save)?;
     let section = save.section_json(VEH)?;
@@ -900,9 +919,55 @@ enum Mode {
     #[default]
     Customize,
     Upgrades,
+    Condition,
     Parts,
     Replace,
     Inspect,
+}
+/// A 22-point line drawing for each garage tool.
+fn tool_icon(p: &egui::Painter, c: egui::Pos2, mode: Mode, color: egui::Color32) {
+    use egui::{Shape, Stroke, vec2};
+    let pen = Stroke::new(1.6, color);
+    let at = |x: f32, y: f32| c + vec2(x, y);
+    let line = |points: &[(f32, f32)]| { p.add(Shape::line(points.iter().map(|q| at(q.0, q.1)).collect(), pen)); };
+    match mode {
+        Mode::Customize => {
+            // A paint drop.
+            let mut drop = vec![at(0., -11.)];
+            for i in 0..=14 {
+                let a = -0.52 + (std::f32::consts::PI + 1.04) * i as f32 / 14.;
+                drop.push(at(7.2 * a.cos(), 3.2 + 7.2 * a.sin()));
+            }
+            p.add(Shape::closed_line(drop, pen));
+        }
+        Mode::Parts => {
+            p.circle_stroke(c, 9.4, pen);
+            p.circle_stroke(c, 2.6, pen);
+            for i in 0..5 {
+                let d = egui::Vec2::angled(std::f32::consts::TAU * i as f32 / 5. - std::f32::consts::FRAC_PI_2);
+                p.line_segment([c + d * 3.8, c + d * 9.], pen);
+            }
+        }
+        Mode::Upgrades => {
+            let arc: Vec<_> = (0..=18).map(|i| at(0., 4.) + egui::Vec2::angled(std::f32::consts::PI * (0.92 + 1.16 * i as f32 / 18.)) * 11.).collect();
+            p.add(Shape::line(arc, pen));
+            line(&[(0., 4.), (5.5, -2.5)]);
+            p.circle_filled(at(0., 4.), 2., color);
+        }
+        Mode::Condition => {
+            p.rect_stroke(egui::Rect::from_center_size(c, vec2(22., 13.)), 3, pen, egui::StrokeKind::Inside);
+            line(&[(-6., 0.), (-1.5, 0.)]);
+            line(&[(2., 0.), (6., 0.)]);
+        }
+        Mode::Replace => {
+            line(&[(-10., -4.), (9., -4.), (5., -8.)]);
+            line(&[(10., 4.), (-9., 4.), (-5., 8.)]);
+        }
+        Mode::Inspect => {
+            p.circle_stroke(at(-2., -2.), 6.8, pen);
+            line(&[(3., 3.), (9.5, 9.5)]);
+        }
+    }
 }
 #[derive(Clone, Copy)]
 enum PartEdit {
@@ -920,10 +985,33 @@ enum PaintTask {
     Studio, Body, Glass, Layers, Presets, Records,
 }
 
+/// Which cars the row at the bottom shows.
+#[derive(Default, Clone, Copy, PartialEq, Hash)]
+enum CarRow {
+    #[default]
+    All,
+    Parked,
+    Elsewhere,
+    Repair,
+}
+
+/// The pages the side menu can open directly.
+#[derive(Clone, Copy)]
+pub(crate) enum Tool {
+    Paint,
+    Parts,
+    Performance,
+    Condition,
+}
+
 #[derive(Default)]
 pub struct GaragePanel {
+    document: Option<u64>,
     paint_task: PaintTask,
     mode: Mode,
+    condition: condition::Panel,
+    /// The wide layout shows the tools as icons beside the car.
+    rail: bool,
     replacement: stock::ReplacePanel,
     revision: u64,
     cars: Vec<Car>,
@@ -935,6 +1023,7 @@ pub struct GaragePanel {
     baseline: Option<std::collections::HashMap<u64, (Vec<u8>, [Part; 3])>>,
     vehicle_filter: String,
     stored_list: bool,
+    row: CarRow,
     part_panel: part_panel::Panel,
     pending_part: Option<PartEdit>,
     paint_panel: paint::Panel,
@@ -986,6 +1075,44 @@ fn choose_car(
     });
 }
 impl GaragePanel {
+    pub(crate) fn open_tool(&mut self, tool: Tool) {
+        self.mode = match tool {
+            Tool::Paint => Mode::Customize,
+            Tool::Parts => Mode::Parts,
+            Tool::Performance => Mode::Upgrades,
+            Tool::Condition => {
+                // Go to a car that needs it, when there is one.
+                if let Some(worn) = self.equipment.worn().next() {
+                    self.selected = Some(worn);
+                }
+                Mode::Condition
+            }
+        };
+    }
+    pub(crate) fn needs_repair(&mut self, save: &Save) -> usize {
+        self.refresh_cars(save);
+        self.equipment.worn().count()
+    }
+    pub(crate) fn note(&self) -> Option<String> {
+        let id = self.selected?;
+        let what = match self.mode {
+            Mode::Customize => "Paint & tint",
+            Mode::Parts => "Parts & wheels",
+            Mode::Upgrades => "Performance",
+            Mode::Condition => "Plate & condition",
+            Mode::Replace => "Replaced",
+            Mode::Inspect => "Equipment",
+        };
+        let title = self.cars.iter().find(|c| c.guid == id).map(|c| c.title.clone()).or_else(|| self.equipment.title(id))?;
+        Some(if self.cars.iter().any(|c| c.guid == id) { format!("{title} · {what}") } else { title })
+    }
+    pub(crate) fn bind_document(&mut self, document: u64) {
+        if self.document.is_some_and(|previous| previous != document) {
+            *self = Self::default();
+        }
+        self.document = Some(document);
+    }
+
     #[cfg(feature = "ui-capture")]
     pub(crate) fn preview_parts(&mut self, wheels: bool) {
         self.mode = Mode::Parts;
@@ -1044,6 +1171,10 @@ impl GaragePanel {
                 self.stored_list=true;
             }
             #[cfg(feature = "ui-capture")]
+            if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("Configurations") {
+                self.mode = Mode::Replace;
+            }
+            #[cfg(feature = "ui-capture")]
             if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref()==Ok("RSX shades") {
                 self.selected=self.cars.iter().find(|c|c.name=="italirsx").map(|c|c.guid);
             }
@@ -1086,6 +1217,59 @@ impl GaragePanel {
         }
     }
 
+    #[cfg(feature = "ui-capture")]
+    pub(crate) fn preview_mode(&mut self, power: bool) {
+        self.mode = if power { Mode::Upgrades } else { Mode::Condition };
+    }
+    fn tool_rail(ui: &mut egui::Ui, area: egui::Rect, enabled: bool, selected: Mode) -> Mode {
+        use crate::studio_ui::{self as skin, ICE, MUTED, WHITE};
+        use egui::{Stroke, vec2};
+        ui.painter().rect_filled(area, 0, crate::ocean::NIGHT);
+        let tools = [
+            (Mode::Customize, "Paint & tint"),
+            (Mode::Parts, "Parts & wheels"),
+            (Mode::Upgrades, "Performance"),
+            (Mode::Condition, "Plate & condition"),
+            (Mode::Replace, "Replace"),
+            (Mode::Inspect, "Inspect"),
+        ];
+        let gap = 8.;
+        let mut picked = selected;
+        let height = ((area.height() - 32. + gap) / tools.len() as f32 - gap).min(92.);
+        let slot = |n: f32| egui::Rect::from_min_size(area.min + vec2(16., 16. + n * (height + gap)), vec2(92., height));
+        let at = tools.iter().position(|t| t.0 == selected).unwrap_or(0) as f32;
+        let spot = slot(skin::glide(ui.ctx(), ui.id().with("rail-spot"), at, 0.28));
+        for (n, (mode, label)) in tools.into_iter().enumerate() {
+            let r = slot(n as f32);
+            let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+            let response = ui.interact(r, ui.id().with(("rail", label)), sense);
+            let on = mode == selected;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, on, label));
+            let lit = skin::glow(ui.ctx(), response.id, enabled && (response.hovered() || response.has_focus()));
+            let p = ui.painter();
+            p.rect(r, 13, egui::Color32::from_rgb(18, 26, 42).lerp_to_gamma(skin::HOVER, lit), Stroke::new(1., skin::EDGE), egui::StrokeKind::Inside);
+            if n == 0 {
+                p.rect(spot, 13, skin::ACTIVE, Stroke::new(1.4, ICE), egui::StrokeKind::Inside);
+            }
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                picked = mode;
+            }
+        }
+        for (n, (mode, label)) in tools.into_iter().enumerate() {
+            let r = slot(n as f32);
+            let on = mode == selected;
+            let color = if !enabled && !on { skin::EDGE } else if on { WHITE } else { MUTED };
+            let text = ui.painter().layout(label.into(), egui::FontId::proportional(12.5), color, r.width() - 8.);
+            let icon = r.center() - vec2(0., text.size().y * 0.5 + 3.);
+            tool_icon(ui.painter(), icon, mode, if on { ICE } else { color });
+            let mut job = (*text.job).clone();
+            job.halign = egui::Align::Center;
+            let text = ui.painter().layout_job(job);
+            ui.painter().galley(egui::pos2(r.center().x, icon.y + 16.), text, color);
+        }
+        picked
+    }
+
     pub(crate) fn ocean(
         &mut self,
         ui: &mut egui::Ui,
@@ -1103,10 +1287,8 @@ impl GaragePanel {
         }
         let previous = self.selected;
         let can_select = !self.has_pending();
-        let (scene, dock) = ocean::layout(ui, self.inventory.expanded, true);
-        if self.cars.is_empty() {
-            self.stored_list = true;
-        }
+        let (mut scene, dock) = ocean::layout(ui, self.inventory.expanded, true);
+        self.rail = scene.is_positive() && scene.width() >= 1180. && scene.height() >= 430. && !self.cars.is_empty();
         let query = self.vehicle_filter.trim().to_lowercase();
         let accept = |c: &Card| {
             query.is_empty()
@@ -1114,8 +1296,12 @@ impl GaragePanel {
                     .to_lowercase()
                     .contains(&query)
         };
-        let stored = self.stored_list;
-        let edited = self.edited_only;
+        let edited = self.edited_only && matches!(self.row, CarRow::All | CarRow::Parked);
+        let worn = self.equipment.worn().count();
+        if worn == 0 && self.row == CarRow::Repair {
+            self.row = CarRow::All;
+        }
+        let row = self.row;
         if edited && self.baseline.is_none() {
             self.baseline = Save::load(original)
                 .and_then(|base| garage(&base))
@@ -1126,13 +1312,16 @@ impl GaragePanel {
                         .collect()
                 });
         }
-        let items: Vec<_> = if stored {
-            self.equipment
-                .inventory_cards(self.selected)
-                .filter(accept)
-                .collect()
+        let elsewhere = self.equipment.inventory_cards(self.selected)
+            .filter(|c| row != CarRow::Repair || c.repair)
+            .filter(accept)
+            .filter(|_| !edited && row != CarRow::Parked);
+        let items: Vec<_> = if matches!(row, CarRow::Elsewhere | CarRow::Repair) {
+            elsewhere.collect()
         } else {
-            self.cars
+            // Cars that need a repair come first, so they are never pages away.
+            let (first, rest): (Vec<_>, Vec<_>) = elsewhere.partition(|c| c.repair);
+            first.into_iter().chain(self.cars
                 .iter()
                 .filter(|c| {
                     !edited
@@ -1148,15 +1337,25 @@ impl GaragePanel {
                     detail: c.record.plate(),
                     selected: Some(c.guid) == self.selected,
                     image: Some(c.model),
+                    repair: condition::Condition::read(&c.record.raw).is_some_and(|c| !c.spotless()),
                 })
-                .filter(accept)
+                .filter(accept))
+                .chain(rest)
                 .collect()
         };
         let has_stored = self.equipment.has_unlinked();
-        let picked=self.inventory.show(ui,dock,None,(&query,stored,edited),&items,can_select,|ui|{
-            ui.selectable_value(&mut self.stored_list,false,"Parked");
-            if has_stored {ui.selectable_value(&mut self.stored_list,true,"Elsewhere").on_hover_text("Vehicles stored outside parking spaces");}
-            if !stored {ui.toggle_value(&mut self.edited_only,"Edited").on_hover_text("Changed vehicle records and performance upgrades since opening this slot");}
+        let picked=self.inventory.show(ui,dock,None,(&query,row,edited),&items,can_select,|ui|{
+            if has_stored {
+                ui.selectable_value(&mut self.row, CarRow::All, "All cars");
+                ui.selectable_value(&mut self.row, CarRow::Parked, "Parked");
+                ui.selectable_value(&mut self.row, CarRow::Elsewhere, "Elsewhere").on_hover_text("Vehicles stored outside parking spaces");
+            } else {
+                let _ = ui.selectable_label(true, "Parked");
+            }
+            if worn > 0 {
+                ui.selectable_value(&mut self.row, CarRow::Repair, egui::RichText::new(format!("Needs repair {worn}")).color(crate::studio_ui::AMBER));
+            }
+            if matches!(row, CarRow::All | CarRow::Parked) {ui.toggle_value(&mut self.edited_only,"Edited").on_hover_text("Changed vehicle records and performance upgrades since opening this slot");}
             ui.add(egui::TextEdit::singleline(&mut self.vehicle_filter).desired_width(if ui.available_width()<260.{110.}else{165.}).hint_text("Model or plate"));
         });
         if let Some(id) = picked {
@@ -1193,6 +1392,11 @@ impl GaragePanel {
                 })
                 .unwrap_or_default()
         };
+        if self.rail {
+            let strip = egui::Rect::from_min_size(scene.min, egui::vec2(132., scene.height()));
+            self.mode = Self::tool_rail(ui, strip, can_select && current.is_some(), self.mode);
+            scene.min.x += 112.;
+        }
         let photo = model
             .filter(|_| !crate::studio_ui::focus_mode(ui.ctx()))
             .and_then(|m| catalog::vehicle_texture(ui.ctx(), &format!("{m:08x}")));
@@ -1203,7 +1407,7 @@ impl GaragePanel {
             self.paint_task as u8,
         );
         let wide = current.is_none()
-            || !matches!(self.mode, Mode::Customize | Mode::Upgrades)
+            || !matches!(self.mode, Mode::Customize | Mode::Upgrades | Mode::Condition)
             || !matches!(
                 self.paint_task,
                 PaintTask::Studio | PaintTask::Body | PaintTask::Glass
@@ -1212,7 +1416,7 @@ impl GaragePanel {
             if let Some(problem) = self.equipment.error() {
                 ui.weak(format!("Equipment inspection unavailable · {problem}"));
             }
-            if stored {
+            if row == CarRow::Elsewhere {
                 self.equipment.show_unlinked(ui);
             }
             if edited && self.baseline.is_none() {
@@ -1239,9 +1443,10 @@ impl GaragePanel {
         if self.cars.is_empty() && self.equipment.first().is_none() {
             ui.label("This slot contains no supported parked vehicle records.");
             self.equipment.show_unlinked(ui);
-            if let Some(guid) = self.stock.show(ui, save, &self.cars) {
+            if let Some(guid) = self.stock.show(ui, save, &self.cars, self.document) {
                 self.selected = Some(guid);
-                self.message = "Stock vehicle staged in its parking space.".into();
+                self.message = if self.stock.added_composed() { "Composed vehicle staged in its parking space." }
+                    else { "Stock vehicle staged in its parking space." }.into();
                 return true;
             }
             return false;
@@ -1347,9 +1552,18 @@ impl GaragePanel {
         let mut want_plate = false;
         let mut remove_tracker = false;
         let mut part_edit = None;
+        let mut changed_condition = false;
         let Some(car) = self.cars.iter().find(|c| Some(c.guid) == self.selected) else {
             self.plate_input.clear();
             if let Some(guid) = self.selected {
+                let mut repaired = false;
+                if let Some(car) = self.equipment.stored_car(guid) && self.pending_part.is_none() {
+                    crate::studio_ui::group(ui, "Condition", |ui| repaired = self.condition.show(ui, save, car.record(), guid));
+                    ui.add_space(6.);
+                }
+                if repaired {
+                    return true;
+                }
                 if let Some(car) = self.equipment.stored_car(guid) {
                     crate::model_view::show(
                         ui,
@@ -1449,7 +1663,7 @@ impl GaragePanel {
                 self.message = "Captured vehicle appearance staged in the draft.".into();
                 return true;
             }
-            if let Some(guid) = self.stock.show(ui, save, &self.cars) {
+            if let Some(guid) = self.stock.show(ui, save, &self.cars, self.document) {
                 self.selected = Some(guid);
                 return true;
             }
@@ -1460,7 +1674,8 @@ impl GaragePanel {
                 let heading = match self.mode {
                     Mode::Customize => "Respray",
                     Mode::Parts => "Parts & wheels",
-                    Mode::Upgrades => "Upgrades",
+                    Mode::Upgrades => "Performance",
+                    Mode::Condition => "Plate & condition",
                     Mode::Replace => "Replace vehicle",
                     Mode::Inspect => "Equipment",
                 };
@@ -1476,19 +1691,20 @@ impl GaragePanel {
                     );
                 });
             });
-            ui.add_enabled_ui(can_select, |ui| {
+            if !self.rail { ui.add_enabled_ui(can_select, |ui| {
                 crate::ocean::tabs(
                     ui,
                     &mut self.mode,
                     [
                         (Mode::Customize, "Paint & tint"),
                         (Mode::Parts, "Parts & wheels"),
-                        (Mode::Upgrades, "Plate & upgrades"),
+                        (Mode::Upgrades, "Performance"),
+                        (Mode::Condition, "Plate & condition"),
                         (Mode::Replace, "Replace"),
                         (Mode::Inspect, "Inspect"),
                     ],
                 );
-            });
+            }); }
         } else {
             crate::studio_ui::accent_card(ui, crate::studio_ui::ICE, |ui| {
                 if photo_in_list == Some(car.guid) {
@@ -1535,7 +1751,8 @@ impl GaragePanel {
                         [
                             (Mode::Customize, "Paint & tint"),
                             (Mode::Parts, "Parts & wheels"),
-                            (Mode::Upgrades, "Plate & upgrades"),
+                            (Mode::Upgrades, "Performance"),
+                        (Mode::Condition, "Plate & condition"),
                             (Mode::Replace, "Replace"),
                             (Mode::Inspect, "Inspect"),
                         ],
@@ -1568,7 +1785,7 @@ impl GaragePanel {
             return false;
         }
         if self.mode == Mode::Replace {
-            if let Some(guid) = self.replacement.show(ui, save, car) {
+            if let Some(guid) = self.replacement.show_bound(ui, save, car, self.document) {
                 self.selected = Some(guid);
                 // A removed highest GUID may be reissued. Discard the stale row
                 // before rebuilding the plate input for the replacement.
@@ -1681,7 +1898,45 @@ impl GaragePanel {
                     Err(error) => self.message = error,
                 }
             }
-        } else {
+        } else if self.mode == Mode::Condition {
+            crate::studio_ui::group(ui, "License plate", |ui| {
+                let fixed = car.record.words().into_iter().any(is_fixed_plate_id);
+                if fixed {
+                    ui.weak("This car has a fixed plate override. Applying a custom plate removes it.");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled(
+                        self.pending_part.is_none() && editable_plate(&car.record),
+                        egui::TextEdit::singleline(&mut self.plate_input)
+                            .char_limit(8)
+                            .desired_width(128.0),
+                    );
+                    let changed = self.plate_input != car.record.plate();
+                    let valid = plate_code(&self.plate_input).is_ok();
+                    want_plate = ui
+                        .add_enabled(
+                            self.pending_part.is_none() && editable_plate(&car.record) && valid && (changed || fixed),
+                            egui::Button::new("Apply plate"),
+                        )
+                        .clicked();
+                    if changed && ui.button("Discard plate edit").clicked() {
+                        self.plate_input = car.record.plate();
+                    }
+                });
+                if editable_plate(&car.record) {
+                    match plate_code(&self.plate_input) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            ui.weak("Use 1–3 letters or digits on the left and exactly 3 on the right, e.g. VC1 305.");
+                        }
+                    }
+                }
+            });
+            crate::studio_ui::group(ui, "Condition", |ui| {
+                if self.condition.show(ui, save, &car.record, car.guid) {
+                    changed_condition = true;
+                }
+            });
             match car.tracker {
                 tracker::Tracker::Removable { name, .. } => {
                     ui.horizontal_wrapped(|ui| {
@@ -1696,44 +1951,9 @@ impl GaragePanel {
                 }
                 tracker::Tracker::Absent => {}
             }
-            ui.add_space(8.);
-            crate::studio_ui::surface(13).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.heading("License plate");
-        let fixed = car.record.words().into_iter().any(is_fixed_plate_id);
-        if fixed {
-            ui.weak("This car has a fixed plate override. Applying a custom plate removes it.");
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled(
-                self.pending_part.is_none() && editable_plate(&car.record),
-                egui::TextEdit::singleline(&mut self.plate_input)
-                    .char_limit(8)
-                    .desired_width(128.0),
-            );
-            let changed = self.plate_input != car.record.plate();
-            let valid = plate_code(&self.plate_input).is_ok();
-            want_plate = ui
-                .add_enabled(
-                    self.pending_part.is_none() && editable_plate(&car.record) && valid && (changed || fixed),
-                    egui::Button::new("Apply plate"),
-                )
-                .clicked();
-            if changed && ui.button("Discard plate edit").clicked() {
-                self.plate_input = car.record.plate();
-            }
-        });
-        if editable_plate(&car.record) {
-            match plate_code(&self.plate_input) {
-                Ok(_) => {}
-                Err(_) => {
-                    ui.weak("Use 1–3 letters or digits on the left and exactly 3 on the right, e.g. VC1 305.");
-                }
-            }
-        }
-        });
-            crate::studio_ui::accent_card(ui, crate::studio_ui::PINK, |ui| {
-                ui.heading("Performance parts");
+        } else {
+            power::show(ui, car.name, car.model, &car.record.words());
+            crate::studio_ui::group(ui, "Quick upgrades", |ui| {
                 if body::definitions(car.model)
                     .iter()
                     .any(|def| matches!(def.suffix(), "engine" | "transmission" | "boost"))
@@ -1764,6 +1984,9 @@ impl GaragePanel {
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.strong(*title);
+                                    if let Some(effect) = power::describe(car.model, UPGRADES[index].3) {
+                                        ui.label(egui::RichText::new(effect).size(12.5).color(crate::studio_ui::ICE));
+                                    }
                                     match status {
                                         Part::Installed => {
                                             ui.colored_label(
@@ -1842,8 +2065,8 @@ impl GaragePanel {
                 PartEdit::SharedProposal(_) | PartEdit::ObservedProposal(_) => None,
             })
         };
-        let mut changed = false;
-        if let Some(action) = action {
+        let mut changed = changed_condition;
+        if let Some(action) = action.filter(|_| !changed_condition) {
             match apply(save, car, action) {
                 Ok(true) => {
                     self.pending_part = None;
@@ -1865,10 +2088,11 @@ impl GaragePanel {
         }
         if !changed && !self.has_pending() && self.mode == Mode::Customize {
             ui.separator();
-            if let Some(guid) = self.stock.show(ui, save, &self.cars) {
+            if let Some(guid) = self.stock.show(ui, save, &self.cars, self.document) {
                 self.selected = Some(guid);
                 self.part_panel = Default::default();
-                self.message = "Stock vehicle staged in its parking space.".into();
+                self.message = if self.stock.added_composed() { "Composed vehicle staged in its parking space." }
+                    else { "Stock vehicle staged in its parking space." }.into();
                 return true;
             }
         }
@@ -2064,10 +2288,10 @@ mod tests {
                 car
             })
             .collect();
-        for width in [880.0, 1150.0] {
+        for (width, mode) in [(880.0, Mode::Upgrades), (1150.0, Mode::Upgrades), (880.0, Mode::Condition), (1150.0, Mode::Condition)] {
             let mut panel = GaragePanel {
                 cars: cars.clone(),
-                mode: Mode::Upgrades,
+                mode,
                 revision: save.revision(),
                 selected: Some(cars[39].guid),
                 plate_input: cars[39].record.plate(),
@@ -2120,8 +2344,9 @@ mod tests {
             }
             let heading = if width < 1_000. { cars[39].title.clone() } else { format!("Editing {}", cars[39].title) };
             assert!(visible[&heading].y < 160.);
-            assert!(visible["License plate"].y < 420.);
-            assert!(visible.contains_key("Performance parts"));
+            // The first control of each tab stays on the first screen.
+            let first = if mode == Mode::Condition { "License plate" } else { "Speed" };
+            assert!(visible[first].y < 420., "{first} at {width}");
         }
     }
 
@@ -2149,4 +2374,97 @@ mod tests {
             assert!(plate_code(v).is_err());
         }
     }
+}
+/// Parked cars, their fitted engine and the engine choices that can be applied.
+#[cfg(test)]
+pub(crate) fn rehearse_engines(save: &Save) -> Vec<(String, String, Vec<String>)> {
+    let cars = garage(save).unwrap().1;
+    cars.iter().filter_map(|c| {
+        let (i, def) = body::definitions(c.model).iter().enumerate().find(|(_, d)| d.suffix() == "engine")?;
+        let name = |w: u32| body::word_name(w).unwrap_or("unnamed").to_owned();
+        let now = c.body[i].word.map_or("stock".into(), name);
+        let works = def.options.iter().filter(|w| {
+            let mut trial = save.clone();
+            apply(&mut trial, c, Change::Body(i, Some(**w))).unwrap_or(false) && Save::load(&trial.bytes()).is_ok()
+        }).map(|w| name(*w)).collect();
+        Some((format!("{} {}", c.title, c.record.plate()), format!("{now}{}", if c.body[i].locked { " locked" } else { "" }), works))
+    }).collect()
+}
+/// Cars listed under Elsewhere that need a repair: title, plate and place.
+#[cfg(test)]
+pub(crate) fn rehearse_elsewhere(save: &Save) -> Vec<(String, String, &'static str)> {
+    let (inv, cars) = garage(save).unwrap();
+    let seen = equipment::Overview::read(save, &inv, &cars).unwrap();
+    let ids: Vec<_> = seen.inventory_cards(None).map(|c| c.id).collect();
+    ids.into_iter().filter_map(|g| {
+        let car = seen.stored_car(g)?;
+        let worn = condition::Condition::read(&car.record().raw).is_some_and(|c| !c.spotless());
+        worn.then(|| (seen.title(g).unwrap(), car.record().plate(), car.location()))
+    }).collect()
+}
+/// Parked cars, and how many can take a turbo.
+#[cfg(test)]
+pub(crate) fn rehearse_counts(save: &Save) -> (usize, usize) {
+    let cars = garage(save).unwrap().1;
+    (cars.len(), cars.iter().filter(|c| matches!(c.parts[0], Part::Available)).count())
+}
+/// Repairs the first damaged car under Elsewhere.
+#[cfg(test)]
+pub(crate) fn rehearse_repair_elsewhere(save: &mut Save) -> Result<bool, String> {
+    let (inv, cars) = garage(save)?;
+    let seen = equipment::Overview::read(save, &inv, &cars)?;
+    let ids: Vec<_> = seen.inventory_cards(None).map(|c| c.id).collect();
+    for guid in ids {
+        let Some(car) = seen.stored_car(guid) else { continue };
+        if condition::Condition::read(&car.record().raw).is_some_and(|c| !c.spotless()) {
+            return condition::repair(save, car.record(), guid);
+        }
+    }
+    Ok(false)
+}
+/// Engine stage 4 on the first parked car that can take it.
+#[cfg(test)]
+pub(crate) fn rehearse_engine(save: &mut Save) -> Result<bool, String> {
+    for car in garage(save)?.1 {
+        let Some((i, def)) = body::definitions(car.model).iter().enumerate().find(|(_, d)| d.suffix() == "engine") else { continue };
+        let stage4 = def.options.iter().copied().find(|w| body::word_name(*w) == Some("Engine Upgrade Stage 4"));
+        if let Some(word) = stage4.filter(|w| car.body[i].word != Some(*w) && !car.body[i].locked) {
+            return apply(save, &car, Change::Body(i, Some(word)));
+        }
+    }
+    Ok(false)
+}
+#[cfg(test)]
+pub(crate) fn rehearse_turbo(save: &mut Save) -> Result<bool, String> {
+    let cars = garage(save)?.1;
+    let Some(car) = cars.iter().find(|c| matches!(c.parts[0], Part::Available)) else { return Ok(false) };
+    apply(save, car, Change::Upgrade(0))
+}
+
+#[cfg(all(test, feature = "private-comparison-tests"))]
+#[test]
+fn removing_a_factory_only_wrap_takes_out_that_one_record() {
+    const DESIGN: u32 = 0x538bb369;
+    let mut save = Save::load(&rsx_mix_sample()).unwrap();
+    let find = |save: &Save| garage(save).unwrap().1.into_iter().find(|c| c.name == "italirsx").unwrap();
+    let mut car = find(&save);
+    let at = body::definitions(car.model).iter().position(|d| d.wraps()).unwrap();
+    let mut words: Vec<u32> = car.record.words().into_iter().filter(|w| Some(*w) != car.body[at].word).collect();
+    words.insert(words.len() / 2, DESIGN);
+    car.record.set_words(&words).unwrap();
+    car.record.write(&mut save).unwrap();
+    let before = save.bytes();
+    let car = find(&save);
+    assert_eq!(car.body[at].word, Some(DESIGN));
+    assert!(!car.body[at].locked);
+    assert!(apply(&mut save, &car, Change::Body(at, None)).unwrap());
+    let after = find(&Save::load(&save.bytes()).unwrap());
+    assert_eq!(after.body[at].word, None);
+    assert_eq!(after.record.words(), words.iter().copied().filter(|w| *w != DESIGN).collect::<Vec<_>>());
+    // It can't be put back from the menu, and a car that doesn't have it can't gain it.
+    let clean = save.bytes();
+    let now = find(&save);
+    assert!(apply(&mut save, &now, Change::Body(at, Some(DESIGN))).is_err());
+    assert_eq!(save.bytes(), clean);
+    assert_ne!(before, clean);
 }

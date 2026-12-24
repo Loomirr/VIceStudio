@@ -300,3 +300,21 @@ fn catalog_round_trips_on_a_foreign_vehicle() {
         }
     }
 }
+
+#[test]
+fn bison900_reaches_bison4_designs_only_through_the_confirmed_shared_route() {
+    // A native specification shows bison900 with parent bison4, but these designs are bound to
+    // bison4 alone and no bison900 record or configuration uses them, so fit is unproven.
+    let (bison4, bison900) = (game_hash("bison4"), game_hash("bison900"));
+    let local = |model| body::definitions(model).iter().find(|d| d.wraps()).unwrap();
+    for word in [0x36c2_da0d, 0x492f_7ee6, 0xdfdf_db58] {
+        assert!(local(bison4).accepts_saved(word));
+        assert!(!local(bison900).options.contains(&word));
+        let slot = body::definitions(bison900).iter().position(|d| d.wraps()).unwrap();
+        let route = Proposal::new(1, 2, bison900, slot, word, Some(bison4)).unwrap();
+        assert!(Proposal::new(1, 2, bison900, slot, word, Some(bison900)).is_none());
+        assert!(Proposal::new(1, 2, bison900, slot, word, None).is_none());
+        assert!(route.confirm(false).is_none());
+        assert!(route.confirm(true).is_some());
+    }
+}

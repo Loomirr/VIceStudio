@@ -646,7 +646,7 @@ pub(super) fn collect(save: &Save, v: &Wardrobe) -> Result<BTreeMap<u32, Entry>,
     for (id, e) in &mut entries {
         e.owned = v.owned.contains_key(id);
         if let [state] = e.worn_states.as_slice()
-            && let Some(slot) = clothing::wearable(v.owner, *id)
+            && let Some(slot) = v.owned_wearable(*id).or_else(|| clothing::wearable(v.owner, *id))
         {
             let mut active = v
                 .rows

@@ -625,3 +625,10 @@ impl Controls {
         apply
     }
 }
+
+#[cfg(test)]
+pub(super) fn prove_factory_mix(car: &Vehicle, choices: Panes, desired: [u32; 2]) -> Result<Request, String> {
+    let pair = [Pair::Standard, Pair::Color].into_iter().find(|pair| pair.words() == desired);
+    let pair = pair.filter(|pair| Some(*pair) != Pair::read(&car.words));
+    Request::plan(car, choices, false, None, pair, None)
+}

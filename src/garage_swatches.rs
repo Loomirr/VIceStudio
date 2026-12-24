@@ -51,7 +51,7 @@ mod tests {
             seen += usize::from(hits > 0);
             exact += usize::from(evidence(BODY, Field::Color, key) == Some(Evidence::Recorded));
         }
-        assert_eq!((NEW.len(), known, seen, exact), (26, 56, 15, 6));
+        assert_eq!((NEW.len(), known, seen, exact), (26, 143, 22, 20));
     }
 
 
@@ -112,15 +112,7 @@ pub(super) fn palette(
         ui.spacing_mut().button_padding = egui::vec2(7., 4.);
         ui.spacing_mut().interact_size.y = 25.;
         ui.spacing_mut().item_spacing = egui::vec2(5., 4.);
-        if ui
-            .add(
-                egui::TextEdit::singleline(search)
-                    .id_salt(("paint-filter", field as usize))
-                    .hint_text("Name, code or item ID")
-                    .desired_width(175.),
-            )
-            .changed()
-        {
+        if ui.push_id(("paint-filter", field as usize), |ui| crate::studio_ui::search_field(ui, search, "Name, code or item ID", 260.)).inner.changed() {
             *page = 0;
         }
         if !search.is_empty() && ui.small_button("Clear").clicked() {

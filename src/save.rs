@@ -1,5 +1,5 @@
-//! Readable story-slot format. Field identities and linked wallet statistics
-//! follow the Save Garage format research credited in the project notices.
+//! Readable story-slot format. Field identities come from game field names and
+//! game-written saves.
 use serde_json::{Value, value::RawValue};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
@@ -269,6 +269,12 @@ impl Save {
         let size = (copy.len() + 2).next_multiple_of(16).max(min_size);
         copy.resize(size, 0);
         Self::load(&copy)
+    }
+
+    /// The same slot with only the game's padding after the trailer: a reserved NUL,
+    /// then 16-byte alignment. Game-written story slots keep no other reserve.
+    pub(crate) fn game_aligned(&self) -> Result<Self, String> {
+        self.rebuilt(&[], 0)
     }
 
     pub fn replace_section(&mut self, id: u32, body: Vec<u8>) -> Result<(), String> {
@@ -567,6 +573,31 @@ impl Save {
         *self = updated;
         Ok(())
     }
+}
+
+/// A story slot made from the sections of `base` plus `extra`, for tests.
+#[cfg(test)]
+pub(crate) fn with_extra_sections(base: &Save, extra: Vec<(u32, Vec<u8>)>) -> Save {
+    let mut bodies: Vec<(u32, Vec<u8>)> = base
+        .section_bodies()
+        .map(|(id, body)| (id, body.to_vec()))
+        .collect();
+    bodies.extend(extra);
+    let mut data = b"JSAV\x03\0\0\0".to_vec();
+    data.extend((bodies.len() as u32).to_le_bytes());
+    data.extend(0u32.to_le_bytes());
+    let mut offset = 16 + 20 * bodies.len();
+    for (id, body) in &bodies {
+        for word in [*id, 0, 0, offset as u32, body.len() as u32] {
+            data.extend(word.to_le_bytes());
+        }
+        offset += body.len();
+    }
+    for (_, body) in &bodies {
+        data.extend(body);
+    }
+    data.extend(b"]\r\n}\0\0");
+    Save::load(&data).expect("synthetic story slot")
 }
 
 #[cfg(test)]

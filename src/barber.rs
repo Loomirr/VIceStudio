@@ -1,6 +1,7 @@
 //! Purchased scalp styles, dyes, and Jason's beard, using attributed item/kit mappings.
 use super::{
-    APPEARANCE, BASE, Body, KIT, KITS, OUTFIT_SLOTS, PLAYERS, RECORDS, STATE, Save, face_kits, hash,
+    APPEARANCE, BASE, Body, KIT, KITS, OUTFIT_SLOTS, PLAYERS, RECORDS, STATE, Save, character_looks,
+    face_kits, hash,
 };
 use crate::{armory, save::game_hash};
 use eframe::egui;
@@ -174,6 +175,15 @@ fn shop_slot(data: &Value, body: Body, slot: u32) -> Result<ShopSlot<'_>, String
 pub(super) fn current_item(save: &Save, body: Body, slot: u32) -> Result<Option<u32>, String> {
     let data = save.section_json(INVENTORY)?;
     Ok(shop_slot(&data, body, slot)?.row.map(|row| row.item))
+}
+
+pub(super) fn sells(body: Body, id: u32, style: bool) -> bool {
+    scalp_catalogue().iter().any(|s| s.body == body && s.style == style && s.item == id)
+}
+
+/// Every salon style and colour made for this character: item, name, is a style, evidence.
+pub(super) fn offers(body: Body) -> impl Iterator<Item = (u32, &'static str, bool, &'static str)> {
+    scalp_catalogue().iter().filter(move |s| s.body == body).map(|s| (s.item, s.name, s.style, s.evidence))
 }
 
 pub(super) fn scalp_name(body: Body, id: u32) -> Option<&'static str> {
@@ -365,53 +375,13 @@ fn colour_look(kits: &[Value], colour: &Colour) -> Option<Vec<Value>> {
 }
 
 fn recolour(save: &mut Save, colour: &Colour) -> Result<usize, String> {
-    edit_looks(save, Body::Jason, |kits| colour_look(kits, colour))
-}
-
-fn scalp_look(kits: &[Value], style: bool, selected: u32) -> Option<Vec<Value>> {
-    let ids = kits
-        .iter()
-        .map(|entry| {
-            hash(&entry[STATE]["$data"])?;
-            hash(&entry[KIT]["$data"])
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let mut styles = ids
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|&(_, id)| face_kits::is_scalp_style(id));
-    let (scalp, _) = styles.next()?;
-    if styles.next().is_some() {
-        return None;
-    }
-    let position = if style {
-        Some(scalp)
-    } else {
-        let mut colours = ids
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|&(_, id)| face_kits::is_scalp_colour(id));
-        let colour = colours.next();
-        if colours.next().is_some() {
-            return None;
-        }
-        colour.map(|(position, _)| position)
-    };
-    let mut updated = kits.to_vec();
-    if let Some(position) = position {
-        updated[position][KIT]["$data"] = json!(format!("0x{selected:08x}"));
-    } else {
-        updated.insert(scalp + 1, kit(selected));
-    }
-    Some(updated)
+    edit_looks(save, Body::Jason, |_, kits| colour_look(kits, colour))
 }
 
 fn edit_looks(
     save: &mut Save,
     body: Body,
-    edit: impl Fn(&[Value]) -> Option<Vec<Value>>,
+    edit: impl Fn(u32, &[Value]) -> Option<Vec<Value>>,
 ) -> Result<usize, String> {
     let doc = save.section_json(APPEARANCE)?;
     let players = doc
@@ -437,7 +407,7 @@ fn edit_looks(
         if let Some(key) = hash(&row["$key"])
             && !OUTFIT_SLOTS.contains(&key)
             && let Some(kits) = row[KITS].as_array()
-            && let Some(updated) = edit(kits)
+            && let Some(updated) = edit(key, kits)
         {
             eligible += 1;
             if &updated != kits {
@@ -477,167 +447,36 @@ fn stage(
 #[derive(Default)]
 pub(super) struct Panel {
     message: String,
-    scalp_message: String,
-    scalp_filter: String,
-    open_salon: bool,
-    page: usize,
-    last_query: (Body, String),
 }
 impl Panel {
-    pub(super) fn preview(&mut self, body: Body, id: u32) -> bool {
-        if !scalp_catalogue()
-            .iter()
-            .any(|row| row.body == body && row.style && row.item == id)
-        {
-            return false;
-        }
-        self.scalp_filter = format!("{id:08x}");
-        self.scalp_message.clear();
-        self.open_salon = true;
-        true
-    }
-
-    fn style_grid(
-        &mut self,
-        ui: &mut egui::Ui,
-        body: Body,
-        needle: &str,
-    ) -> Option<&'static ScalpChoice> {
-        let styles: Vec<_> = scalp_catalogue()
-            .iter()
-            .filter(|row| {
-                row.body == body
-                    && row.style
-                    && (row.name.to_lowercase().contains(needle)
-                        || format!("{:08x}", row.item).contains(needle))
-            })
-            .collect();
-        if styles.is_empty() {
-            return None;
-        }
-        let cols = (ui.available_width() / 128.).floor().clamp(1., 6.) as usize;
-        if self.last_query.0 != body || self.last_query.1 != needle {
-            self.last_query = (body, needle.to_owned());
-            self.page = 0;
-        }
-        let pages = styles.len().div_ceil(cols);
-        self.page = self.page.min(pages - 1);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(self.page > 0, egui::Button::new("‹"))
-                .clicked()
-            {
-                self.page -= 1;
-            }
-            ui.label(format!("{} of {pages}", self.page + 1));
-            if ui
-                .add_enabled(self.page + 1 < pages, egui::Button::new("›"))
-                .clicked()
-            {
-                self.page += 1;
-            }
-            ui.weak(format!("{} styles", styles.len()));
-        });
-        let mut chosen = None;
-        ui.columns(cols, |columns| {
-            for (cell, &row) in columns.iter_mut().zip(styles.iter().skip(self.page * cols)) {
-                let id = format!("{:08x}", row.item);
-                let size = egui::vec2(cell.available_width(), 110.);
-                cell.scope(|ui| {
-                    if !crate::catalog::item_art(ui, "Hair", &id, body.name(), size) {
-                        crate::catalog::glyph_preview(ui, "Hair", size);
-                    }
-                })
-                .response
-                .on_hover_text(format!("{} · {id}", row.name));
-                cell.add(egui::Label::new(row.name).truncate())
-                    .on_hover_text(row.name);
-                if cell.small_button("Stage style").clicked() {
-                    chosen = Some(row);
-                }
-            }
-        });
-        chosen
-    }
     pub(super) fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
         let mut changed = false;
-        ui.collapsing("Jason’s barber", |ui| {
-            ui.weak(
-                "Purchased styles and colours update Jason’s wardrobe and compatible story looks.",
-            );
-            egui::ComboBox::from_id_salt("barber-beard")
-                .selected_text("Beard style")
-                .show_ui(ui, |ui| {
-                    for &(name, item, worn) in BEARDS {
-                        if ui.button(name).clicked() {
-                            let result = stage(save, Body::Jason, BEARD_SLOT, item, |save| {
-                                face_kits::apply_barber_beard(save, worn)
-                            });
-                            changed = self.report(name, result);
-                            ui.close_menu();
-                        }
+        crate::studio_ui::group(ui, "Beard", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for &(name, item, worn) in BEARDS {
+                    if crate::studio_ui::pill(ui, false, name, "").clicked() {
+                        let result = stage(save, Body::Jason, BEARD_SLOT, item, |save| face_kits::apply_barber_beard(save, worn));
+                        changed = self.report(name, result);
                     }
-                });
-            egui::ComboBox::from_id_salt("barber-colour")
-                .selected_text("Beard colour")
-                .show_ui(ui, |ui| {
+                }
+            });
+            ui.add_space(4.);
+            ui.label(egui::RichText::new("Beard colour").color(crate::studio_ui::MUTED));
+            egui::ScrollArea::vertical().id_salt("beard-colours").max_height(70.).auto_shrink([false, true]).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
                     for colour in COLOURS {
-                        if ui.button(colour.name).clicked() {
-                            let result =
-                                stage(save, Body::Jason, COLOUR_SLOT, colour.item, |save| {
-                                    recolour(save, colour)
-                                });
+                        if crate::studio_ui::pill(ui, false, colour.name, "").clicked() {
+                            let result = stage(save, Body::Jason, COLOUR_SLOT, colour.item, |save| recolour(save, colour));
                             changed = self.report(colour.name, result);
-                            ui.close_menu();
                         }
                     }
                 });
+            });
             if !self.message.is_empty() {
                 ui.label(&self.message);
             }
         });
         changed
-    }
-
-    pub(super) fn show_scalp(&mut self, ui: &mut egui::Ui, save: &mut Save, body: Body) -> bool {
-        let open = std::mem::take(&mut self.open_salon).then_some(true);
-        egui::CollapsingHeader::new("Salon purchases").open(open).show(ui, |ui| {
-            ui.weak("Changes the wardrobe and story looks. Model fits and extra dyes have no confirmed shop listing for this character.");
-            ui.add(egui::TextEdit::singleline(&mut self.scalp_filter).hint_text("Find a salon style or colour…"));
-            let needle = self.scalp_filter.trim().to_lowercase();
-            let mut chosen = self.style_grid(ui, body, &needle);
-            for (style, label) in [(true, "Purchased hairstyle"), (false, "Purchased hair colour")] {
-                egui::ComboBox::from_id_salt(("scalp-salon", style)).height(310.).selected_text(label).show_ui(ui, |ui| {
-                    let choices: Vec<_> = scalp_catalogue().iter().filter(|row| row.body == body && row.style == style).collect();
-                    for &choice in &choices {
-                        let id = format!("{:08x}", choice.item);
-                        if !choice.name.to_lowercase().contains(&needle) && !id.contains(&needle) {
-                            continue;
-                        }
-                        let duplicate = choices.iter().filter(|row| row.name == choice.name).take(2).count() > 1;
-                        let label = if duplicate { format!("{} · {:08X}", choice.name, choice.item) } else { choice.name.to_owned() };
-                        let suffix = match choice.evidence {
-                            "palette" => " · Extra dye",
-                            "fit" => " · Model fit",
-                            _ => "",
-                        };
-                        if ui.button(format!("{label}{suffix}")).clicked() {
-                            chosen = Some(choice);
-                            ui.close_menu();
-                        }
-                    }
-                });
-            }
-            let mut changed = false;
-            if let Some(choice) = chosen {
-                let result = apply_scalp(save, choice);
-                (changed, self.scalp_message) = report_result(choice.name, result);
-            }
-            if !self.scalp_message.is_empty() {
-                ui.label(&self.scalp_message);
-            }
-            changed
-        }).body_returned.unwrap_or(false)
     }
 
     fn report(&mut self, name: &str, result: Result<(usize, bool), String>) -> bool {
@@ -655,17 +494,152 @@ fn report_result(name: &str, result: Result<(usize, bool), String>) -> (bool, St
     }
 }
 
-fn apply_scalp(save: &mut Save, choice: &ScalpChoice) -> Result<(usize, bool), String> {
-    let slot = if choice.style {
-        SCALP_STYLE
-    } else {
-        SCALP_COLOUR
-    };
-    stage(save, choice.body, slot, choice.item, |save| {
-        edit_looks(save, choice.body, |kits| {
-            scalp_look(kits, choice.style, choice.item)
+/// The looks that hold a character's own body. The outfit slots only hold clothes.
+const BODY_LOOKS: [u32; 4] = [super::BASE_LOOK, 0x2750d0b2, 0x13cbed55, 0xa714bf1a];
+
+/// One look with the chosen hair. Every other kit keeps its place and state. A
+/// style replaces whatever scalp hair is there, also an NPC's own; a look without
+/// hair gets one when `add` is set. None when the look has nothing to change.
+fn restyle(kits: &[Value], style: Option<u32>, colour: Option<u32>, add: bool) -> Option<Vec<Value>> {
+    let ids = kits
+        .iter()
+        .map(|entry| {
+            hash(&entry[STATE]["$data"])?;
+            hash(&entry[KIT]["$data"])
         })
-    })
+        .collect::<Option<Vec<_>>>()?;
+    let hair = |id: &u32| character_looks::is_hair(*id);
+    if !ids.iter().any(hair) && !(add && style.is_some()) {
+        return None;
+    }
+    let set = |entry: &Value, id: u32| {
+        let mut entry = entry.clone();
+        entry[KIT]["$data"] = json!(format!("0x{id:08x}"));
+        entry
+    };
+    let mut updated = Vec::with_capacity(kits.len() + 2);
+    let (mut styled, mut coloured) = (false, false);
+    for (entry, id) in kits.iter().zip(&ids) {
+        match (hair(id), style) {
+            (true, Some(style)) if !styled => updated.push(set(entry, style)),
+            // A second NPC hair piece belongs to the style being replaced.
+            (true, Some(_)) => continue,
+            _ if face_kits::is_scalp_colour(*id) => match colour {
+                Some(colour) if !coloured => {
+                    updated.push(set(entry, colour));
+                    coloured = true;
+                }
+                Some(_) => continue,
+                None => updated.push(entry.clone()),
+            },
+            _ => updated.push(entry.clone()),
+        }
+        styled |= hair(id);
+    }
+    // The game keeps the colour directly before the style.
+    if let Some(style) = style.filter(|_| !styled) {
+        updated.push(kit(style));
+    }
+    if let Some(colour) = colour.filter(|_| !coloured) {
+        let at = updated
+            .iter()
+            .position(|e| hash(&e[KIT]["$data"]).is_some_and(|id| hair(&id)))
+            .unwrap_or(updated.len());
+        updated.insert(at, kit(colour));
+    }
+    Some(updated)
+}
+
+/// Give a character a hairstyle and/or colour the way the game stores a haircut:
+/// the salon item and every body look name the same style, the worn outfit holds
+/// no hair, and the render cache has no hair row. Leaving any of these on an NPC
+/// look brings the NPC's own hair back (PS5, Test 277).
+pub(super) fn wear(
+    save: &mut Save,
+    body: Body,
+    style: Option<u32>,
+    colour: Option<u32>,
+) -> Result<(usize, bool), String> {
+    if style.is_some_and(|id| !sells(body, id, true)) || colour.is_some_and(|id| !sells(body, id, false)) {
+        return Err("Choose a hairstyle or colour made for this character.".into());
+    }
+    let size = save.byte_len();
+    let mut staged = save.clone();
+    let mut looks = edit_looks(&mut staged, body, |key, kits| {
+        restyle(kits, style, colour, BODY_LOOKS.contains(&key) && !kits.is_empty())
+    })?;
+    if style.is_some() {
+        looks += drop_npc_hair(&mut staged, body, size)?;
+    }
+    let mut bought = false;
+    for (slot, item) in [(SCALP_STYLE, style), (SCALP_COLOUR, colour)] {
+        if let Some(item) = item {
+            bought |= update_item(&mut staged, body, slot, item)?;
+        }
+    }
+    if looks != 0 || bought {
+        *save = staged;
+    }
+    Ok((looks, bought))
+}
+
+/// Remove an NPC's own hair from the worn outfit and empty its render row.
+/// Natural saves have neither, so this changes nothing on an ordinary look.
+fn drop_npc_hair(save: &mut Save, body: Body, size: usize) -> Result<usize, String> {
+    use character_looks::{CACHE, WORN, is_hair};
+    let doc = save.section_json(APPEARANCE)?;
+    let raw = save.section_bytes(APPEARANCE).ok_or("Missing character appearance.")?;
+    let players = doc.pointer(PLAYERS).and_then(Value::as_array).ok_or("Missing character appearance.")?;
+    let (at, player) = players
+        .iter()
+        .enumerate()
+        .find(|(_, p)| hash(&p["$key"]) == Some(body.player()))
+        .ok_or("Missing character appearance.")?;
+    let is = |row: &Value| hash(&row[KIT]["$data"]).is_some_and(is_hair);
+    let mut edits: Vec<(std::ops::Range<usize>, Vec<u8>)> = Vec::new();
+    let span = |path: &str| -> Result<std::ops::Range<usize>, String> {
+        let text = crate::save::raw_at(raw, path)?;
+        let start = text.as_ptr() as usize - raw.as_ptr() as usize;
+        Ok(start..start + text.len())
+    };
+    for (r, row) in player[RECORDS].as_array().into_iter().flatten().enumerate() {
+        if hash(&row["$key"]) != Some(WORN) || !row[KITS].as_array().is_some_and(|k| k.iter().any(is)) {
+            continue;
+        }
+        let kits: Vec<_> = row[KITS].as_array().unwrap().iter().filter(|k| !is(k)).collect();
+        let text = serde_json::to_vec(&kits).map_err(|e| e.to_string())?;
+        edits.push((span(&format!("{PLAYERS}/{at}/{RECORDS}/{r}/{KITS}"))?, text));
+    }
+    if let Some(rows) = player.get(CACHE).and_then(Value::as_array)
+        && rows.iter().any(is)
+    {
+        // Reuse one of the game's own empty rows so positions and layout stay put.
+        let empty = rows
+            .iter()
+            .position(|r| hash(&r[KIT]["$data"]) == Some(0))
+            .ok_or("This look has no free render row for the hairstyle.")?;
+        let blank = raw[span(&format!("{PLAYERS}/{at}/{CACHE}/{empty}"))?].to_vec();
+        for (r, _) in rows.iter().enumerate().filter(|(_, r)| is(r)) {
+            edits.push((span(&format!("{PLAYERS}/{at}/{CACHE}/{r}"))?, blank.clone()));
+        }
+    }
+    let count = edits.len();
+    if count == 0 {
+        return Ok(0);
+    }
+    edits.sort_by_key(|(range, _)| range.start);
+    let mut patched = raw.to_vec();
+    for (range, bytes) in edits.into_iter().rev() {
+        patched.splice(range, bytes);
+    }
+    *save = save.with_section_from_draft(APPEARANCE, patched, size)?;
+    Ok(count)
+}
+
+#[cfg(test)]
+fn apply_scalp(save: &mut Save, choice: &ScalpChoice) -> Result<(usize, bool), String> {
+    let (style, colour) = if choice.style { (Some(choice.item), None) } else { (None, Some(choice.item)) };
+    wear(save, choice.body, style, colour)
 }
 
 #[cfg(test)]
@@ -716,6 +690,112 @@ mod tests {
                 assert_eq!(current_item(&reopened, who, key).unwrap(), current_item(&original, who, key).unwrap());
             }
         }
+    }
+
+    #[test]
+    fn salon_hair_replaces_the_own_hair_of_every_npc_look() {
+        use character_looks::{CACHE, WORN, is_hair};
+        let base = natural_looks();
+        check_every_look(&base, 1500);
+    }
+
+    #[test]
+    #[ignore = "local story slots"]
+    fn salon_hair_on_every_npc_look_in_story_slots() {
+        // One early slot without a salon item and one late slot with one.
+        let slots = crate::character::physique_story_slots();
+        for (name, save) in slots.iter().filter(|(n, _)| n.contains("dec21-SARC0014")) {
+            println!("{name}");
+            let parts = std::env::var("VICE_LOOK_SHARD").ok().and_then(|v| v.split_once('/')?.1.parse().ok()).unwrap_or(1);
+            check_every_look(save, 1500 / parts);
+        }
+    }
+
+    #[test]
+    #[ignore = "writes the synthetic practice looks"]
+    fn write_appearance_sample() {
+        std::fs::write(std::env::var("VICE_LOOKS_OUT").unwrap(), natural_looks().bytes()).unwrap();
+    }
+
+    /// The appearance fixture with complete body looks and a game-sized render cache.
+    fn natural_looks() -> Save {
+        use character_looks::{CACHE, WORN};
+        let mut save = Save::load(include_bytes!("../fixtures/appearance-story.jsav")).unwrap();
+        let mut doc = save.section_json(APPEARANCE).unwrap();
+        for player in doc.pointer_mut(PLAYERS).unwrap().as_array_mut().unwrap() {
+            let jason = hash(&player["$key"]) == Some(Body::Jason.player());
+            let (head, style) = if jason { (0x1ffa54dc, 0x4c4ecae2) } else { (0x144e6ee3, 0xe8cb50f5) };
+            let shade = scalp_catalogue().iter().find(|s| !s.style && s.body == if jason { Body::Jason } else { Body::Lucia }).unwrap().item;
+            let row = |key: u32, kits: Vec<Value>| json!({"$key": format!("0x{key:08x}"), (KITS): kits, "$0x890aca98": [], "$0xce95106e": {"$data": "0x00000000"}, "$0xd690d968": 0});
+            let body = || vec![kit(head), kit(shade), kit(style)];
+            player[RECORDS] = json!([
+                row(super::super::BASE_LOOK, body()), row(0x2750d0b2, body()),
+                row(WORN, vec![kit(0x11111111)]), row(OUTFIT_SLOTS.iter().copied().find(|s| *s != WORN).unwrap(), vec![kit(0x22222222)]),
+            ]);
+            for link in ["$0x6a7e136d", "$0x8272bc03"] {
+                player[link] = json!({"$data": format!("0x{WORN:08x}")});
+            }
+            let blank = json!({(KIT): {"$data": "0x00000000"}, "$0xebacf18c": [], "$0xc4d75d79": 0});
+            player[CACHE] = json!(vec![blank; 23]);
+        }
+        save.replace_section(APPEARANCE, serde_json::to_vec(&doc).unwrap()).unwrap();
+        save
+    }
+
+    fn check_every_look(base: &Save, at_least: usize) {
+        use character_looks::{CACHE, WORN, is_hair};
+        let hair_of = |list: &Value| -> Vec<u32> {
+            list.as_array().into_iter().flatten().filter_map(|k| hash(&k[KIT]["$data"])).filter(|k| is_hair(*k)).collect()
+        };
+        let (mut looks, mut had_hair) = (0, 0);
+        character_looks::every_npc_look(base, |save, body| {
+            let pick = |style: bool| scalp_catalogue().iter().find(|s| s.body == body && s.style == style).unwrap().item;
+            let (style, colour) = (pick(true), pick(false));
+            let player = |save: &Save| {
+                let doc = save.section_json(APPEARANCE).unwrap();
+                doc.pointer(PLAYERS).unwrap().as_array().unwrap().iter().find(|p| hash(&p["$key"]) == Some(body.player())).unwrap().clone()
+            };
+            let before = player(save);
+            had_hair += usize::from(!hair_of(&before[CACHE]).is_empty());
+            let original = save.bytes();
+            let mut edited = save.clone();
+            wear(&mut edited, body, Some(style), Some(colour)).unwrap();
+            let edited = Save::load(&edited.bytes()).unwrap();
+            let after = player(&edited);
+            assert_eq!(current_item(&edited, body, SCALP_STYLE).unwrap(), Some(style));
+            assert_eq!(current_item(&edited, body, SCALP_COLOUR).unwrap(), Some(colour));
+            assert!(hair_of(&after[CACHE]).is_empty());
+            assert_eq!(after[CACHE].as_array().unwrap().len(), before[CACHE].as_array().unwrap().len());
+            for (old, row) in before[RECORDS].as_array().unwrap().iter().zip(after[RECORDS].as_array().unwrap()) {
+                let key = hash(&row["$key"]).unwrap();
+                let hair = hair_of(&row[KITS]);
+                if BODY_LOOKS.contains(&key) && !old[KITS].as_array().unwrap().is_empty() {
+                    assert_eq!(hair, [style], "{key:08x}");
+                } else if key == WORN {
+                    assert!(hair.is_empty());
+                } else if OUTFIT_SLOTS.contains(&key) {
+                    assert_eq!(old, row, "named outfits stay as they are");
+                }
+                // Everything that is not scalp hair or its colour survives in order.
+                let rest = |r: &Value| -> Vec<Value> {
+                    r[KITS].as_array().unwrap().iter().filter(|k| hash(&k[KIT]["$data"]).is_some_and(|k| !is_hair(k) && !face_kits::is_scalp_colour(k))).cloned().collect()
+                };
+                assert_eq!(rest(old), rest(row));
+            }
+            for (key, bytes) in save.section_bodies() {
+                if ![APPEARANCE, INVENTORY].contains(&key) {
+                    assert_eq!(edited.section_bytes(key), Some(bytes));
+                }
+            }
+            // The look is still recognised, repeating changes nothing, and undo is exact.
+            character_looks::still_valid(&edited, body);
+            let mut again = edited.clone();
+            assert_eq!(wear(&mut again, body, Some(style), Some(colour)).unwrap(), (0, false));
+            assert_eq!(save.bytes(), original);
+            looks += 1;
+        });
+        println!("{looks} looks, {had_hair} with their own hair");
+        assert!(looks > at_least && had_hair > at_least * 2 / 3);
     }
 
     #[test]

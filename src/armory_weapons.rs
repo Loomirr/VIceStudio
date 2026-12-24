@@ -1,5 +1,5 @@
-//! Story inventory recipes and base-kit parts from Save Garage 1.52.0's
-//! gundata, gunvariants and guns modules.
+//! Story inventory recipes and base-kit parts, from weapon specs in game data and
+//! the kit trees of game-written saves.
 use super::*;
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -13,6 +13,33 @@ mod spares;
 pub(super) mod throwables;
 pub(super) use loadout::{LockerState, WeaponInstance, instances, locker_states};
 
+const WEATHERING: &str = "$0x73d707b5";
+#[cfg(test)]
+#[test]
+#[ignore = "local story archive"]
+fn story269_roundtrip() {
+    let path = std::env::var_os("VICE_STORY_TRIAL").unwrap();
+    let package = crate::package::Package::open(std::path::Path::new(&path)).unwrap();
+    let mut checked = 0;
+    for i in 0..package.slots.len() {
+        let save = Save::load(&package.read_slot(i).unwrap()).unwrap();
+        let doc = save.section_json(INV).unwrap();
+        for owner in 0..2 {
+            let view = Armory::read(&doc,owner).unwrap();
+            let instances = view.instances.unwrap();
+            if let Some(gun) = instances.iter().find(|g| g.weathering.is_some()) {
+                let mut draft = save.clone();
+                let from = gun.weathering.unwrap();
+                apply_weathering(&mut draft,owner,gun.guid,gun.id,from,from.wrapping_add(1)).unwrap();
+                let reopened = Save::load(&draft.bytes()).unwrap();
+                assert!(save.section_bodies().filter(|(k,_)| *k!=INV).eq(reopened.section_bodies().filter(|(k,_)| *k!=INV)));
+                checked += 1;
+            }
+        }
+    }
+    println!("verified {checked} cases in {} slots", package.slots.len());
+    assert!(checked > 0);
+}
 const HISTORY: &str = "$0x62edb0ef";
 const DISCOVERY: u32 = 0xdbf71c51;
 const CREATE_OWNERS: [usize; 2] = [0, 1];
@@ -36,6 +63,96 @@ struct Recipe {
 mod tests {
     use super::*;
     const SAMPLE: &[u8] = include_bytes!("../fixtures/armory-story.jsav");
+
+    #[test]
+    fn owned_finish_panel_exposes_weathering() {
+        let mut save = Save::load(SAMPLE).unwrap();
+        let model = game_hash("weaponspec_pistol_service_default");
+        apply(&mut save, 0, stock_assembly(model).unwrap().confirmed(0)).unwrap();
+        let doc = save.section_json(INV).unwrap();
+        let view = Armory::read(&doc, 0).unwrap();
+        let gun = view.instances.as_ref().unwrap().iter().find(|w| w.id==model).unwrap();
+        for width in [480., 1100.] {
+            let ctx = egui::Context::default();
+            crate::studio_ui::configure(&ctx);
+            let mut picker = WeaponPicker::default();
+            picker.smith_tab = smith::Tab::Finish;
+            picker.selected = Some(gun.guid);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 820.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(picker.show(ui, &view, false).is_none());
+                });
+            });
+            let from = gun.weathering.unwrap();
+            assert_eq!(picker.weathering_draft, Some(((0, gun.guid, from), from)));
+        }
+    }
+
+    #[test]
+    #[ignore = "writes the synthetic practice loadout"]
+    fn write_armory_sample() {
+        let mut save = Save::load(SAMPLE).unwrap();
+        let mut added = [0, 0];
+        for (owner, names) in [
+            (0, ["pistol_service_default", "smg_micro_default", "shotgun_double_default", "autorifle_assault_default", "sniper_hunter_default"]),
+            (1, ["pistol_civilian_default", "revolver_heavy_default", "smg_compact_default", "shotgun_combat_default", "tacrifle_hunting_default"]),
+        ] {
+            for name in names {
+                let id = game_hash(&format!("weaponspec_{name}"));
+                match stock_assembly(id).map_err(str::to_owned).and_then(|kit| apply(&mut save, owner, kit.confirmed(owner))) {
+                    Ok(()) => added[owner] += 1,
+                    Err(e) => println!("{name}: {e}"),
+                }
+            }
+        }
+        println!("verified {added:?} weapons");
+        std::fs::write(std::env::var("VICE_SAMPLE_OUT").unwrap(), save.bytes()).unwrap();
+    }
+
+    #[test]
+    fn weathering_updates_only_the_selected_owned_row() {
+        let mut save = Save::load(SAMPLE).unwrap();
+        let models = [
+            game_hash("weaponspec_pistol_service_default"),
+            game_hash("weaponspec_pistol_civilian_default"),
+        ];
+        for model in models {
+            apply(&mut save, 0, stock_assembly(model).unwrap().confirmed(0)).unwrap();
+        }
+
+        let mut expected = save.section_json(INV).unwrap();
+        let view = Armory::read(&expected, 0).unwrap();
+        let weapon = view.instances.unwrap().into_iter().find(|row| row.id == models[1]).unwrap();
+        let from = weapon.weathering.unwrap();
+        let to = from.wrapping_add(1);
+        let base = format!("{PLAYERS}/{}", view.player);
+        let inventory = expected.pointer(&base).unwrap();
+        let guns = rows(inventory, 2).unwrap();
+        let index = guns.iter().find(|row| row.guid == weapon.guid).unwrap().index;
+        let (_, suffix) = weathering_column(&inventory[LISTS[2]], guns.len()).unwrap();
+        let path = format!("{base}/{}/{WEATHERING}{suffix}/{index}", LISTS[2]);
+        *expected.pointer_mut(&path).unwrap() = json!(to);
+        apply_weathering(&mut save, 0, weapon.guid, weapon.id, from, to).unwrap();
+        assert_eq!(save.section_json(INV).unwrap(), expected);
+        let before = save.bytes();
+        assert!(apply_weathering(&mut save, 0, weapon.guid, weapon.id, from, to).is_err());
+        assert_eq!(save.bytes(), before);
+
+        let list = format!("{base}/{}", LISTS[2]);
+        let ids = expected.pointer(&list).unwrap().get(ITEM).unwrap();
+        let ids_suffix = if ids.is_array() { "" } else { "/$data" };
+        let throwable = game_hash("weaponspec_thrown_grenade_default");
+        save.patch_section(INV, &[
+            (&format!("{list}/{ITEM}{ids_suffix}/{index}"), json!(throwable)),
+        ]).unwrap();
+        let before = save.bytes();
+        assert!(apply_weathering(&mut save, 0, weapon.guid, throwable, to, from).is_err());
+        assert_eq!(save.bytes(), before);
+    }
 
     #[test]
     fn collectible_menu_retains_all_supported_story_effects() {
@@ -392,15 +509,15 @@ fn container(main: &[Row], root: u64) -> Result<u64, String> {
     Ok(c.guid)
 }
 fn array_mut<'a>(node: &'a mut Value, key: &str) -> Result<&'a mut Vec<Value>, String> {
-    // Damage mode state is a char_array in title-written saves.
+    // The weathering byte column is a char_array in title-written saves.
     let value = node.get(key).ok_or(LAYOUT)?;
-    if key == "$0x73d707b5" && value["$content"] == "char_array" {
+    if key == WEATHERING && value["$content"] == "char_array" {
         if value.get("$data").is_some_and(|data| {
             !data
                 .as_array()
                 .is_some_and(|rows| rows.iter().all(|v| v.as_u64().is_some_and(|n| n <= 255)))
         }) {
-            return Err("Unrecognized weapon damage-mode column.".into());
+            return Err("Unrecognized weapon weathering byte column.".into());
         }
     } else {
         column(node, key)?;
@@ -416,6 +533,54 @@ fn array_mut<'a>(node: &'a mut Value, key: &str) -> Result<&'a mut Vec<Value>, S
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or_else(|| LAYOUT.into())
+}
+
+fn weathering_byte(value: &Value) -> Option<u8> {
+    u8::try_from(value.as_u64()?).ok()
+}
+
+fn weathering_column(list: &Value, rows: usize) -> Option<(&[Value], &'static str)> {
+    let column = list.get(WEATHERING)?;
+    let (values, suffix) = if let Some(values) = column.as_array() {
+        (values, "")
+    } else if column["$content"] == "char_array" {
+        (column["$data"].as_array()?, "/$data")
+    } else {
+        return None;
+    };
+    (values.len() == rows).then_some((values.as_slice(), suffix))
+}
+
+fn apply_weathering(
+    save: &mut Save,
+    owner: usize,
+    weapon: u64,
+    model: u32,
+    from: u8,
+    to: u8,
+) -> Result<(), String> {
+    let mut expected = save.section_json(INV)?;
+    let view = Armory::read(&expected, owner)?;
+    let selected = view.instances?.into_iter()
+        .find(|row| row.guid == weapon && row.id == model && row.weathering == Some(from))
+        .ok_or("The selected weapon or weathering byte changed.")?;
+    let base = format!("{PLAYERS}/{}", view.player);
+    let inventory = expected.pointer(&base).ok_or(LAYOUT)?;
+    let guns = rows(inventory, 2)?;
+    let row = unique(guns.iter().filter(|row| row.guid == selected.guid))?;
+    let (_, suffix) = weathering_column(&inventory[LISTS[2]], guns.len()).ok_or(LAYOUT)?;
+    let path = format!("{base}/{}/{WEATHERING}{suffix}/{}", LISTS[2], row.index);
+    if from == to {
+        return Ok(());
+    }
+    *expected.pointer_mut(&path).ok_or(LAYOUT)? = json!(to);
+    let mut next = save.clone();
+    next.patch_section(INV, &[(&path, json!(to))])?;
+    if Save::load(&next.bytes())?.section_json(INV)? != expected {
+        return Err("The weathering byte update could not be verified.".into());
+    }
+    *save = next;
+    Ok(())
 }
 
 fn parent_index(inv: &mut Value, parent: u64) -> Result<usize, String> {
@@ -572,6 +737,7 @@ pub(super) enum Action {
     Switch(loadout::Switch),
     Material(loadout::MaterialChange),
     CopyParts(loadout::CopyParts),
+    Weathering { weapon: u64, model: u32, from: u8, to: u8 },
 }
 #[derive(Clone, Copy)]
 pub(super) enum Creation {
@@ -612,6 +778,9 @@ pub(super) fn apply(save: &mut Save, owner: usize, action: Action) -> Result<(),
     };
     if matches!(action, Action::Assemble(..) | Action::CreatePreset(..)) && !CREATE_OWNERS.contains(&owner) {
         return Err(LAYOUT.into());
+    }
+    if let Action::Weathering { weapon, model, from, to } = action {
+        return apply_weathering(save, owner, weapon, model, from, to);
     }
     if let Action::CopyParts(request) = action {
         return loadout::apply_copy(save, owner, request);
@@ -713,7 +882,7 @@ pub(super) fn apply(save: &mut Save, owner: usize, action: Action) -> Result<(),
                 .ok_or("This legendary kit fits a different weapon.")?;
             add_legendary(&mut inv, &main, first, weapon, variant)?;
         }
-        Action::Confirmed(..) | Action::EnableFinish { .. } | Action::Switch(_) | Action::Material(_) | Action::CopyParts(_) => unreachable!(),
+        Action::Confirmed(..) | Action::EnableFinish { .. } | Action::Switch(_) | Action::Material(_) | Action::CopyParts(_) | Action::Weathering { .. } => unreachable!(),
         Action::Spare(request) => {
             let w = view.instances.as_ref().map_err(Clone::clone)?.iter()
                 .find(|w|w.guid == request.instance).ok_or("Reselect the weapon.")?;
@@ -758,7 +927,7 @@ pub(super) fn apply(save: &mut Save, owner: usize, action: Action) -> Result<(),
                     .iter()
                     .any(|k| k.guid == first && k.id == kit && k.parent == instance && k.equipped)
             }),
-        Action::Confirmed(..) | Action::EnableFinish { .. } | Action::Switch(_) | Action::Material(_) | Action::CopyParts(_) => unreachable!(),
+        Action::Confirmed(..) | Action::EnableFinish { .. } | Action::Switch(_) | Action::Material(_) | Action::CopyParts(_) | Action::Weathering { .. } => unreachable!(),
     } {
         return Err("Weapon failed ownership read-back.".into());
     }
@@ -968,6 +1137,9 @@ impl NativeAssemblyPicker {
                     }
                 }
                 if included && slots.len() > 1 {
+                    if ui.max_rect().right() - ui.cursor().left() < 215. {
+                        ui.end_row();
+                    }
                     let state = &mut self.mounts[index];
                     egui::ComboBox::from_id_salt(("native-create-mount", view.owner, model, self.kind, index))
                         .selected_text(state.checked_sub(1).and_then(|n| slots.get(usize::from(n)))
@@ -1005,11 +1177,13 @@ impl NativeAssemblyPicker {
         } else {
             format!("Add to {}’s draft inventory", OWNER[view.owner])
         };
-        ui.add_enabled(!pending && assembled.is_ok(), egui::Button::new(caption)).clicked()
+        ui.add_enabled(!pending && assembled.is_ok(), crate::studio_ui::primary(&caption)).clicked()
             .then_some(Action::Assemble(model, self.kind, self.omit, self.mounts))
     }
 }
 
+#[path = "armory_bench.rs"]
+pub(super) mod bench;
 #[path = "armory_smith.rs"]
 mod smith;
 
@@ -1028,6 +1202,7 @@ pub(super) struct WeaponPicker {
     spares: spares::Browser,
     smith_tab: smith::Tab,
     ammo_requested: bool,
+    weathering_draft: Option<((usize, u64, u8), u8)>,
 }
 impl WeaponPicker {
     pub(super) fn has_pending(&self) -> bool {
@@ -1042,6 +1217,7 @@ impl WeaponPicker {
     }
     pub(super) fn clear_staging(&mut self) {
         self.confirm_create = None;
+        self.weathering_draft = None;
         self.assembly_picker = NativeAssemblyPicker::default();
         self.appearance.clear_pending();
         self.components.clear_staging();
@@ -1125,7 +1301,26 @@ impl WeaponPicker {
     }
 
     pub(super) fn show(&mut self, ui:&mut egui::Ui, view:&Armory, pending:bool)->Option<Action> {
-        if let Some((owner,build))=self.confirm_create {
+        if self.confirm_create.is_some() {
+            return self.confirm_new(ui, view, pending);
+        }
+        let action=self.browse(ui,view,pending)?;
+        self.review(view, action)
+    }
+
+    /// Ask before adding a weapon the story hasn't shown yet.
+    fn review(&mut self, view: &Armory, action: Action) -> Option<Action> {
+        if let Some(build)=action.creation() {
+            if !view.discovered.contains(&build.model()) {
+                self.confirm_create=Some((view.owner,build));
+                return None;
+            }
+        }
+        Some(action)
+    }
+
+    fn confirm_new(&mut self, ui:&mut egui::Ui, view:&Armory, pending:bool)->Option<Action> {
+        let (owner,build)=self.confirm_create?;
             let id=build.model();
             if view.owner!=owner || view.recorded.contains(&id) || view.discovered.contains(&id) {
                 self.confirm_create=None;
@@ -1138,23 +1333,14 @@ impl WeaponPicker {
             }
             ui.label("This weapon is undiscovered. Adding it is experimental and leaves story discovery unchanged.");
             ui.weak("Only the selected build will be added to this character’s draft inventory.");
-            return ui.horizontal_wrapped(|ui|{
+            ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(!pending,egui::Button::new("Confirm experimental weapon")).clicked(){
                     self.confirm_create=None;
                     return Some(build.action().confirmed(owner));
                 }
                 if ui.button("Cancel").clicked(){self.confirm_create=None;}
                 None
-            }).inner;
-        }
-        let action=self.browse(ui,view,pending)?;
-        if let Some(build)=action.creation() {
-            if !view.discovered.contains(&build.model()) {
-                self.confirm_create=Some((view.owner,build));
-                return None;
-            }
-        }
-        Some(action)
+            }).inner
     }
     fn browse(
         &mut self,
@@ -1170,78 +1356,10 @@ impl WeaponPicker {
                 return None;
             }
         };
-        let previous_mode = self.add_mode;
-        ui.add_enabled_ui(!editing, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(
-                    &mut self.add_mode,
-                    false,
-                    format!("Owned weapons · {}", instances.len()),
-                );
-                ui.selectable_value(&mut self.add_mode, true, "Add a weapon");
-            })
-        });
-        if self.add_mode != previous_mode {
-            self.query.clear();
-            self.page = 0;
-            self.selected = None;
-            self.spares = Default::default();
-            self.assembly_picker = NativeAssemblyPicker::default();
-        }
-        let mut options: Vec<(u64, String)> = if self.add_mode {
-            ui.add_enabled(
-                !editing,
-                egui::Checkbox::new(&mut self.show_undiscovered, "Show undiscovered weapons · experimental"),
-            );
-            native_create_models()
-                .iter()
-                .copied()
-                .filter(|id| {
-                    creation_visible(view.owner, view.recorded.contains(id),
-                        view.discovered.contains(id), self.show_undiscovered)
-                })
-                .map(|id| (u64::from(id), recipe_policy::title(id).unwrap_or_else(|| format!("Weapon {id:08X}"))))
-                .collect()
-        } else {
-            ui.add_enabled(
-                !editing,
-                egui::Checkbox::new(&mut self.equipped_only, "Equipped only"),
-            );
-            let mut totals = BTreeMap::new();
-            let mut counts = BTreeMap::new();
-            for r in instances {
-                *totals.entry(r.id).or_insert(0usize) += 1;
-            }
-            instances
-                .iter()
-                .map(|r| {
-                    let count = counts.entry(r.id).or_insert(0usize);
-                    *count += 1;
-                    let label = if totals[&r.id] > 1 {
-                        format!("{} · copy {}", name(r.id), count)
-                    } else {
-                        name(r.id)
-                    };
-                    (r, label)
-                })
-                .filter(|(weapon, _)| !self.equipped_only || weapon.equipped)
-                .map(|(weapon, label)| (weapon.guid, label))
-                .collect()
-        };
-        let filter = ui.add_enabled(
-            !editing,
-            egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Find a weapon")
-                .desired_width(ui.available_width().min(260.)),
-        );
-        if filter.changed() {
-            self.page = 0;
-        }
-        let query = self.query.trim().to_lowercase();
-        options.retain(|(_, n)| n.to_lowercase().contains(&query));
-        options.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        self.filters(ui, instances.len(), editing, false);
+        let options = self.options(view, instances);
         if options.is_empty() {
-            ui.weak(if query.is_empty() {
+            ui.weak(if self.query.trim().is_empty() {
                 "No weapons available here."
             } else {
                 "No matching weapons."
@@ -1356,6 +1474,84 @@ impl WeaponPicker {
         self.weapon_details(ui, view, instances, &options, pending)
     }
 
+    /// Owned or new, the equipped filter and the search.
+    fn filters(&mut self, ui: &mut egui::Ui, owned: usize, editing: bool, one_row: bool) {
+        let previous_mode = self.add_mode;
+        ui.add_enabled_ui(!editing, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                use crate::studio_ui::pill;
+                if pill(ui, !self.add_mode, "Owned", &owned.to_string()).clicked() {
+                    self.add_mode = false;
+                }
+                if pill(ui, self.add_mode, "Add a weapon", "").clicked() {
+                    self.add_mode = true;
+                }
+                if !self.add_mode && pill(ui, self.equipped_only, "Equipped only", "").clicked() {
+                    self.equipped_only = !self.equipped_only;
+                }
+                if ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Find a weapon").desired_width(if one_row { (ui.max_rect().right() - ui.cursor().left() - if self.add_mode { 210. } else { 12. }).clamp(80., 190.) } else { 190. })).changed() {
+                    self.page = 0;
+                }
+                if self.add_mode && one_row {
+                    ui.checkbox(&mut self.show_undiscovered, "Undiscovered · experimental");
+                }
+            })
+        });
+        if self.add_mode && !one_row {
+            ui.add_enabled(
+                !editing,
+                egui::Checkbox::new(&mut self.show_undiscovered, "Show undiscovered weapons · experimental"),
+            );
+        }
+        if self.add_mode != previous_mode {
+            self.query.clear();
+            self.page = 0;
+            self.selected = None;
+            self.spares = Default::default();
+            self.assembly_picker = NativeAssemblyPicker::default();
+        }
+    }
+
+    /// The weapons to list, by name.
+    fn options(&self, view: &Armory, instances: &[WeaponInstance]) -> Vec<(u64, String)> {
+        let mut options: Vec<(u64, String)> = if self.add_mode {
+            native_create_models()
+                .iter()
+                .copied()
+                .filter(|id| {
+                    creation_visible(view.owner, view.recorded.contains(id),
+                        view.discovered.contains(id), self.show_undiscovered)
+                })
+                .map(|id| (u64::from(id), recipe_policy::title(id).unwrap_or_else(|| format!("Weapon {id:08X}"))))
+                .collect()
+        } else {
+            let mut totals = BTreeMap::new();
+            let mut counts = BTreeMap::new();
+            for r in instances {
+                *totals.entry(r.id).or_insert(0usize) += 1;
+            }
+            instances
+                .iter()
+                .map(|r| {
+                    let count = counts.entry(r.id).or_insert(0usize);
+                    *count += 1;
+                    let label = if totals[&r.id] > 1 {
+                        format!("{} · copy {}", name(r.id), count)
+                    } else {
+                        name(r.id)
+                    };
+                    (r, label)
+                })
+                .filter(|(weapon, _)| !self.equipped_only || weapon.equipped)
+                .map(|(weapon, label)| (weapon.guid, label))
+                .collect()
+        };
+        let query = self.query.trim().to_lowercase();
+        options.retain(|(_, n)| n.to_lowercase().contains(&query));
+        options.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        options
+    }
+
     fn weapon_details(
         &mut self,
         ui: &mut egui::Ui,
@@ -1459,4 +1655,22 @@ impl WeaponPicker {
         }
         grant
     }
+}
+#[cfg(test)]
+pub(crate) fn rehearse_worn(save: &Save) -> usize {
+    let data = save.section_json(INV).unwrap();
+    (0..2).map(|o| Armory::read(&data, o).unwrap().instances.unwrap().iter().filter(|g| g.weathering.is_some_and(|w| w > 0)).count()).sum()
+}
+#[cfg(test)]
+pub(crate) fn rehearse_clean(save: &mut Save) -> Result<bool, String> {
+    let data = save.section_json(INV)?;
+    for owner in 0..2 {
+        for gun in Armory::read(&data, owner)?.instances? {
+            if let Some(from) = gun.weathering.filter(|w| *w > 0) {
+                apply(save, owner, Action::Weathering { weapon: gun.guid, model: gun.id, from, to: 0 })?;
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

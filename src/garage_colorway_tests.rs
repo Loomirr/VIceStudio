@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn colorway_factory_layouts() {
-    assert_eq!(PRESETS.len(), 633);
+    assert_eq!(PRESETS.len(), 635);
     for area in 0..3 {
         assert_eq!(
             PRESETS
@@ -133,5 +133,23 @@ fn colorway_layered_and_compact_choices() {
             )
             .is_err()
         );
+    }
+}
+
+#[test]
+fn colorway_unlabelled_wheels_are_mount_specific() {
+    let model = game_hash("italirsx");
+    let baseline = stock::standard_parts(model).unwrap();
+    for (word, item) in [(0xe530c734, 0x324d41a6), (0x94bbe9d5, 0x3d9a7f2f)] {
+        let preset = BY_WORD[&word];
+        assert_eq!((preset.area, preset.item), (0, item));
+        assert!(preset.paint.is_none());
+        assert!(plan(baseline, model, 1, Pick::Preset(word), &[]).is_err());
+        let mut words = baseline.to_vec();
+        let sites = group(baseline, 0).unwrap().sites;
+        for &i in sites.iter().rev() { words.remove(i); }
+        words.push(word);
+        assert_eq!(group(&words, 0).unwrap().direct, Some(word));
+        assert_eq!(group(&words, 1).unwrap().direct, group(baseline, 1).unwrap().direct);
     }
 }

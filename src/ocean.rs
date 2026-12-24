@@ -13,12 +13,18 @@ pub struct Card<'a> {
     pub detail: String,
     pub selected: bool,
     pub image: Option<u32>,
+    /// Marks a car with saved damage or dirt.
+    pub repair: bool,
 }
 #[derive(Default)]
 pub struct Inventory {
     pub expanded: bool,
     pub favorites: bool,
+    /// Fill a tall area with rows of cards instead of a one-row dock.
+    pub grid: bool,
     stars: HashSet<u64>,
+    /// Where the last clicked card was, so its picture can fly from there.
+    pub from: Option<Rect>,
     page: usize,
     filter: Option<egui::Id>,
 }
@@ -118,13 +124,15 @@ pub fn scene<R>(
         if let Some(tex) = photo.as_ref() {
             let mut layer = panel(ui, img, "ocean-hero");
             layer.set_clip_rect(img);
-            if let Some(face) = portrait {
-                let center = (r.left() + width + m + r.right()) * 0.5;
-                let uv = portrait_uv(img.aspect_ratio() / tex.aspect_ratio(), face, (center-img.left())/img.width());
-                layer.painter().image(tex.id(), img, uv, C::WHITE);
-            } else {
-                skin::cover(&layer, tex, img, 0.51, C::WHITE);
-            }
+            let center = (r.left() + width + m + r.right()) * 0.5;
+            skin::crossfade(layer.painter(), egui::Id::new("stage-photo"), Some(tex), |p, tex| {
+                let uv = if let Some(face) = portrait {
+                    portrait_uv(img.aspect_ratio() / tex.aspect_ratio(), face, (center-img.left())/img.width())
+                } else {
+                    skin::cover_uv(img.size(), tex, pos2(0.5, 0.51), 1.)
+                };
+                p.image(tex.id(), img, uv, C::WHITE);
+            });
             let fade = Rect::from_min_max(
                 img.min,
                 pos2((r.left() + width + 125.).min(img.right()), img.bottom()),
@@ -211,6 +219,8 @@ pub fn tabs<T: Copy + PartialEq, const N: usize>(
     selected: &mut T,
     values: [(T, &str); N],
 ) {
+    let id = ui.make_persistent_id(("ocean-tabs", values[0].1));
+    let mut line = None;
     let row = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.;
         ui.spacing_mut().button_padding = vec2(3., 4.);
@@ -224,15 +234,23 @@ pub fn tabs<T: Copy + PartialEq, const N: usize>(
                 )
                 .frame(false),
             );
-            if active || b.has_focus() || b.hovered() {
-                let r = Rect::from_min_size(b.rect.left_bottom(), vec2(b.rect.width(), 2.));
-                ui.painter().add(skin::gradient_box(r, 0.));
+            if active {
+                line = Some(b.rect);
+            } else if b.has_focus() || b.hovered() {
+                ui.painter().hline(b.rect.x_range(), b.rect.bottom() + 1., Stroke::new(1., SKY.gamma_multiply(0.6)));
             }
             if b.clicked() {
                 *selected = key;
             }
         }
     });
+    if let Some(on) = line {
+        // The line slides along a row, and jumps when the tabs wrap onto another.
+        let left = ui.max_rect().left();
+        let x = skin::glide(ui.ctx(), id.with("x"), on.left() - left, 0.28);
+        let w = skin::glide(ui.ctx(), id.with("w"), on.width(), 0.28);
+        ui.painter().add(skin::gradient_box(Rect::from_min_size(pos2(left + x, on.bottom()), vec2(w, 2.5)), 1.));
+    }
     let y = row.response.rect.bottom() + 2.;
     ui.painter()
         .hline(ui.max_rect().x_range(), y, Stroke::new(1., LINE));
@@ -261,10 +279,11 @@ impl Inventory {
         dock.spacing_mut().button_padding = vec2(9., 4.);
         dock.spacing_mut().item_spacing = vec2(6., 6.);
         dock.spacing_mut().interact_size.y = 28.;
-        let cols = ((body.width() / if owner.is_some() { 178. } else { 248. }).floor() as usize)
+        let head = if self.grid { 76. } else { 34. };
+        let cols = ((body.width() / if self.grid { 152. } else if owner.is_some() { 178. } else { 248. }).floor() as usize)
             .clamp(2, if owner.is_some() { 9 } else { 7 });
-        let rows = if self.expanded {
-            ((body.height() - 46.) / 148.).floor().max(1.) as usize
+        let rows = if self.expanded || self.grid {
+            ((body.height() - head - 12.) / if self.grid { 164. } else { 148. }).floor().max(1.) as usize
         } else {
             1
         };
@@ -299,21 +318,35 @@ impl Inventory {
                 self.expanded = false;
             }
         }
+        if self.grid && dock.rect_contains_pointer(area) {
+            let turn = dock.input(|i| i.raw_scroll_delta.y);
+            if turn < -0.5 && self.page + 1 < pages {
+                self.page += 1;
+            } else if turn > 0.5 && self.page > 0 {
+                self.page -= 1;
+            }
+        }
         let cramped = area.width() < 990.;
         let controls = if cramped { 120. } else { 216. };
         let mut left = panel(
             &mut dock,
-            Rect::from_min_max(body.min, pos2(body.right() - controls, body.top() + 34.)),
+            Rect::from_min_max(body.min, pos2(if self.grid { body.right() } else { body.right() - controls }, body.top() + head)),
             "inventory-options",
         );
-        left.horizontal_centered(|ui| {
+        let row = |ui: &mut Ui, draw: &mut dyn FnMut(&mut Ui)| {
+            if head > 34. { ui.horizontal_wrapped(|ui| draw(ui)); } else { ui.horizontal_centered(|ui| draw(ui)); }
+        };
+        let mut filters = Some(filters);
+        row(&mut left, &mut |ui: &mut Ui| {
             if area.width() >= 1140. && (owner.is_none() || area.width() >= 1260.) {
                 let (icon, _) = ui.allocate_exact_size(vec2(22., 22.), Sense::hover());
                 skin::icon(ui.painter(), icon.center(), Icon::Bag, SKY);
                 ui.label(egui::RichText::new("Inventory").font(display(19.)));
                 ui.add_space(12.);
             }
-            filters(ui);
+            if let Some(filters) = filters.take() {
+                filters(ui);
+            }
             ui.toggle_value(
                 &mut self.favorites,
                 if cramped { "★" } else { "★  Favorites" },
@@ -323,12 +356,13 @@ impl Inventory {
         let mut right = panel(
             &mut dock,
             Rect::from_min_max(
-                pos2(body.right() - controls, body.top()),
-                pos2(body.right(), body.top() + 34.),
+                pos2(body.right() - controls, body.top() + head - 34.),
+                pos2(body.right(), body.top() + head),
             ),
             "inventory-nav",
         );
         right.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !self.grid {
             let (rect, b) = ui.allocate_exact_size(vec2(29., 28.), Sense::click());
             ui.painter().rect(
                 rect,
@@ -360,6 +394,7 @@ impl Inventory {
             {
                 self.expanded = !self.expanded;
             }
+            }
             if ui
                 .add_enabled(self.page + 1 < pages, egui::Button::new("›"))
                 .on_hover_text("Next page")
@@ -386,8 +421,11 @@ impl Inventory {
                 );
             }
         });
-        let grid = Rect::from_min_max(body.min + vec2(0., 43.), body.max);
+        let grid = Rect::from_min_max(body.min + vec2(0., head + 9.), body.max);
         let mut cards = panel(&mut dock, grid, "inventory-cards");
+        // A new page or filter fades in.
+        let fresh = skin::since_change(cards.ctx(), cards.id().with("fresh"), (self.page, key), 0.22);
+        cards.set_opacity(0.25 + 0.75 * fresh);
         cards.set_clip_rect(ui.clip_rect().intersect(grid.expand(5.)));
         if total == 0 {
             cards.colored_label(
@@ -438,7 +476,7 @@ impl Inventory {
             let lift = cards
                 .ctx()
                 .animate_bool_with_time(key.with("lift"), hover, 0.12);
-            let rect = rect.translate(vec2(0., -2. * lift));
+            let rect = rect.translate(vec2(0., -4. * if skin::still(cards.ctx()) { 0. } else { lift }));
             let p = cards.painter_at(rect.expand(3.));
             if item.selected {
                 p.add(skin::gradient_box(rect.expand(2.), 13.));
@@ -519,6 +557,16 @@ impl Inventory {
                 FontId::proportional(16.),
                 if saved || fav.hovered() { PINK } else { WHITE },
             );
+            if item.repair {
+                let c = star.center() - vec2(31., 0.);
+                let beat = if skin::still(cards.ctx()) { 0.5 } else {
+                    cards.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                    0.5 + 0.5 * (cards.input(|i| i.time) * 2.6).sin() as f32
+                };
+                p.circle_filled(c, 13. + 2.5 * beat, skin::AMBER.gamma_multiply(0.22));
+                p.circle_filled(c, 12., skin::AMBER);
+                skin::icon_sized(&p, c, Icon::Wrench, NIGHT, 0.85);
+            }
             fav.on_hover_text(if saved {
                 "Remove favorite"
             } else {
@@ -579,11 +627,62 @@ impl Inventory {
                 && enabled
             {
                 clicked = Some(item.id);
+                self.from = Some(rect);
                 self.expanded = false;
             }
         }
         clicked
     }
+}
+
+/// The wardrobe on a wide window: the character with their outfit slots, the outfit
+/// being built, and room on the right for the closet. Returns the closet's area.
+pub fn dressing_room(area: Rect, building: bool) -> (Rect, Rect, Rect) {
+    let photo = Rect::from_min_size(area.min, vec2((area.width() * 0.255).clamp(300., 430.), area.height()));
+    let rest = Rect::from_min_max(pos2(photo.right(), area.top()), area.max);
+    if !building {
+        return (photo, rest, Rect::NOTHING);
+    }
+    let middle = Rect::from_min_size(rest.min, vec2((rest.width() * 0.44).clamp(380., 560.), rest.height()));
+    (photo, middle, Rect::from_min_max(pos2(middle.right(), rest.top()), rest.max))
+}
+
+/// Paint the dressing room's photo and hand out its parts: controls, outfit slots
+/// under the name, and the board of worn pieces.
+pub fn dress<R>(ui: &mut Ui, (image, middle): (Rect, Rect), building: bool, photo: Option<TextureHandle>, name: &str,
+    key: impl std::hash::Hash, draw: impl FnOnce(&mut Ui, &mut Ui, &mut Ui) -> R) -> R {
+    let p = ui.painter_at(image);
+    p.rect_filled(image, 0, skin::PANEL);
+    let face = skin::person_at(ui.ctx(), "wardrobe", name.eq_ignore_ascii_case("Jason"));
+    skin::crossfade(&p, egui::Id::new("dress-photo"), photo.as_ref(), |p, tex| {
+        p.image(tex.id(), image, skin::cover_uv(image.size(), tex, pos2(face, 0.4), 1.), C::WHITE);
+    });
+    let rail = (image.height() * 0.44).clamp(300., 380.);
+    let top = image.bottom() - rail;
+    if !building {
+        p.rect_filled(image, 0, C::from_rgba_unmultiplied(8, 15, 30, 120));
+    }
+    skin::fade_down(&p, Rect::from_min_max(pos2(image.left(), top - 110.), pos2(image.right(), top + 40.)), 0, 222);
+    skin::fade_down(&p, Rect::from_min_max(pos2(image.left(), top + 40.), image.max), 222, 252);
+    let pad = vec2(22., 16.);
+    let inner = middle.shrink2(vec2(26., 16.));
+    let board_height = if !building { 0. } else { (inner.height() * 0.5).clamp(230., 470.) };
+    let board_area = if building { Rect::from_min_size(inner.min, vec2(inner.width(), board_height)) } else { Rect::from_min_max(image.min + pad, pos2(image.right() - pad.x, top - 12.)) };
+    let mut board = panel(ui, board_area, "dress-board");
+    let mut side = panel(ui, Rect::from_min_max(pos2(image.left() + pad.x, top), image.max - pad), "dress-options");
+    let mut main = panel(ui, Rect::from_min_max(pos2(inner.left(), inner.top() + if building { board_height + 12. } else { 0. }), inner.max), "dress-items");
+    for sub in [&mut main, &mut side] {
+        sub.spacing_mut().item_spacing = vec2(10., 8.);
+        sub.spacing_mut().interact_size.y = 29.;
+        sub.spacing_mut().scroll.bar_width = 6.;
+    }
+    skin::vice_scroll(&mut side, egui::ScrollArea::vertical().id_salt("dress-slots").auto_shrink([false, false]), |side| {
+        side.set_width(side.available_width());
+        skin::vice_scroll(&mut main, egui::ScrollArea::vertical().id_salt(("dress-fields", key)).auto_shrink([false, false]), |main| {
+            main.set_width(main.available_width());
+            draw(main, side, &mut board)
+        })
+    }).inner.inner
 }
 
 pub fn closet<R>(ui:&mut Ui, area:Rect, photo:Option<TextureHandle>, name:&str,

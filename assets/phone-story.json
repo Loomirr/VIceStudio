@@ -1,0 +1,760 @@
+{
+"01d27a98": {
+"after": "Play Nurse",
+"chapter": 2,
+"flags": [
+"a55312b1",
+"e5acee13"
+]
+},
+"03a885e6": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"072b3ff4": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"0814d0a6": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"0c5b75fb": {
+"after": "Making Gainz",
+"chapter": 4,
+"flags": [
+"92f23978"
+]
+},
+"0f450ed3": {
+"after": "Starting From Zero",
+"chapter": 4,
+"flags": [
+"69a0a34b"
+]
+},
+"141bd58b": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"1a9a4962": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"1fef187b": {
+"after": "Slam Dunk",
+"chapter": 2,
+"flags": [
+"412d4a54",
+"e5acee13"
+]
+},
+"2068e5a2": {
+"after": "Boobie Time",
+"chapter": 3,
+"flags": [
+"2009caf1"
+]
+},
+"246b6400": {
+"after": "Coming Home",
+"chapter": 1,
+"flags": [
+"6238899d"
+]
+},
+"2853237e": {
+"after": "The Unknown Stuntman",
+"chapter": null,
+"flags": [
+"5193ad67"
+]
+},
+"2913c629": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"2a1f61b7": {
+"after": "Quit Your Job, Sell Your House",
+"chapter": null,
+"flags": [
+"5193ad67",
+"6233e18b"
+]
+},
+"2b393413": {
+"after": "Tourist Trap",
+"chapter": 1,
+"flags": [
+"1a37d5d8"
+]
+},
+"2c83e35c": {
+"after": "Dubious Provenance",
+"chapter": 3,
+"flags": [
+"1ae45d93"
+]
+},
+"3207d50c": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"3389fae9": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225",
+"6238899d",
+"d5ca3351"
+]
+},
+"3780657c": {
+"after": "Bring Out the Chimp",
+"chapter": null,
+"flags": [
+"16a383ca"
+]
+},
+"3a5a51d5": {
+"after": "Making Gainz",
+"chapter": 4,
+"flags": [
+"92f23978"
+]
+},
+"3bd9f72f": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"3bf4d69f": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"3ef528fe": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"44deae83": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"4840ca37": {
+"after": "Boobie Time",
+"chapter": 3,
+"flags": [
+"2009caf1"
+]
+},
+"48af935a": {
+"after": "Taking Liberties",
+"chapter": 5,
+"flags": [
+"e6176ba5"
+]
+},
+"4d6fedc3": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"4dc02cf9": {
+"after": "Ocean Beach",
+"chapter": 4,
+"flags": [
+"8f7df0dd"
+]
+},
+"513e4998": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"518c336e": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"5396f971": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"55462b7a": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"58197a18": {
+"after": "The Cartel Heist",
+"chapter": 3,
+"flags": [
+"bd58c8d0"
+]
+},
+"5adb2543": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"5e956827": {
+"after": "Coming Home",
+"chapter": 1,
+"flags": [
+"6238899d"
+]
+},
+"623b6019": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"6953fe3c": {
+"after": "Boobie Time",
+"chapter": 3,
+"flags": [
+"2009caf1"
+]
+},
+"6b7013f4": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"6daf447e": {
+"after": "Dirt Track Races",
+"chapter": null,
+"flags": [
+"412d4a54"
+]
+},
+"6db4adae": {
+"after": "Bring Out the Chimp",
+"chapter": null,
+"flags": [
+"16a383ca"
+]
+},
+"6f1e60c7": {
+"after": "Bring Out the Chimp",
+"chapter": null,
+"flags": [
+"16a383ca"
+]
+},
+"7031448e": {
+"after": "Keepsake",
+"chapter": null,
+"flags": [
+"93f15254"
+]
+},
+"70f09762": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"71075c50": {
+"after": "Party Hard",
+"chapter": 4,
+"flags": [
+"a4529593"
+]
+},
+"715d2c95": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"72835a4a": {
+"after": "Boobie Time",
+"chapter": 3,
+"flags": [
+"2009caf1"
+]
+},
+"771d0cca": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"77619651": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"a8d3757d",
+"d5ca3351",
+"dd38574d"
+]
+},
+"79b6a8ee": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"7deb89e3": {
+"after": "Party Hard",
+"chapter": 4,
+"flags": [
+"a4529593"
+]
+},
+"7e6cb4b2": {
+"after": "Party Hard",
+"chapter": 4,
+"flags": [
+"a4529593"
+]
+},
+"7e9bf9fd": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"82e5b023": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"8576521b": {
+"after": "First Impressions",
+"chapter": 3,
+"flags": [
+"822b884a"
+]
+},
+"86199a43": {
+"after": "Sinfrontera National Bank",
+"chapter": 3,
+"flags": [
+"3d382b4f"
+]
+},
+"873c07c8": {
+"after": "Power Play",
+"chapter": 4,
+"flags": [
+"f2cdcab5"
+]
+},
+"8f9c5add": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"909572cc": {
+"after": "Dealer's Choice",
+"chapter": 3,
+"flags": [
+"ad3e3f7c"
+]
+},
+"90f35b2f": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"934fc232": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"95087e36": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"957e28d3": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"95fb24e0": {
+"after": "Taking Liberties",
+"chapter": 5,
+"flags": [
+"e6176ba5"
+]
+},
+"961db1f5": {
+"after": "Dubious Provenance",
+"chapter": 3,
+"flags": [
+"2ce32795"
+]
+},
+"9f3b73f7": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"a3b63c91": {
+"after": "Taking Liberties",
+"chapter": 5,
+"flags": [
+"e6176ba5"
+]
+},
+"ae3b0dd3": {
+"after": "Coming Home",
+"chapter": 1,
+"flags": [
+"6238899d"
+]
+},
+"aeb15acc": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"afb52a47": {
+"after": "Street encounter: “Sit tight, I'll help you out.”",
+"chapter": null,
+"flags": [
+"8f48287f"
+]
+},
+"b1225f4a": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"b472ac1a": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"b4adee6d": {
+"after": "Sinfrontera National Bank",
+"chapter": 3,
+"flags": [
+"3d382b4f"
+]
+},
+"b9041f73": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"b9c89aac": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"b9f58c72": {
+"after": "Dealer's Choice",
+"chapter": 3,
+"flags": [
+"ad3e3f7c"
+]
+},
+"baf5c37e": {
+"after": "Ocean Beach",
+"chapter": 4,
+"flags": [
+"8f7df0dd"
+]
+},
+"bfc61683": {
+"after": "Dealer's Choice",
+"chapter": 3,
+"flags": [
+"ad3e3f7c"
+]
+},
+"c0ba40ae": {
+"after": "Starting From Zero",
+"chapter": 4,
+"flags": [
+"69a0a34b"
+]
+},
+"c2b7baf3": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"c3990870": {
+"after": "Dubious Provenance",
+"chapter": 3,
+"flags": [
+"1ae45d93"
+]
+},
+"c43a13c2": {
+"after": "Keepsake",
+"chapter": null,
+"flags": [
+"93f15254"
+]
+},
+"c71dbe0e": {
+"after": "Meet the Heders",
+"chapter": 3,
+"flags": [
+"a8d3757d"
+]
+},
+"c9a95496": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"cc13cdab": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"cf27ffc6": {
+"after": "Party Hard",
+"chapter": 4,
+"flags": [
+"a4529593"
+]
+},
+"cf287d2c": {
+"after": "Bring Out the Chimp",
+"chapter": null,
+"flags": [
+"16a383ca"
+]
+},
+"d058819f": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"d3d89735": {
+"after": "Sinfrontera National Bank",
+"chapter": 3,
+"flags": [
+"3d382b4f"
+]
+},
+"d5eee161": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"d93815d1": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"db158746": {
+"after": "Crosstown Traffic",
+"chapter": 3,
+"flags": [
+"2b367df3"
+]
+},
+"dbb4d5e2": {
+"after": "Ocean Beach",
+"chapter": 4,
+"flags": [
+"8f7df0dd"
+]
+},
+"dfa7f6e3": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"e002ff48": {
+"after": "Slam Dunk",
+"chapter": 2,
+"flags": [
+"e5acee13"
+]
+},
+"e2fb1c3e": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225",
+"d5ca3351"
+]
+},
+"e5442c5e": {
+"after": "Dubious Provenance",
+"chapter": 3,
+"flags": [
+"1ae45d93"
+]
+},
+"e71c90bb": {
+"after": "Slam Dunk",
+"chapter": 2,
+"flags": [
+"93f15254",
+"e5acee13"
+]
+},
+"e72af09f": {
+"after": "Welcome to Vice City",
+"chapter": 3,
+"flags": [
+"a78e2e2a"
+]
+},
+"f1f9ab7b": {
+"after": "Bring Out the Chimp",
+"chapter": null,
+"flags": [
+"16a383ca"
+]
+},
+"f2280a84": {
+"after": "Buck Me",
+"chapter": 1,
+"flags": [
+"a33185e6"
+]
+},
+"f41887f3": {
+"after": "Slam Dunk",
+"chapter": 2,
+"flags": [
+"e5acee13"
+]
+},
+"f7550e55": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"f8db34c7": {
+"after": "Gone Fishing",
+"chapter": 1,
+"flags": [
+"d5ca3351"
+]
+},
+"fae10619": {
+"after": "Prologue",
+"chapter": 1,
+"flags": [
+"5e9c6225"
+]
+},
+"fdae3c8a": {
+"after": "Dealer's Choice",
+"chapter": 3,
+"flags": [
+"ad3e3f7c"
+]
+},
+"fe9b1ce8": {
+"after": "Sinfrontera National Bank",
+"chapter": 3,
+"flags": [
+"3d382b4f"
+]
+},
+"ff75d372": {
+"after": "Bring Out the Chimp",
+"chapter": null,
+"flags": [
+"16a383ca"
+]
+}
+}

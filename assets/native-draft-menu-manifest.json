@@ -1,0 +1,26 @@
+{
+  "format": "VDRAFT01",
+  "byte_length": 546721,
+  "sha256": "8993fbaf2d43c0c206e4147b83f8267b4113f26c5ca48306670b6e29a97c9663",
+  "models": 311,
+  "native_configurations": 3772,
+  "globally_typed_parts": 60535,
+  "typed_child_bindings": 11968,
+  "typed_slots": 881,
+  "shared_pools": 20,
+  "sparse_direct_options": 92080,
+  "shared_pool_memberships": 2651,
+  "required_backing_asset_pins": {
+    "garage-model-bases.json": "79837dfccfc4d54619c328dc17a42af2acfa76020c523cfdb4e66c2395090c67",
+    "native-stock-configurations.json": "98edec6c4ee2441ab082b2f2680838d8b6c8e6ce3c67f0a6d4bad30d8b9de7f0",
+    "factory-additions.json": "dd2ae30b99a3165f0890939e57b6bb502d27f874f6fc2b6031f3136b54d4273b",
+    "garage-item-mounts.json": "f75ace7e9f4829055a454e51b1175bf43762049c66033f80ceeb92bacfc0c81b",
+    "garage-kit-labels.tsv": "beaf20fc6297175bf3a0f12379db2ff3634bca82821125654d9d6abc312b2ad9",
+    "garage-fixed-plate-ids.txt": "5b16cf0bebd62a4b9c996f62ed72ca9462170574b3535f160e9d9c7f306013d3"
+  },
+  "build_input_pins": {
+    "native-choice-evidence.json": "ec34ea2d61dd937cc0efe4bcb2c3c33835ede43e18ca6d9b83ec4bbf23676e73",
+    "common-parts.json": "2e9862b9dbe408a73687f16e1cca532ae74f7fca1f8d47cf747c5846b17b4962",
+    "native-vehicle-component-identities.json": "d07ef11cc3607bc01ea1bd787fbb391bd83d98f1c99e3c0fc089b48cf19978ea"
+  }
+}

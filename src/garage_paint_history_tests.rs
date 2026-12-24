@@ -5,6 +5,7 @@ fn inspect(save: &Save) -> Overview {
     Overview::read(save, &inv, &cars).unwrap()
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn paint_history_restart_and_stale_reference() {
     let tmp = tempfile::tempdir().unwrap();

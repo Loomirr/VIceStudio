@@ -83,13 +83,14 @@ mod tests {
             .unwrap();
         Pick::Model(p.model)
     }
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
-    fn manufacturer_factory_layouts_and_every_selection() {
+    fn prior_manufacturer_factory_layouts_and_every_selection() {
         let mut direct = [0; 3];
         let mut channels = [0; 3];
         let mut records = 0;
         let mut seen = BTreeSet::new();
-        for (model, title, words) in stock::glass_sources() {
+        for (model, title, words) in stock::legacy_appearance_sources() {
             let mut packed = false;
             for i in 0..3 {
                 let matches: Vec<_> = words
@@ -158,6 +159,87 @@ mod tests {
         assert_eq!(shop::mounted_product(0x201b05cc).unwrap().name, "Licorice");
     }
     #[test]
+    fn manufacturer_factory_layouts_and_every_selection() {
+        let mut direct = [0; 3];
+        let mut channels = [0; 3];
+        let mut records = 0;
+        let mut seen = BTreeSet::new();
+        for (model, title, words) in stock::glass_sources() {
+            let mut packed = false;
+            for i in 0..3 {
+                let matches: Vec<_> = words
+                    .iter()
+                    .filter_map(|&w| shop::mounted_product(w).filter(|p| p.slot == FIELDS[i]))
+                    .collect();
+                if matches.is_empty() {
+                    if group(words, i).is_ok() {
+                        channels[i] += 1;
+                    }
+                    continue;
+                }
+                let Ok(g) = group(words, i) else {
+                    let layered = words.iter().any(|&w| if i == 0 { tint::channel_name(w).is_some() } else { paint::body_site(w,i==2).is_some() });
+                    assert!(matches.len() > 1 || layered, "{title}");
+                    let mut proposal = [None; 3];
+                    proposal[i] = Some(Pick::Model(matches[0].model));
+                    assert!(replace(words, model, proposal, false).is_err());
+                    continue;
+                };
+                assert_eq!(g.sites.len(), 1);
+                assert_eq!(matches.len(), 1);
+                let p = g.direct.unwrap();
+                let n = g.sites[0];
+                assert_eq!(p.id, matches[0].id);
+                assert_eq!(record_word_name(p.model), p.name);
+                assert!(!words.contains(&p.id));
+                packed = true;
+                direct[i] += 1;
+                seen.insert(p.model);
+                let mut distinct = BTreeSet::new();
+                for alt in shop::products().iter().filter(|alt| {
+                    alt.slot == FIELDS[i]
+                        && (i != 1
+                            || !shop::indexed_colors()
+                                .iter()
+                                .flatten()
+                                .any(|q| q.id == alt.id))
+                }) {
+                    assert!(distinct.insert(alt.name));
+                    let mut plan = [None; 3];
+                    plan[i] = Some(Pick::Model(alt.model));
+                    if p.model == alt.model {
+                        assert!(replace(words, model, plan, false).is_err());
+                        continue;
+                    }
+                    let updated = replace(words, model, plan, false).unwrap();
+                    let mut expected = words.to_vec();
+                    expected[n] = alt.model;
+                    assert_eq!(updated, expected);
+                }
+                assert_eq!(distinct.len(), [20, 250, 40][i]);
+            }
+            records += usize::from(packed);
+        }
+        println!("factory group coverage {channels:?}");
+        println!("direct counts {records} {direct:?} unique {}",seen.len()); assert_eq!(records, 111);
+        assert_eq!(direct, [23, 70, 69]);
+        assert_eq!(seen.len(), 66);
+        assert_eq!(channels, [2844, 3538, 3671]);
+        assert_eq!(
+            shop::mounted_product(0x1b1b682d).unwrap().name,
+            "Dark Smoke"
+        );
+        assert_eq!(
+            shop::mounted_product(0x2cf4cafc).unwrap().name,
+            "Deep Smoke"
+        );
+        assert_eq!(
+            shop::mounted_product(0xdf0ecbe5).unwrap().name,
+            "Pearlescent"
+        );
+        assert_eq!(shop::mounted_product(0x201b05cc).unwrap().name, "Licorice");
+    }
+    #[test]
     fn manufacturer_refuses_conflicts_and_unapproved_collapse() {
         let model = game_hash("italirsx");
         let words = stock::standard_parts(model).unwrap();
@@ -196,6 +278,65 @@ mod tests {
                 standard(model, i).unwrap()
             );
         }
+    }
+
+    #[cfg(feature = "private-comparison-tests")]
+    #[test]
+    fn prior_recovery_factory_glass_all_mapped_panes() {
+        let mut full = 0;
+        let mut separate = 0;
+        let mut recovered = [0; 3];
+        let mut substitutions = 0;
+        for (model, title, words) in stock::legacy_appearance_sources() {
+            for field in 0..3 {
+                if let Some(change) = recovery::layout(words, model, field) {
+                    let after = change
+                        .apply(words, field)
+                        .unwrap_or_else(|e| panic!("{title}: {e}"));
+                    assert!(after.starts_with(words));
+                    assert!(recovery::layout(&after, model, field).is_none());
+                    recovered[field] += 1;
+                }
+            }
+            let count = words
+                .iter()
+                .filter(|&&w| tint::channel_name(w).is_some())
+                .count();
+            if count != 3 {
+                if count != 0 {
+                    assert!(group(words, 0).is_err());
+                }
+                continue;
+            }
+            let g = group(words, 0).unwrap_or_else(|e| panic!("{title}: {e}"));
+            assert!(g.direct.is_none());
+            if g.sites.len() == 5 {
+                full += 1;
+            } else {
+                assert_eq!(g.sites.len(), 3);
+                separate += 1;
+            }
+            for product in shop::products().iter().filter(|p| p.slot == shop::TINT) {
+                let plan = [Some(Pick::Model(product.model)), None, None];
+                let updated =
+                    replace(words, model, plan, true).unwrap_or_else(|e| panic!("{title}: {e}"));
+                assert_eq!(unrelated(words, plan), unrelated(&updated, plan));
+                assert_eq!(group(&updated, 0).unwrap().direct.unwrap().id, product.id);
+                if g.sites.len() == 3 {
+                    assert!(
+                        words
+                            .iter()
+                            .filter(|&&w| tint::channel_name(w).is_none())
+                            .eq(updated.iter().filter(|&&w| w != product.model))
+                    );
+                }
+                substitutions += 1;
+            }
+        }
+        println!(
+            "{full} five-part glass, {separate} pane-only conversions, {substitutions} checks. Additional factory layouts {recovered:?}"
+        );
+        assert_eq!((full, separate, substitutions), (333, 85, 8360));
     }
 
     #[test]
@@ -253,7 +394,7 @@ mod tests {
         println!(
             "{full} five-part glass, {separate} pane-only conversions, {substitutions} checks. Additional factory layouts {recovered:?}"
         );
-        assert_eq!((full, separate, substitutions), (333, 85, 8360));
+        assert_eq!((full, separate, substitutions), (2314, 530, 56880));
     }
 
     #[test]
@@ -740,7 +881,7 @@ impl Panel {
         }
         if !self.plan.iter().any(Option::is_some) {
             if !self.trim_presets.pending() && task != Some(crate::garage::PaintTask::Presets) {
-                let result=self.body_shop.show(ui,save,car,source,task);
+                let result=self.body_shop.show(ui,save,car,overview,source,task);
                 if task.is_some() || result.is_some() || self.body_shop.pending(){return result;}
             }
             let result=self.trim_presets.show(ui,save,car);
@@ -841,7 +982,7 @@ impl Panel {
                             && model_channels(&car.words,model,i).is_some() && ui.selectable_label(self.plan[i]==Some(Pick::Standard),"Use this model’s standard channels").clicked(){
                             self.select(Pick::Standard);
                         }
-                        self.browser(ui,group.direct);
+                        self.browser(ui,group.direct,library::Sample::read(&car.words,1).and_then(|s|s.rgb()));
                         }
                     }
                 }}
@@ -928,7 +1069,7 @@ impl Panel {
         self.convert = false;
     }
 
-    fn browser(&mut self, ui: &mut egui::Ui, current: Option<&shop::Product>) {
+    fn browser(&mut self, ui: &mut egui::Ui, current: Option<&shop::Product>, body: Option<[u8; 3]>) {
         let slot = FIELDS[self.field];
         if slot == shop::FINISH && finish_filters(ui, &mut self.family) {
             self.page = 0;
@@ -949,14 +1090,7 @@ impl Panel {
             rows.push(p);
         }
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text("Find a preset or model ID")
-                        .desired_width(206.),
-                )
-                .changed()
-            {
+            if ui_style::search_field(ui, &mut self.query, "Find a preset or model ID", 270.).changed() {
                 self.page = 0;
             }
             ui.weak(format!("{} options", names.len()));
@@ -985,90 +1119,40 @@ impl Panel {
                         .to_lowercase()
                         .contains(&q))
         });
-        let cols = (ui.available_width() / 201.).floor().clamp(1., 4.) as usize;
-        let per = cols * 4;
-        let pages = rows.len().div_ceil(per).max(1);
-        self.page = self.page.min(pages - 1);
-        ui.horizontal_wrapped(|ui| {
-            if pages > 1 {
-                if ui
-                    .add_enabled(self.page > 0, egui::Button::new("Previous"))
-                    .clicked()
-                {
-                    self.page -= 1;
-                }
-                ui.label(format!("{} / {pages}", self.page + 1));
-                if ui
-                    .add_enabled(self.page + 1 < pages, egui::Button::new("Next"))
-                    .clicked()
-                {
-                    self.page += 1;
-                }
-            }
-            ui.colored_label(ui_style::ICE, "Factory example");
-            ui.colored_label(ui_style::MUTED, "Catalogue only");
-        });
+        const PER: usize = 12;
+        let pages = rows.len().div_ceil(PER).max(1);
+        ui.horizontal_wrapped(|ui| ui_style::pager(ui, &mut self.page, pages));
         if rows.is_empty() {
             ui.weak("No matching presets.");
             return;
         }
-        for row in rows.chunks(per).nth(self.page).unwrap().chunks(cols) {
-            ui.columns(cols, |columns| {
-                for (ui, p) in columns.iter_mut().zip(row) {
-                    let pick = Pick::Model(p.model);
-                    let examples = EXAMPLES.get(&p.model);
-                    let selected = self.plan[self.field] == Some(pick);
-                    let mounted = current.is_some_and(|x| x.model == p.model);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.;
-                        let (r, _) = ui.allocate_exact_size(
-                            egui::vec2(if slot == shop::BODY { 24. } else { 5. }, 28.),
-                            egui::Sense::hover(),
-                        );
-                        let [red, green, blue] = p.rgb;
-                        let color = if slot == shop::BODY {
-                            egui::Color32::from_rgb(red, green, blue)
-                        } else if examples.is_some() {
-                            ui_style::ICE
-                        } else {
-                            ui_style::PINK
-                        };
-                        ui.painter().rect_filled(r, 4, color);
-                        let label = if mounted {
-                            format!("{} · fitted", p.name)
-                        } else {
-                            p.name.to_owned()
-                        };
-                        let text = egui::RichText::new(label).color(if selected {
-                            ui_style::PINK
-                        } else if examples.is_some() {
-                            ui_style::ICE
-                        } else {
-                            ui_style::MUTED
-                        });
-                        let button = egui::Button::new(text)
-                            .selected(selected)
-                            .min_size(egui::vec2(ui.available_width(), 34.))
-                            .wrap();
-                        if ui
-                            .add_enabled(!mounted, button)
-                            .on_hover_ui(|ui| {
-                                ui.strong(p.name);
-                                ui.monospace(format!("Model {:08X}   Item {:08X}", p.model, p.id));
-                                if let Some(v) = examples {
-                                    ui.label(v.join("\n"));
-                                } else {
-                                    ui.label("No factory example in the local collection.");
-                                }
-                            })
-                            .clicked()
-                        {
-                            self.select(pick);
-                        }
-                    });
+        use ui_style::paint_sample::{Sample, coat, finish};
+        ui_style::tile_rows(ui, rows.chunks(PER).nth(self.page).unwrap(), 205., 4, |ui, p, width| {
+            let pick = Pick::Model(p.model);
+            let examples = EXAMPLES.get(&p.model);
+            let selected = self.plan[self.field] == Some(pick);
+            let mounted = current.is_some_and(|x| x.model == p.model);
+            let sample = match self.field {
+                0 => { let [front, rear] = tint::film_sample(p.id); Sample::Glass(front, rear) }
+                1 => { let [r, g, b] = p.rgb; Sample::Paint(egui::Color32::from_rgb(r, g, b), finish("Gloss")) }
+                _ => Sample::Paint(coat(body), finish(p.name)),
+            };
+            let detail = if examples.is_some() { "Factory example" } else { "Catalogue only" };
+            let response = ui.add_enabled_ui(!mounted, |ui| {
+                ui_style::paint_tile(ui, width, p.name, detail, if mounted { "Fitted" } else { "" }, sample, selected)
+            }).inner.on_hover_ui(|ui| {
+                ui.strong(p.name);
+                ui.monospace(format!("Model {:08X}   Item {:08X}", p.model, p.id));
+                if let Some(v) = examples {
+                    ui.label(v.join("\n"));
+                } else {
+                    ui.label("No factory example in the local collection.");
                 }
             });
-        }
+            if response.clicked() {
+                self.select(pick);
+            }
+        });
     }
 }
 

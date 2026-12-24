@@ -148,7 +148,7 @@ pub(super) fn studio_mark(ui: &egui::Ui, origin: Pos2, h: f32, area: Rect, style
                 }
             }
             p.text(at(0.52, 0.479), mid, "VI", poster(0.555), PINK);
-            let word = p.text(at(1.19, 0.47), left, "VICE STUDIO", poster(0.809), WHITE);
+            let word = p.text(at(1.19, 0.47), left, "VICE STUDIO", poster(0.745), WHITE);
             let bar = Rect::from_min_max(at(1.19, 0.893), pos2(word.right(), at(0., 0.94).y));
             p.add(studio_ui::gradient_box(bar, 1.));
         }

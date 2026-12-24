@@ -21,20 +21,12 @@ impl Info {
         }
     }
 }
+/// Designs to offer, then designs only seen in this model's factory records. The second
+/// group has no matching shop item, so it is named when fitted but never offered.
 #[derive(Default)]
-pub(super) struct List(HashMap<u32, Info>);
+pub(super) struct List(HashMap<u32, Info>, HashMap<u32, &'static str>);
 
-pub(super) fn resolve(data: &mut Catalogue) {
-    // Only use a shop label when both the packed word and inventory ID agree.
-    let mut exact_labels = HashSet::new();
-    for line in include_str!("../assets/garage-extra-labels.tsv").lines() {
-        let mut cols = line.split('\t');
-        let word = u32::from_str_radix(cols.next().unwrap(), 16).unwrap();
-        let item = u32::from_str_radix(cols.next().unwrap(), 16).unwrap();
-        assert_eq!(data.items.get(&word), Some(&item));
-        assert!(exact_labels.insert(word));
-        data.names.insert(word, cols.next().unwrap().into());
-    }
+pub(super) fn resolve_sources(data: &mut Catalogue, sources: impl Iterator<Item = (u32, &'static str, &'static [u32], Option<u32>, bool)>) {
     let kind = data.slots.iter().position(|(s, _)| s == "livery").unwrap();
     let mut entries: HashMap<u32, List> = HashMap::new();
     for (&model, defs) in &data.models {
@@ -45,26 +37,46 @@ pub(super) fn resolve(data: &mut Catalogue) {
             }
         }
     }
+    let mut counts = std::collections::HashMap::new();
+    for line in include_str!("../assets/sticker-counts.tsv").lines() {
+        let mut fields = line.split('\t');
+        let model = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+        let part = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+        let count = fields.next().unwrap().parse::<u8>().unwrap();
+        assert!(counts.insert((model, part), count).is_none());
+    }
+    let mut build_names = HashMap::new();
+    for line in include_str!("../assets/factory-design-titles.tsv").lines() {
+        let mut fields = line.split('\t');
+        let model = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+        let part = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+        assert!(build_names.insert((model, part), fields.next().unwrap()).is_none());
+    }
     for line in include_str!("../assets/garage-liveries.tsv").lines() {
         let mut row = line.split('\t');
         let model = game_hash(row.next().unwrap());
         let word = u32::from_str_radix(row.next().unwrap(), 16).unwrap();
         let info = entries.entry(model).or_default().0.entry(word).or_default();
         assert!(info.stickers.is_none());
-        info.stickers = Some(row.next().unwrap().parse().unwrap());
-        info.alias(row.next().unwrap());
+        // Shared records apply only to designs already listed for this model.
+        let count = counts.get(&(model, word)).or_else(|| counts.get(&(0, word)));
+        info.stickers = Some(*count.expect("missing livery sticker count"));
+        if let Some(&title) = build_names.get(&(model, word)) {
+            info.alias(title);
+        }
         info.meshes = row.next().unwrap();
     }
     let mut allows_blank = HashSet::new();
-    for (model, label, words, mount) in stock::livery_sources() {
+    for (model, label, words, mount, curated) in sources {
         let mut found = words.iter().copied().filter(|id| {
-            data.loose.get(id) == Some(&kind)
+            (!curated && data.component_slots.get(id) == Some(&kind))
+                || (curated && data.loose.get(id) == Some(&kind))
                 || entries
                     .get(&model)
                     .is_some_and(|list| list.0.contains_key(id))
         });
         let Some(word) = found.next() else {
-            if mount.is_none() {
+            if curated && mount.is_none() {
                 allows_blank.insert(model);
             }
             continue;
@@ -72,10 +84,34 @@ pub(super) fn resolve(data: &mut Catalogue) {
         if found.next().is_some() {
             continue;
         }
+        if !curated && (!data.models.contains_key(&model)
+            || !mount.is_some_and(|item| data.component_slots.get(&word) == Some(&kind)
+                && shared_livery::factory_product(model, word, item))) {
+            if let Some(list) = entries.get_mut(&model).filter(|list| !list.0.contains_key(&word)) {
+                list.1.entry(word).or_insert(label);
+            }
+            continue;
+        }
         let info = entries.entry(model).or_default().0.entry(word).or_default();
         info.factory = true;
         info.record_only |= mount.is_none();
         info.alias(label);
+    }
+    for (model, title, words) in stock::detached_emergency_appearance() {
+        let Some(List(known, _)) = entries.get_mut(&model) else { continue };
+        let mut candidates = words.iter().filter(|word| known.contains_key(word));
+        let Some(word) = candidates.next() else { continue };
+        if candidates.next().is_some() { continue; }
+        if let Some(info) = known.get_mut(word) { info.alias(title); }
+    }
+    // The title table ties a design to one model's factory build. Some of those have no
+    // shop item, so they are not in the lists above.
+    for ((model, word), title) in build_names {
+        if data.component_slots.get(&word) == Some(&kind)
+            && let Some(list) = entries.get_mut(&model).filter(|list| !list.0.contains_key(&word))
+        {
+            list.1.insert(word, title);
+        }
     }
     for (model, mut list) in entries {
         let defs = data.models.entry(model).or_default();
@@ -115,6 +151,10 @@ impl Definition {
     pub(in crate::garage) fn wraps(&self) -> bool {
         self.livery.is_some()
     }
+    /// The factory build a fitted design comes from, when it can't be offered as a choice.
+    pub(super) fn factory_only(&self, id: u32) -> Option<&'static str> {
+        self.livery.as_ref().filter(|list| !list.0.contains_key(&id))?.1.get(&id).copied()
+    }
     fn info(&self, id: u32) -> Option<&Info> {
         self.livery.as_ref()?.0.get(&id)
     }
@@ -132,6 +172,9 @@ impl Definition {
         }
     }
     pub(super) fn wrap_title(&self, id: u32) -> String {
+        if let Some(build) = self.factory_only(id) {
+            return format!("{build} · {id:08X}");
+        }
         if let Some(label) = catalogue().names.get(&id) {
             return format!("{label} · {id:08X}");
         }
@@ -147,6 +190,7 @@ impl Definition {
     }
     fn note(&self, id: u32) -> String {
         let class = match self.info(id) {
+            None if self.factory_only(id).is_some() => "Factory record",
             None => "Shared · experimental",
             Some(info) if info.factory => "Factory record",
             Some(info) if info.added => "Model data · experimental",
@@ -200,6 +244,9 @@ impl Definition {
                     "Experimental fit. Check the design in-game on a spare save.",
                 );
             }
+        }
+        if choice.is_none() && let Some(build) = saved.word.and_then(|id| self.factory_only(id)) {
+            ui.colored_label(AMBER, format!("Removes the {build} design. Not tested in game yet, so try a spare save."));
         }
         ui.label("Only the livery changes. Paint, wheels and body parts stay as saved.");
         match (
@@ -296,6 +343,10 @@ impl Browser {
             self.page = 0;
             self.query.clear();
         }
+        if let Some(id) = active && let Some(build) = def.factory_only(id) {
+            ui.colored_label(ICE, format!("Fitted · {build} design"));
+            ui.weak("Only seen on that factory build, so it isn’t in the list. After removing it, only Undo brings it back.");
+        }
         if self.group == 1 {
             ui.weak("Named builds with a matching design. Their paint and parts are separate.");
         }
@@ -371,4 +422,25 @@ impl Browser {
         }
         selected
     }
+}
+
+#[cfg(test)]
+#[path = "appearance_join_tests.rs"]
+mod independence_tests;
+
+#[cfg(test)]
+#[test]
+fn loose_shop_labels_keep_the_matching_inventory_id() {
+    let data = catalogue();
+    let shop: serde_json::Value = serde_json::from_str(include_str!("../assets/vehicle-shop.json")).unwrap();
+    let mut matched = 0;
+    for word in data.loose.keys() {
+        let key = word.to_string();
+        if let (Some(item), Some(label)) = (shop["items"][&key].as_u64(), shop["names"][&key].as_str()) {
+            assert_eq!(data.items.get(word).copied(), Some(item as u32));
+            assert!(data.names.get(word).is_some_and(|s| !s.is_empty()), "{label}");
+            matched += 1;
+        }
+    }
+    assert!(matched > 0);
 }

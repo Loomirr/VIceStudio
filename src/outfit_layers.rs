@@ -154,12 +154,25 @@ pub(crate) fn apply(
     grants: &BTreeSet<u32>,
     hidden: &Hidden,
 ) -> Result<(), String> {
+    apply_with_player(save, owner, key, expected, edit, grants, hidden, &BTreeSet::new())
+}
+
+pub(crate) fn apply_with_player(
+    save: &mut Save,
+    owner: Owner,
+    key: u32,
+    expected: &Outfit,
+    edit: &Outfit,
+    grants: &BTreeSet<u32>,
+    hidden: &Hidden,
+    player: &BTreeSet<Piece>,
+) -> Result<(), String> {
     validate(owner, edit, hidden)?;
     let mut draft = save.clone();
     if expected != edit || !grants.is_empty() {
         Wardrobe::apply_composition(&mut draft, owner, key, expected, edit, grants)?;
     }
-    prepare_with_layers(&mut draft, owner, key, edit, hidden)?;
+    prepare_with_layers(&mut draft, owner, key, edit, hidden, player)?;
     *save = draft;
     Ok(())
 }
@@ -244,8 +257,9 @@ mod tests {
         let code = recipe::share_code(&raw, owner).unwrap();
         assert!(code.starts_with("VSO2-J-"));
         for data in [&raw[..], code.as_bytes()] {
-            let review = recipe::review(&save, &before, slot.key, data).unwrap();
+            let mut review = recipe::review(&save, &before, slot.key, data).unwrap();
             let mut imported = save.clone();
+            review.confirm_effects(true);
             review.apply(&mut imported).unwrap();
             assert_eq!(imported.bytes(), plain.bytes());
         }

@@ -49,6 +49,10 @@ impl Package {
         Self::open_inner(path).map_err(|e| e.to_string())
     }
 
+    pub(crate) fn source_digest(&self) -> [u8; 32] {
+        self.source_hash
+    }
+
     pub fn is_zip(&self) -> bool {
         self.members.is_some()
     }

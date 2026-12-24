@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn roof_catalogue() {
     let data = catalogue();
@@ -23,7 +24,7 @@ fn roof_catalogue() {
     let mut factory = HashSet::new();
     let mut recipes = 0;
     let mut models = HashSet::new();
-    for (model, _, words) in stock::glass_sources() {
+    for (model, _, words) in stock::legacy_appearance_sources() {
         for &w in words.iter().filter(|w| data.roofs.contains_key(w)) {
             models.insert(model);
             factory.insert(w);
@@ -31,8 +32,15 @@ fn roof_catalogue() {
             assert!(
                 definitions(model)
                     .iter()
-                    .any(|d| d.roof_color() && d.is_factory(w))
+                    .any(|d| d.roof_color() && d.accepts_saved(w))
             );
+        }
+    }
+    for (model, _, words) in stock::glass_sources() {
+        if let Some(roof) = definitions(model).iter().find(|d| d.roof_color()) {
+            for &word in words.iter().filter(|w| data.roofs.contains_key(w)) {
+                assert!(roof.is_factory(word));
+            }
         }
     }
     let defs: Vec<_> = data

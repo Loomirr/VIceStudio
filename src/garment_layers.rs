@@ -505,10 +505,21 @@ mod tests {
         // Use the same build-provided archive in both normal/local and
         // portable builds; never depend on a checkout-local target file.
         let rows = super::super::npc_clothing::archive();
-        for source in [
-            include_str!("../assets/cast-layers.json"),
-            include_str!("../assets/npc-wear-archive-render.json"),
-        ] {
+        let mut count = 0;
+        for prefix in 0..=255u8 {
+            let source = super::super::kit_batch(prefix);
+            let batch = super::super::kit_rows(prefix);
+            for raw in super::super::original_rows(source).unwrap() {
+                let value: serde_json::Value = serde_json::from_str(raw).unwrap();
+                let key = super::super::hash(&value[super::super::GARMENT]["$data"]).unwrap();
+                assert_eq!((key >> 24) as u8, prefix);
+                assert!(batch.contains_key(&key));
+                inspect(raw).unwrap();
+                count += 1;
+            }
+        }
+        assert_eq!(count, 12291);
+        for source in [include_str!("../assets/cast-layers.json")] {
             for row in super::super::original_rows(source).unwrap() {
                 inspect(row).unwrap();
             }

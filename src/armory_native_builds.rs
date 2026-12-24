@@ -100,12 +100,7 @@ pub(super) fn choose(ui: &mut egui::Ui, id: u32, pending: bool) -> Option<Action
     ui.strong(format!("Other game builds ({})", choices.len()));
     ui.weak("Each preset adds one weapon with the listed parts.");
     let mut action = None;
-    crate::studio_ui::vice_scroll(
-        ui,
-        egui::ScrollArea::vertical()
-            .id_salt(("create-builds", id))
-            .max_height(216.),
-        |ui| {
+    ui.push_id(("create-builds", id), |ui| {
             ui.set_min_width(ui.available_width());
             for (i, b) in choices.iter().enumerate() {
                 ui.horizontal_wrapped(|ui| {
@@ -121,8 +116,7 @@ pub(super) fn choose(ui: &mut egui::Ui, id: u32, pending: bool) -> Option<Action
                 ui.add(egui::Label::new(describe(&b.recipe, base)).wrap());
                 ui.separator();
             }
-        },
-    );
+        });
     action
 }
 pub(super) fn resolve(id: u32, preset: u32) -> Result<&'static Recipe, String> {

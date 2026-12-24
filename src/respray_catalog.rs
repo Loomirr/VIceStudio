@@ -45,15 +45,25 @@ pub(crate) fn products() -> &'static [Product] {
     static ALL: OnceLock<Vec<Product>> = OnceLock::new();
     ALL.get_or_init(|| {
         let mut rows = vec![];
+        let mut samples = std::collections::BTreeMap::new();
         for line in include_str!("../assets/garage-respray.tsv").lines() {
+            let [item, family, rgb]: [&str; 3] = line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let id = u32::from_str_radix(item, 16).unwrap();
+            assert!(samples.insert(id, (family, rgb)).is_none());
+        }
+        for line in include_str!("../assets/shop-paint.tsv").lines() {
             let mut fields = line.split('\t');
             let mut next = || fields.next().unwrap();
             let slot = next();
             let id = u32::from_str_radix(next(), 16).unwrap();
             let model = u32::from_str_radix(next(), 16).unwrap();
             let name = next();
-            let family = next();
-            let [_, r, g, b] = u32::from_str_radix(next(), 16).unwrap().to_be_bytes();
+            let (family, rgb) = if slot == BODY {
+                samples.remove(&id).expect("missing paint sample")
+            } else {
+                ("-", "000000")
+            };
+            let [_, r, g, b] = u32::from_str_radix(rgb, 16).unwrap().to_be_bytes();
             let key = next();
             let stem = (key != "-").then_some(key);
             if let Some(stem) = stem {
@@ -75,6 +85,7 @@ pub(crate) fn products() -> &'static [Product] {
                 stem,
             });
         }
+        assert!(samples.is_empty());
         rows.sort_by_key(|row| (row.name, row.stem.is_none(), row.id));
         rows
     })
@@ -210,7 +221,8 @@ mod tests {
                 .map(|p| p.name)
                 .collect::<BTreeSet<_>>()
                 .len()),
-            [13, 25, 5, 22, 52, 39, 18, 8, 10, 13, 29, 16]
+            // Dynamite counts as red: that is its part name and how it looks in game.
+            [13, 25, 5, 23, 52, 39, 18, 8, 10, 12, 29, 16]
         );
         assert_eq!(named("metal_chrome").unwrap().name, "Chrome");
         assert_eq!(["Standard", "Weathered", "Pop IOR", "Unidentified"].map(|group|

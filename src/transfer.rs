@@ -21,6 +21,18 @@ mod guided;
 mod library;
 #[path = "garlic_queue.rs"]
 mod queue;
+#[cfg(windows)]
+#[path = "garlic_update.rs"]
+mod update;
+#[cfg(windows)]
+#[path = "garlic_client.rs"]
+mod client;
+#[cfg(windows)]
+#[path = "ps5_link.rs"]
+mod link;
+#[cfg(windows)]
+#[path = "ps5_send.rs"]
+mod send;
 use folders::*;
 const APP_426: &str = "ca57419c383c2112718f6cfdc770e1f542784729f8a02f1d21d4f3765bef94ec";
 const ASAR_426: &str = "286b8eb0cec1a3d6cf11d9e12aa12b5406046c35f3f0e3ce3bf20c8026639ef4";
@@ -111,15 +123,32 @@ mod provider_window {
     }
 }
 
+/// The save open in the editor, when it can go back to a PS5.
+pub struct Editing {
+    pub slot: String,
+    pub mission: String,
+}
+
 pub struct TransferPanel {
     guide: Option<guided::Guide>,
+    #[cfg(windows)]
+    send: Option<send::SendPanel>,
+    #[cfg(windows)]
+    home: send::Home,
+    advanced: bool,
+    send_request: bool,
+    edited_slot: Option<String>,
+    sent: Option<([u8; 32], PathBuf)>,
     manual: bool,
     console: garlic_status::StatusConsole,
     queues: queue::Panel,
     inbox: library::Inbox,
     folders: Folders,
     provider: Option<PathBuf>,
-    opening: Option<Receiver<Result<(), String>>>,
+    opening: Option<Receiver<Result<(), OpenError>>>,
+    approved: String,
+    untested: Option<String>,
+    open_failed: Option<String>,
     export: Option<(PathBuf, ExportKind)>,
     feedback: String,
     check: ReturnCheck,
@@ -387,18 +416,32 @@ enum ExportKind {
 
 impl Default for TransferPanel {
     fn default() -> Self {
-        let provider = std::env::current_exe()
-            .ok()
-            .and_then(|exe| locate_provider(&exe));
+        let saved = Client::load().filter(|c| c.path.is_file());
+        let approved = saved.as_ref().map(|c| c.approved.clone()).unwrap_or_default();
+        let provider = saved.map(|c| c.path).or_else(|| {
+            let exe = std::env::current_exe().ok()?;
+            locate_provider(&exe)
+        });
         Self {
             provider,
             guide: None,
+            #[cfg(windows)]
+            send: None,
+            #[cfg(windows)]
+            home: Default::default(),
+            advanced: false,
+            send_request: false,
+            edited_slot: None,
+            sent: None,
             manual: false,
             console: Default::default(),
             queues: Default::default(),
             folders: Folders::load(),
             inbox: Default::default(),
             opening: None,
+            approved,
+            untested: None,
+            open_failed: None,
             export: None,
             feedback: String::new(),
             check: ReturnCheck::default(),
@@ -421,41 +464,62 @@ fn locate_provider(editor_executable: &Path) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn verify_file(path: &Path, expected: &str) -> Result<(), String> {
-    let mut file = File::open(path).map_err(|_| {
-        format!(
-            "Missing {} in the selected installation.",
-            crate::privacy::file(&path)
-        )
-    })?;
-    let mut digest = Sha256::new();
-    std::io::copy(&mut file, &mut digest).map_err(|e| e.to_string())?;
-    if format!("{:x}", digest.finalize()) != expected {
-        return Err(format!(
-            "{} differs from the supported releases. Choose the original installation.",
-            crate::privacy::file(&path)
-        ));
+/// A client the user located, and the version they agreed to open.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Client {
+    path: PathBuf,
+    approved: String,
+}
+impl Client {
+    fn file() -> Option<PathBuf> {
+        Some(std::env::current_exe().ok()?.parent()?.join("vice-garlictransfer.json"))
     }
-    Ok(())
+    fn load() -> Option<Self> {
+        let bytes = std::fs::read(Self::file()?).ok().filter(|b| b.len() < 16384)?;
+        serde_json::from_slice(&bytes).ok()
+    }
+    fn save(&self) {
+        if let (Some(file), Ok(bytes)) = (Self::file(), serde_json::to_vec(self)) {
+            let _ = std::fs::write(file, bytes);
+        }
+    }
 }
 
-fn verify_client(path: &Path) -> Result<(), String> {
+enum OpenError {
+    /// A GarlicTransfer that is neither a known release nor approved: its fingerprint.
+    Untested(String),
+    Failed(String),
+}
+
+fn file_digest(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path)
+        .map_err(|_| format!("Missing {} in the selected installation.", crate::privacy::file(path)))?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut file, &mut digest).map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+/// Known releases open directly. Any other version opens only after the user
+/// agreed to exactly these files; an update asks again.
+fn verify_client(path: &Path, approved: &str) -> Result<(), OpenError> {
     let asar = path
         .parent()
-        .ok_or("Missing client folder")?
+        .ok_or_else(|| OpenError::Failed("Missing client folder.".into()))?
         .join("resources/app.asar");
-    if verify_file(path, APP_426).is_ok() {
-        verify_file(&asar, ASAR_426)
-    } else {
-        verify_file(path, APP_HASH)?;
-        verify_file(&asar, ASAR_HASH)
+    if !path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("GarlicTransfer.exe")) {
+        return Err(OpenError::Failed("Choose GarlicTransfer.exe.".into()));
     }
+    let app = file_digest(path).map_err(OpenError::Failed)?;
+    let bundle = file_digest(&asar).map_err(OpenError::Failed)?;
+    let known = [(APP_426, ASAR_426), (APP_HASH, ASAR_HASH)].contains(&(app.as_str(), bundle.as_str()));
+    let print = format!("{app}:{bundle}");
+    if known || print == approved { Ok(()) } else { Err(OpenError::Untested(print)) }
 }
-fn open_provider(path: &Path) -> Result<(), String> {
+fn open_provider(path: &Path, approved: &str) -> Result<(), OpenError> {
     let parent = path
         .parent()
-        .ok_or("Choose the installed GarlicTransfer executable.")?;
-    verify_client(path)?;
+        .ok_or_else(|| OpenError::Failed("Choose the installed GarlicTransfer executable.".into()))?;
+    verify_client(path, approved)?;
     #[cfg(windows)]
     if provider_window::activate_existing(path) {
         return Ok(());
@@ -463,7 +527,7 @@ fn open_provider(path: &Path) -> Result<(), String> {
     Command::new(path)
         .current_dir(parent)
         .spawn()
-        .map_err(|e| format!("Could not open GarlicTransfer. {e}"))?;
+        .map_err(|e| OpenError::Failed(format!("Could not open GarlicTransfer. {e}")))?;
     Ok(())
 }
 
@@ -545,6 +609,14 @@ impl TransferPanel {
         self.folders.root = path.parent().and_then(Path::parent).map(Path::to_path_buf);
         self.folders.refresh();
     }
+    #[cfg(any(test, feature = "ui-capture"))]
+    pub(crate) fn preview_untested(&mut self) {
+        self.untested = Some("test".into());
+    }
+    #[cfg(test)]
+    pub(crate) fn asks_to_open(&self) -> bool {
+        self.untested.is_some()
+    }
     pub(crate) fn refresh_archives(&mut self) {
         self.folders.refresh();
     }
@@ -558,11 +630,14 @@ impl TransferPanel {
             return;
         }
         let (tx, rx) = mpsc::channel();
+        let approved = self.approved.clone();
+        self.untested = None;
+        self.open_failed = None;
         self.opening = Some(rx);
         self.console.note("Opening GarlicTransfer");
         self.feedback.clear();
         std::thread::spawn(move || {
-            let _ = tx.send(open_provider(&path));
+            let _ = tx.send(open_provider(&path, &approved));
         });
         ctx.request_repaint();
     }
@@ -573,6 +648,10 @@ impl TransferPanel {
     }
     pub fn clear_export(&mut self) {
         self.guide = None;
+        #[cfg(windows)]
+        {
+            self.send = None;
+        }
         self.console = Default::default();
         self.manual = false;
         self.export = None;
@@ -584,6 +663,16 @@ impl TransferPanel {
         self.clear_export();
         match readable_kind(&path) {
             Ok(kind) => {
+                #[cfg(windows)]
+                if matches!(kind, ExportKind::CompleteSet | ExportKind::SinglePackage) {
+                    match send::SendPanel::new(&path, &self.folders, self.edited_slot.as_deref()) {
+                        Ok(panel) => {
+                            self.send = Some(panel);
+                            self.console.note("Edited set ready");
+                        }
+                        Err(e) => self.feedback = e,
+                    }
+                }
                 if kind == ExportKind::SinglePackage {
                     match guided::Guide::new(&path) {
                         Ok(guide) => {
@@ -602,16 +691,7 @@ impl TransferPanel {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) -> Option<PathBuf> {
-        self.queues.show(ui);
-        if let Some((position, total)) = self.console.position {
-            ui.colored_label(
-                CYAN,
-                format!(
-                    "Last reported job position   {position} of {total}  ·  GarlicTransfer activity"
-                ),
-            );
-        }
+    fn poll_opening(&mut self, ui: &Ui) {
         if let Some(worker) = &self.opening {
             match worker.try_recv() {
                 Ok(result) => {
@@ -620,11 +700,17 @@ impl TransferPanel {
                     } else {
                         "GarlicTransfer could not open"
                     });
-                    self.feedback = result
-                        .map(|_| {
-                            "GarlicTransfer opened. Approve any transfer in its window.".to_owned()
-                        })
-                        .unwrap_or_else(|e| e);
+                    self.feedback = match result {
+                        Ok(()) => String::new(),
+                        Err(OpenError::Failed(e)) => {
+                            self.open_failed = Some(e);
+                            String::new()
+                        }
+                        Err(OpenError::Untested(print)) => {
+                            self.untested = Some(print);
+                            String::new()
+                        }
+                    };
                     self.opening = None;
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -636,6 +722,153 @@ impl TransferPanel {
                 }
             }
         }
+    }
+
+    fn locate_provider(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose GarlicTransfer.exe")
+            .add_filter("Windows application", &["exe"])
+            .pick_file()
+        {
+            self.choose_provider(path);
+        }
+    }
+
+    fn choose_provider(&mut self, path: PathBuf) {
+        Client { path: path.clone(), approved: self.approved.clone() }.save();
+        self.provider = Some(path);
+        self.untested = None;
+        self.feedback.clear();
+    }
+
+    /// Opening GarlicTransfer answers in the middle of the window, so the result
+    /// is visible from any scroll position.
+    fn open_dialog_window(&mut self, ctx: &egui::Context) {
+        if self.opening.is_none() && self.untested.is_none() && self.open_failed.is_none() {
+            return;
+        }
+        let (mut approve, mut close, mut locate) = (false, false, false);
+        let (title, line) = if self.opening.is_some() {
+            ("Opening GarlicTransfer…", "")
+        } else if self.open_failed.is_some() {
+            ("GarlicTransfer didn’t open", "")
+        } else {
+            ("Open this version of GarlicTransfer?", "VIce hasn’t been tested with it.")
+        };
+        let head = crate::studio_ui::Head { glyph: crate::studio_ui::Icon::Transfer, accent: crate::studio_ui::ICE, title, line };
+        crate::studio_ui::dialog(ctx, "open-garlictransfer", 450., head, |ui| {
+                if self.opening.is_some() {
+                    ui.vertical_centered(|ui| ui.spinner());
+                } else if let Some(e) = &self.open_failed {
+                    ui.label(crate::privacy::message(e));
+                    crate::studio_ui::actions(ui, |ui| {
+                        locate = ui.add(crate::studio_ui::primary("Find GarlicTransfer…")).clicked();
+                        close = ui.button("Close").clicked();
+                    });
+                } else {
+                    ui.label("That's normal after GarlicTransfer updates itself. If you installed it from its official page, it's fine to go on.");
+                    crate::studio_ui::actions(ui, |ui| {
+                        approve = ui.add(crate::studio_ui::primary("Open GarlicTransfer and remember")).clicked();
+                        close = ui.button("Cancel").clicked();
+                    });
+                }
+            });
+        if approve {
+            self.approve_provider(ctx);
+        } else if close || locate {
+            self.untested = None;
+            self.open_failed = None;
+            if locate {
+                self.locate_provider();
+            }
+        }
+    }
+
+    /// Remember the version the user agreed to and open it.
+    fn approve_provider(&mut self, ctx: &egui::Context) {
+        if let (Some(print), Some(path)) = (self.untested.take(), self.provider.clone()) {
+            self.approved = print;
+            Client { path, approved: self.approved.clone() }.save();
+            self.activate_provider(ctx);
+        }
+    }
+
+    /// A send is running and must not be replaced.
+    /// A PS5 is paired, so saves can go straight to it.
+    pub(crate) fn console_ready(&self) -> bool {
+        #[cfg(windows)]
+        return self.home.paired();
+        #[cfg(not(windows))]
+        false
+    }
+    pub(crate) fn sending(&self) -> bool {
+        #[cfg(windows)]
+        return self.send.as_ref().is_some_and(send::SendPanel::busy);
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// The copy already exported for these exact edits, if it is still there.
+    pub(crate) fn sent_copy(&self, edits: [u8; 32]) -> Option<PathBuf> {
+        self.sent.as_ref().filter(|(e, p)| *e == edits && p.is_file()).map(|(_, p)| p.clone())
+    }
+    pub(crate) fn note_sent(&mut self, edits: [u8; 32], path: &Path) {
+        self.sent = Some((edits, path.to_owned()));
+    }
+
+    /// The VIce folder where edited copies are kept, once chosen.
+    pub(crate) fn edited_folder(&self) -> Option<PathBuf> {
+        let dir = self.folders.root.as_ref()?.join(EDITS);
+        library::plain_dir(&dir).then_some(dir)
+    }
+    /// Hand an edited copy made for sending; `slot` is ticked.
+    pub(crate) fn set_export_for_send(&mut self, path: PathBuf, slot: &str) {
+        self.edited_slot = Some(slot.to_owned());
+        self.set_export(path);
+        self.edited_slot = None;
+        self.advanced = false;
+    }
+    /// True once when the page asked to send the editor's current save.
+    pub(crate) fn take_send_request(&mut self) -> bool {
+        std::mem::take(&mut self.send_request)
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, editing: Option<&Editing>) -> Option<PathBuf> {
+        #[cfg(windows)]
+        if !self.advanced {
+            let action = self.home.show(ui, &mut self.folders, self.provider.clone().as_deref(), editing, &mut self.send);
+            match action {
+                send::Action::OpenProvider => self.activate_provider(ui.ctx()),
+                send::Action::LocateProvider => self.locate_provider(),
+                send::Action::Open(path) => return Some(path),
+                send::Action::SendCurrent => self.send_request = true,
+                send::Action::Manual => self.advanced = true,
+                send::Action::None => {}
+            }
+            self.poll_opening(ui);
+        self.open_dialog_window(ui.ctx());
+            if !self.feedback.is_empty() {
+                ui.label(crate::privacy::message(&self.feedback));
+            }
+            return None;
+        }
+        #[cfg(not(windows))]
+        let _ = editing;
+        #[cfg(windows)]
+        if ui.link("‹  Back to the PS5 steps").clicked() {
+            self.advanced = false;
+        }
+        self.queues.show(ui);
+        if let Some((position, total)) = self.console.position {
+            ui.colored_label(
+                CYAN,
+                format!(
+                    "Last reported job position   {position} of {total}  ·  GarlicTransfer activity"
+                ),
+            );
+        }
+        self.poll_opening(ui);
+        self.open_dialog_window(ui.ctx());
         let mut chosen = None;
         if let Some(guide) = &mut self.guide {
             ui.horizontal_wrapped(|ui| {
@@ -708,17 +941,16 @@ impl TransferPanel {
                     .add_enabled(self.opening.is_none(), egui::Button::new("Locate client…"))
                     .clicked()
                     && let Some(path) = rfd::FileDialog::new()
-                        .set_title("Choose GarlicTransfer 0.4.26 or 0.4.23")
+                        .set_title("Choose GarlicTransfer.exe")
                         .add_filter("Windows application", &["exe"])
                         .pick_file()
                 {
-                    self.provider = Some(path);
-                    self.feedback.clear();
+                    self.choose_provider(path);
                 }
             });
             if let Some(exe) = &self.provider {
                 ui.label(
-                    RichText::new("0.4.26 / 0.4.23 · executable and app bundle checked on open")
+                    RichText::new("Checked each time it opens")
                         .small()
                         .color(MUTED),
                 )
@@ -744,6 +976,7 @@ impl TransferPanel {
             if let Some(file) = self.folders.recent(ui) {
                 chosen = Some(file)
             }
+
             ui.label("1. In GarlicTransfer, open Library → Browse Saves.");
             ui.label("2. Choose GTA VI or a single slot, then More → Decrypt and export.");
             ui.label("3. Save the ZIP in decryptedPS5saves and refresh the list here.");
@@ -879,7 +1112,15 @@ mod tests {
         fs::create_dir_all(app.parent().unwrap()).unwrap();
         fs::write(&app, b"placeholder").unwrap();
         assert_eq!(locate_provider(&exe), Some(app.clone()));
-        assert!(verify_file(&app, APP_HASH).is_err());
+        // An unknown version is never opened until its exact files are approved.
+        assert!(matches!(verify_client(&app, ""), Err(OpenError::Failed(_))), "no app bundle");
+        let bundle = app.parent().unwrap().join("resources/app.asar");
+        fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+        fs::write(&bundle, b"one").unwrap();
+        let Err(OpenError::Untested(print)) = verify_client(&app, "") else { panic!("untested") };
+        assert!(verify_client(&app, &print).is_ok());
+        fs::write(&bundle, b"two").unwrap();
+        assert!(matches!(verify_client(&app, &print), Err(OpenError::Untested(_))), "an update asks again");
         let portable = exe
             .parent()
             .unwrap()

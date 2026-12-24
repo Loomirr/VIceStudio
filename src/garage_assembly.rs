@@ -223,7 +223,7 @@ struct StockChoice {
 
 // VIce's selection preference, independent of archive iteration order.
 // This is a choice among complete builds, never a paint edit.
-fn default_configuration(rows: &[NativeConfiguration], spec: u32) -> Result<u32, &'static str> {
+pub(super) fn default_configuration(rows: &[NativeConfiguration], spec: u32) -> Result<u32, &'static str> {
     let mut selected = None;
     let mut seen = std::collections::HashSet::new();
     for row in rows.iter().filter(|row| row.spec == spec) {
@@ -345,6 +345,7 @@ pub(super) fn native_choices<'de, D: serde::Deserializer<'de>>(
     }).collect()
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExpandedSource {
@@ -375,6 +376,7 @@ fn plan_for_model(model: u32, mut raw: serde_json::Value) -> Result<Plan, String
     serde_json::from_value(raw).map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 fn expanded_models<'de, D: serde::Deserializer<'de>>(
     input: D,
 ) -> Result<HashMap<u32, Plan>, D::Error> {
@@ -407,6 +409,7 @@ impl TryFrom<SpecialSource> for super::Special {
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Variant {
@@ -416,6 +419,7 @@ struct Variant {
     emergency: bool,
 }
 
+#[cfg(test)]
 impl Variant {
     // A configuration key identifies the named build, even when the parked
     // car has custom parts. Never substitute a factory list for those parts.
@@ -469,6 +473,7 @@ impl Variant {
     }
 }
 
+#[cfg(test)]
 impl TryFrom<ExpandedSource> for super::Expanded {
     type Error = &'static str;
 
@@ -496,6 +501,7 @@ impl TryFrom<ExpandedSource> for super::Expanded {
 }
 
 impl Plan {
+    #[cfg(test)]
     fn expanded_recipe(mut self, model: u32, is_base: bool) -> Result<Recipe, &'static str> {
         if self.base.model != model {
             return Err("expanded build has wrong model");
@@ -638,6 +644,7 @@ include!("garage_emergency_factory.rs");
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn expanded_registration_uses_final_wear_positions() {
         let registration = 0x1b0f3a0e;
@@ -649,7 +656,7 @@ mod tests {
         );
 
         let asset: serde_json::Value =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let (model, row) = asset["models"].as_object().unwrap().iter()
             .find(|(_, row)| row["prefer_base"] == true).unwrap();
         let model = model.parse().unwrap();
@@ -675,10 +682,11 @@ mod tests {
         assert_eq!(actual, 53);
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn sfb1000_move_checks_native_membership_and_distinctness() {
         let actual: ExpandedSource =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let (_, plan) = actual.specials.into_iter().find(|v| v.kit == Some(0xc3a10d19))
             .unwrap().resolve().unwrap();
         let Some(CustomParts::Trim(mut trim)) = plan.parts else { panic!("SFB1000 trim") };
@@ -723,6 +731,7 @@ mod tests {
         assert_eq!(count, 11);
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn native_inventory_rejects_mismatched_or_missing_bindings() {
         let models = model_bases();
@@ -730,7 +739,7 @@ mod tests {
         assert_eq!(models.values().map(|b| b.item).collect::<std::collections::HashSet<_>>().len(), 327);
         assert_eq!(models.values().map(|b| b.model).collect::<std::collections::HashSet<_>>().len(), 327);
         let mut assets: serde_json::Value =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let rows = assets["models"].as_object_mut().unwrap();
         let mut count = 0;
         for (model, row) in rows.iter_mut().filter(|(_, row)| row.get("parts").is_some()) {
@@ -753,10 +762,11 @@ mod tests {
         assert_eq!(count, 55);
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn custom_orders_use_unique_native_bases() {
         let data: ExpandedSource =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let mut totals = [0; 5];
         for p in data.models.values().chain(data.specials.iter().map(|v| &v.recipe)) {
             let Some(CustomParts::Trim(trim)) = &p.parts else { continue };
@@ -774,10 +784,11 @@ mod tests {
         assert_eq!(totals, [54, 7415, 306, 486, 16]);
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn emergency_builds_keep_same_model_parts_and_reject_wrong_specs() {
         let rows: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../assets/garage-special.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-garage-special.json")).unwrap();
         let mut counts = Vec::new();
         for entry in rows {
             let model = u32::try_from(entry["model"].as_u64().unwrap()).unwrap();
@@ -805,10 +816,11 @@ mod tests {
         assert_eq!(counts, [("lowline", 126, 21, 32), ("tempesta", 122, 3, 5)]);
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn custom_orders_reject_stale_data_and_invalid_edits() {
         let data: ExpandedSource =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let (base, mut trim) = data.models.into_values().find_map(|p| match p.parts {
             Some(CustomParts::Trim(t)) if t.insert.len() >= 2 && !t.omit.is_empty() =>
                 Some((p.base, t)),
@@ -832,14 +844,15 @@ mod tests {
         assert!(trim.resolve(base).is_err());
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn all_525_choices_retain_labels_parts_and_mounts() {
         // Baseline taken before migration from the resolved 0.16.76 selection tables.
         let mut rows = Vec::new();
-        for build in all_builds() {
+        for build in super::super::legacy_appearance_builds() {
             let group = match build {
                 Build::Stock(_) => "stock",
-                Build::Special(_) => "special",
+                Build::Special(_) | Build::LegacySpecial(_) => "special",
                 Build::ExpandedStock(_) | Build::ExpandedSpecial(_) => "expanded",
                 Build::NativeStock(_) => unreachable!(),
             };
@@ -923,6 +936,7 @@ mod tests {
         assert!(default_configuration(&rows, 1).is_err());
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn base_kit_labels_are_scoped_to_base_choices() {
         let n = model_bases().values().filter(|base| {
@@ -935,7 +949,7 @@ mod tests {
         }).count();
         assert_eq!(n, 16);
         let data: ExpandedSource =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         assert_eq!(data.models.len(), 147);
         for (model, mut plan) in data.models {
             plan.title = Some("obsolete".to_owned());
@@ -993,10 +1007,11 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn expanded_base_selection_requires_a_unique_source() {
         let data: serde_json::Value =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let (model, row) = data["models"]
             .as_object()
             .unwrap()
@@ -1023,10 +1038,11 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn native_kit_menu_rejects_stale_and_conflicting_keys() {
         let data: serde_json::Value =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let rows = data["specials"].as_array().unwrap();
         let parse = |v: &serde_json::Value| serde_json::from_value::<Variant>(v.clone()).unwrap().resolve();
         let mut counts = [0; 3];
@@ -1064,10 +1080,11 @@ mod tests {
         assert_eq!(counts, [33, 190, 74]);
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn expanded_factories_leave_no_fixed_plate() {
         let data: ExpandedSource =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let mut count = 0;
         for (m, p, is_base) in data.models.into_iter().map(|(m, p)| (m, p, true)).chain(
             data.specials
@@ -1087,10 +1104,11 @@ mod tests {
         assert_eq!(count, 332);
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn malformed_selections_cannot_silently_fall_back() {
         let stock: serde_json::Value =
-            serde_json::from_str(include_str!("../assets/garage-expanded.json")).unwrap();
+            serde_json::from_str(&super::super::private_comparison_fixture("legacy-expanded.json")).unwrap();
         let (model, row) = stock["models"]
             .as_object()
             .unwrap()
@@ -1115,4 +1133,31 @@ mod tests {
             assert!(resolved.is_err(), "{field}");
         }
     }
+}
+
+pub(super) fn draft_base_configuration(model: u32, spec: u32) -> Result<u32, &'static str> {
+    let rows = configurations().get(&model).ok_or("Missing native default model")?;
+    default_configuration(rows, spec)
+}
+
+pub(super) fn native_trial_layouts() -> impl Iterator<Item = (u32, &'static NativeConfiguration)> {
+    configurations().iter().flat_map(|(&model, rows)| rows.iter().map(move |row| (model, row)))
+        .chain(additions().extra.iter().flat_map(|(&model, rows)| rows.iter().map(move |row| (model, row))))
+}
+
+pub(in super::super) fn related_paint_layouts(model: u32) -> &'static [&'static [u32]] {
+    type Layouts = HashMap<u32, Vec<&'static [u32]>>;
+    static INDEX: OnceLock<Layouts> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut layouts = Layouts::new();
+        for (&owner, rows) in configurations() {
+            for row in rows {
+                let Some(base) = model_bases().get(&row.spec) else { continue };
+                if owner != base.model && row.item == base.item {
+                    layouts.entry(base.model).or_default().push(&row.parts);
+                }
+            }
+        }
+        layouts
+    }).get(&model).map(Vec::as_slice).unwrap_or_default()
 }

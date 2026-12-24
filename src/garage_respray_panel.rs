@@ -69,9 +69,6 @@ fn recipe_note(choice: Choice) -> &'static str {
         Choice::Basic(GRAY) => "Coat recorded in story saves.",
         Choice::Pair(_, _) => "Replaces both body purchases and clears any basic respray.",
         Choice::ExistingLayers(_, _) => "Changes only existing layers. Partial groups keep their purchase history.",
-        Choice::Basic(0x13107ca7) => {
-            "Experimental pairing. The factory layer called red maps to yellow Dynamite in the catalog. The rendered color is uncertain."
-        }
         Choice::Basic(_) => {
             "Coat inferred from factory colors and the recorded Pay ’n’ Spray finish."
         }
@@ -131,6 +128,7 @@ impl Panel {
         ui: &mut egui::Ui,
         save: &mut Save,
         car: &Vehicle,
+        overview: &Overview,
         source: Option<(&crate::package::Package,usize)>,
         task: Option<crate::garage::PaintTask>,
     ) -> Option<Result<(), String>> {
@@ -301,7 +299,7 @@ impl Panel {
                 return;
             }
             if self.tab == 4 {
-                if let Some(choice)=restore::show(ui,car,items,&mut self.restore_picker){
+                if let Some(choice)=restore::show(ui,car,overview,items,&mut self.restore_picker){
                     self.review=Some(Review::new(car,model,items,choice));
                 }
                 return;
@@ -312,53 +310,26 @@ impl Panel {
                 }
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                if self.tab == 0 {
-                    egui::ComboBox::from_id_salt("body-shop-family")
-                        .selected_text(self.family.unwrap_or("All colors"))
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_value(&mut self.family, None, "All colors")
-                                .changed()
-                            {
-                                self.page = 0;
-                            }
-                            for family in shop::FAMILIES {
-                                if ui
-                                    .selectable_value(&mut self.family, Some(family), family)
-                                    .changed()
-                                {
-                                    self.page = 0;
-                                }
-                            }
-                        });
-                }
-                if self.tab < 2
-                    && ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.query)
-                                .hint_text(if self.tab == 0 {
-                                    "Find a color"
-                                } else {
-                                    "Find a finish"
-                                })
-                                .desired_width(148.),
-                        )
-                        .changed()
-                {
+            if self.tab < 2 {
+                let hint = ["Find a color", "Find a finish"][self.tab];
+                if studio_ui::search_field(ui, &mut self.query, hint, 300.).changed() {
                     self.page = 0;
                 }
-            });
+            }
+            if self.tab == 0 {
+                ui.horizontal_wrapped(|ui| {
+                    for family in std::iter::once(None).chain(shop::FAMILIES.into_iter().map(Some)) {
+                        if ui.selectable_value(&mut self.family, family, family.unwrap_or("All colors")).changed() {
+                            self.page = 0;
+                        }
+                    }
+                });
+            }
             if let Some(id) = items[2] {
                 ui.colored_label(
                     ICE,
                     format!("Pay ’n’ Spray coat · {}", purchase_name(2, Some(id))),
                 );
-            } else if self.tab < 2 {
-                ui.weak(format!(
-                    "Mounted · {}",
-                    description(&car.words, self.tab + 1)
-                ));
             }
             if self.tab == 1 && finish_filters(ui, &mut self.finish_filter) {
                 self.page = 0;
@@ -376,75 +347,49 @@ impl Panel {
                 })
                 .collect::<Vec<_>>();
             let pages = choices.len().div_ceil(PAGE).max(1);
-            self.page = self.page.min(pages - 1);
-            if pages > 1 {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(self.page > 0, egui::Button::new("Previous"))
-                        .clicked()
-                    {
-                        self.page -= 1;
-                    }
-                    ui.weak(format!("{} / {}", self.page + 1, pages));
-                    if ui
-                        .add_enabled(self.page + 1 < pages, egui::Button::new("Next"))
-                        .clicked()
-                    {
-                        self.page += 1;
-                    }
-                });
-            }
+            ui.horizontal_wrapped(|ui| {
+                studio_ui::pager(ui, &mut self.page, pages);
+                if self.tab < 2 {
+                    ui.weak(format!("Mounted · {}", description(&car.words, self.tab + 1)));
+                }
+            });
             if choices.is_empty() {
                 ui.weak("No matching options.");
             }
-            let columns = if ui.available_width() >= 400. { 2 } else { 1 };
-            let button_rows = choices
-                .iter()
-                .skip(self.page * PAGE)
-                .take(PAGE)
-                .copied()
-                .collect::<Vec<_>>();
-            for row in button_rows.chunks(columns) {
-                ui.columns(columns, |regions| {
-                    for (cell, p) in regions.iter_mut().zip(row) {
-                        let choice = match self.tab {
-                            0 => Choice::Color(p.id),
-                            1 => Choice::Finish(p.id),
-                            _ => Choice::Basic(p.id),
-                        };
-                        let indexed = self.tab == 0 && p.stem.is_none() && color_stem(p).is_some();
-                        let label = if self.tab == 2 && p.id == 0x13107ca7 {
-                            "Red · conflicting color data".to_owned()
-                        } else if indexed {
-                            format!("{} · {:04X}", p.name, p.id & 0xffff)
-                        } else {
-                            p.name.to_owned()
-                        };
-                        let rgb = if self.tab == 0 {
-                            Some(p.rgb)
-                        } else {
-                            basic_color(p.id).and_then(|key| {
-                                if key == "red" {
-                                    None
-                                } else {
-                                    shop::named(key).map(|color| color.rgb)
-                                }
-                            })
-                        };
-                        if card(cell, &label, rgb, items[self.tab] == Some(p.id))
-                            .on_hover_text(format!(
-                                "{} · {:08X}\n{}",
-                                p.name,
-                                p.id,
-                                recipe_note(choice)
-                            ))
-                            .clicked()
-                        {
-                            self.review = Some(Review::new(car, model, items, choice));
-                        }
-                    }
-                });
-            }
+            use studio_ui::paint_sample::{Sample as Ball, coat, finish};
+            let body = coat(Sample::read(&car.words, 1).and_then(|s| s.rgb()));
+            let shown = &choices[self.page * PAGE..choices.len().min((self.page + 1) * PAGE)];
+            studio_ui::tile_rows(ui, shown, 215., 3, |ui, p, width| {
+                let choice = match self.tab {
+                    0 => Choice::Color(p.id),
+                    1 => Choice::Finish(p.id),
+                    _ => Choice::Basic(p.id),
+                };
+                let indexed = self.tab == 0 && p.stem.is_none() && color_stem(p).is_some();
+                let rgb = if self.tab == 0 {
+                    Some(p.rgb)
+                } else {
+                    basic_color(p.id).and_then(|key| shop::named(key).map(|color| color.rgb))
+                };
+                let detail = match self.tab {
+                    0 if indexed => format!("{} · {:04X}", p.family, p.id & 0xffff),
+                    0 => p.family.to_owned(),
+                    1 => p.finish_group().to_owned(),
+                    _ => "Basic coat".to_owned(),
+                };
+                let sample = match (self.tab, rgb) {
+                    (1, _) => Ball::Paint(body, finish(p.name)),
+                    (_, Some([r, g, b])) => Ball::Paint(egui::Color32::from_rgb(r, g, b), finish("Gloss")),
+                    _ => Ball::Paint(coat(None), finish("Matte")),
+                };
+                let fitted = items[self.tab] == Some(p.id);
+                if studio_ui::paint_tile(ui, width, p.name, &detail, if fitted { "Bought" } else { "" }, sample, fitted)
+                    .on_hover_text(format!("{} · {:08X}\n{}", p.name, p.id, recipe_note(choice)))
+                    .clicked()
+                {
+                    self.review = Some(Review::new(car, model, items, choice));
+                }
+            });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if items[2].is_some() && ui.button("Restore manufacturer paint").clicked() {
@@ -479,8 +424,7 @@ fn paint_links(ui: &mut egui::Ui, car: &Vehicle, items: Purchases) -> Option<Cho
         ui.label("The basic coat covers both purchases. Unlink it first to review them separately.");
     }
     for (i, group) in groups.into_iter().enumerate() {
-        studio_ui::surface(10).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+        studio_ui::item_card(ui, |ui| {
             let (tone, status) = match (covered, group, items[i]) {
                 (_, None, _) => (PINK, "Incomplete layers"),
                 (true, _, _) => (MUTED, "Under basic coat"),
@@ -547,30 +491,4 @@ fn paint_links(ui: &mut egui::Ui, car: &Vehicle, items: Purchases) -> Option<Cho
     }
     ui.weak("Experimental · Test a separate copy before using these changes on a main save.");
     selected
-}
-
-fn card(ui: &mut egui::Ui, text: &str, rgb: Option<[u8; 3]>, current: bool) -> egui::Response {
-    let label = egui::RichText::new(text).color(if current { ICE } else { WHITE });
-    let response = ui
-        .scope(|ui| {
-            if rgb.is_some() {
-                ui.spacing_mut().button_padding.x = 19.;
-            }
-            ui.add(
-                egui::Button::new(label)
-                    .min_size(egui::vec2(ui.available_width(), 26.))
-                    .wrap()
-                    .selected(current),
-            )
-        })
-        .inner;
-    if let Some([r, g, b]) = rgb {
-        let mark = egui::Rect::from_center_size(
-            egui::pos2(response.rect.left() + 11., response.rect.center().y),
-            egui::vec2(8., 14.),
-        );
-        ui.painter()
-            .rect_filled(mark, 2., egui::Color32::from_rgb(r, g, b));
-    }
-    response
 }

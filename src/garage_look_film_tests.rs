@@ -1,21 +1,24 @@
 use super::*;
 
-fn trials() -> impl Iterator<Item = (&'static str, Save, u64)> {
-    stock::glass_examples(|m, w| group(w, 0).is_err() && film_base(w, m).is_none()).filter(
-        |(_, save, guid)| {
-            let ov = snapshot(save).unwrap();
-            matches!(
-                tint::Setup::for_car(ov.car(*guid).unwrap(), PRESETS[0].1.0[2]),
-                Some(tint::Setup::Compact(_))
-            )
-        },
-    )
+fn painted_film_inputs() -> Vec<(String, Save, u64, Vec<serde_json::Value>)> {
+    use crate::garage::equipment::tint::tint_oracle as oracle;
+
+    let cases = oracle::read("painted");
+    assert_eq!(cases.len(), 14);
+    cases.into_iter().map(|case| {
+        let (save, guid) = oracle::load(&case);
+        let title = case["name"].as_str().unwrap().to_owned();
+        let effects = case["cases"].as_array().unwrap().clone();
+        assert_eq!(effects.len(), PRESETS.len());
+        (title, save, guid, effects)
+    }).collect()
 }
 
+#[cfg_attr(not(feature = "private-comparison-tests"), ignore = "requires external comparison data")]
 #[test]
 fn painted_film_catalogue() {
     let mut counts = [0; 3];
-    for (title, save, guid) in trials() {
+    for (title, save, guid, _) in painted_film_inputs() {
         let data = snapshot(&save).unwrap();
         let car = data.car(guid).unwrap();
         let model = car.model.unwrap();
@@ -47,7 +50,7 @@ fn painted_film_catalogue() {
                 "{title} {}",
                 item.name
             );
-            let setup = tint::Setup::for_car(car, look.0[2]).unwrap();
+            let setup = tint::Setup::Compact(look.0[2]);
             let after = setup.preview(&painted.words, model, &[]).unwrap();
             assert_eq!(
                 after.split_last(),
@@ -58,11 +61,10 @@ fn painted_film_catalogue() {
                 plan(&initial, model, [None; 3], choice).unwrap().words,
                 after
             );
-            if index < 2 {
-                assert_eq!(
-                    Reconstruction::propose(car, look).unwrap().change.words,
-                    after
-                );
+            if index < 2 && tint::Setup::for_car(car, look.0[2]) == Some(setup) {
+                assert_eq!(Reconstruction::propose(car, look).unwrap().change.words, after);
+            } else if index < 2 {
+                assert!(preview(car, look).is_err());
             }
             counts[index] += 1;
         }
@@ -111,6 +113,7 @@ fn painted_film_catalogue() {
     assert_eq!(counts, [14 * 314, 14 * 40, 13 * 5]);
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn painted_film_single_channel() {
     let (_, save, guid) = stock::glass_examples(|m, _| m == game_hash("apc"))
@@ -194,62 +197,74 @@ fn painted_film_single_channel() {
     }
 }
 
+#[cfg_attr(not(feature = "private-comparison-tests"), ignore = "requires external comparison data")]
 #[test]
 fn painted_film_edits() {
-    let mut count = 0;
-    for (title, save, guid) in trials() {
+    use crate::garage::equipment::tint::tint_oracle as oracle;
+
+    let mut automatic = 0;
+    let mut manual = 0;
+    for (title, save, guid, effects) in painted_film_inputs() {
         let initial = snapshot(&save).unwrap();
         let car = initial.car(guid).unwrap();
-        for (_, look) in PRESETS {
-            assert!(preview(car, look).is_err());
-            let review = Reconstruction::propose(car, Look::decode(&look.encode()).unwrap())
-                .unwrap_or_else(|e| panic!("{title} {e}"));
+        let model = car.model.unwrap();
+        for ((_, preset), expected) in PRESETS.into_iter().zip(effects) {
+            let look = Look::decode(&preset.encode()).unwrap();
+            assert_eq!(serde_json::to_value(look.0).unwrap(), expected["look"]);
+            assert!(preview(car, look).is_err(), "{title}: a portable code must not authorize compact film");
+
+            let setup = tint::Setup::Compact(look.0[2]);
             let mut staged = save.clone();
-            review
-                .apply(&mut staged, car, look)
-                .unwrap_or_else(|e| panic!("{title} {e}"));
+            let review = Reconstruction::propose(car, look);
+            let direct = review.as_ref().is_ok_and(|pending| {
+                pending.apply(&mut staged, car, look).is_ok()
+                    && oracle::record(&staged, guid) == expected["expected"]
+            });
+            let paint_choice = if [game_hash("transgressor"), game_hash("apc")].contains(&model)
+                    && (1..=2).any(|field| group(&car.words, field).is_err()) {
+                Choice::ExistingLayers(look.0[0], look.0[1])
+            } else {
+                look.body().unwrap()
+            };
+            assert!(direct, "{title}: combined review did not reproduce the fitted effect");
+            automatic += 1;
+            let bytes = staged.bytes();
+            assert!(review.unwrap().apply(&mut staged, car, look).is_err());
+            assert_eq!(staged.bytes(), bytes);
             let mut reread = Save::load(&staged.bytes()).unwrap();
-            let data = snapshot(&reread).unwrap();
-            let edited = data.car(guid).unwrap();
-            assert_eq!(edited.words, review.change.words);
-            assert!(review.apply(&mut reread, car, look).is_err());
-            assert!(reread.bytes() == staged.bytes());
+            assert_eq!(oracle::record(&reread, guid), expected["expected"], "{title}: full fitted effect");
+            let fitted = snapshot(&reread).unwrap();
+            let edited = fitted.car(guid).unwrap();
+
             let mut reverse = save.clone();
-            let only = Look([0, 0, look.0[2]]);
-            Reconstruction::propose(car, only)
-                .unwrap()
-                .apply(&mut reverse, car, only)
-                .unwrap();
-            let mid = snapshot(&reverse).unwrap();
-            apply(
-                &mut reverse,
-                mid.car(guid).unwrap(),
-                review.change.body.unwrap(),
-            )
-            .unwrap();
-            let reversed = snapshot(&reverse).unwrap();
-            assert_eq!(reversed.car(guid).unwrap().words, edited.words);
-            assert_eq!(reversed.car(guid).unwrap().appearance, edited.appearance);
+            setup.apply(&mut reverse, car).unwrap();
+            let fitted_first = snapshot(&reverse).unwrap();
+            apply(&mut reverse, fitted_first.car(guid).unwrap(), paint_choice).unwrap();
+            let reverse_view = snapshot(&reverse).unwrap();
+            assert_eq!(reverse_view.car(guid).unwrap().words, edited.words);
+            assert_eq!(reverse_view.car(guid).unwrap().appearance, edited.appearance);
+
             tint::remove_test_film(&mut reread, edited).unwrap();
-            let removed = snapshot(&reread).unwrap();
-            let clean = removed.car(guid).unwrap();
-            let mut body = save.clone();
-            apply(&mut body, car, review.change.body.unwrap()).unwrap();
-            let body_data = snapshot(&body).unwrap();
-            let paint = body_data.car(guid).unwrap();
-            assert_eq!(paint.words, clean.words);
-            assert_eq!(paint.appearance, clean.appearance);
-            Reconstruction::propose(paint, only)
-                .unwrap()
-                .apply(&mut body, paint, only)
-                .unwrap();
-            assert_eq!(
-                snapshot(&body).unwrap().car(guid).unwrap().words,
-                edited.words
-            );
-            count += 1;
+            assert_eq!(oracle::record(&reread, guid), expected["removed"], "{title}: full removed effect");
+            let bytes = reread.bytes();
+            assert!(tint::remove_test_film(&mut reread, edited).is_err());
+            assert_eq!(reread.bytes(), bytes);
+            let clean = snapshot(&reread).unwrap();
+            let mut paint_only = save.clone();
+            apply(&mut paint_only, car, paint_choice).unwrap();
+            let paint = snapshot(&paint_only).unwrap();
+            let painted = paint.car(guid).unwrap();
+            assert_eq!(painted.words, clean.car(guid).unwrap().words);
+            assert_eq!(painted.appearance, clean.car(guid).unwrap().appearance);
+            setup.apply(&mut paint_only, painted).unwrap();
+            let manual_bytes = paint_only.bytes();
+            assert!(setup.apply(&mut paint_only, painted).is_err());
+            assert_eq!(paint_only.bytes(), manual_bytes);
+            manual += 1;
+            assert_eq!(oracle::record(&paint_only, guid), expected["expected"], "{title}: refit effect");
         }
     }
-    eprintln!("Painted film reverse order and removal {count}");
-    assert_eq!(count, 56);
+    assert_eq!((automatic, manual), (56, 56));
+
+    eprintln!("Painted film exact Preview225 effects: {automatic} combined, {manual} explicit");
 }

@@ -309,3 +309,8 @@ impl Picker {
 #[cfg(test)]
 #[path = "garage_shared_livery_tests.rs"]
 mod tests;
+
+pub(super) fn factory_product(model: u32, word: u32, item: u32) -> bool {
+    catalog().products.get(&word).is_some_and(|product| product.item == item
+        && product.models.iter().any(|edge| edge.model == model))
+}

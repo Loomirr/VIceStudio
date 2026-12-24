@@ -100,8 +100,7 @@ impl Browser {
         w: &WeaponInstance,
         pending: bool,
     ) -> Option<Action> {
-        ui.separator();
-        ui.strong("Spare parts");
+        ui.label(egui::RichText::new("Spare parts").font(crate::studio_ui::display(18.)).color(crate::studio_ui::WHITE));
         let (scope, root, owned) = match context(w) {
             Ok(c) => c,
             Err(e) => {
@@ -123,7 +122,7 @@ impl Browser {
                 .iter()
                 .enumerate()
             {
-                if ui.selectable_label(self.lane == i, *label).clicked() && self.lane != i {
+                if crate::studio_ui::pill(ui, self.lane == i, label, "").clicked() && self.lane != i {
                     self.lane = i;
                     self.section = None;
                     self.choice = None;
@@ -196,11 +195,7 @@ impl Browser {
             }
             ui.horizontal_wrapped(|ui| {
                 for section in visible {
-                    if ui
-                        .selectable_label(
-                            self.section == Some(section.key),
-                            format!("{} · {}", section.title, section.available),
-                        )
+                    if crate::studio_ui::pill(ui, self.section == Some(section.key), &section.title, &section.available.to_string())
                         .clicked()
                     {
                         self.section = Some(section.key);
@@ -273,8 +268,7 @@ impl Browser {
                             Route::Stock
                         },
                     );
-                    if ui
-                        .selectable_label(self.choice == Some(r), &c.title)
+                    if crate::studio_ui::pill(ui, self.choice == Some(r), &c.title, "")
                         .on_hover_text(format!("{:08X}", c.item))
                         .clicked()
                     {
@@ -317,7 +311,7 @@ impl Browser {
             "Confirm experimental spare"
         };
         if ui
-            .add_enabled(!pending, egui::Button::new(caption))
+            .add_enabled(!pending, crate::studio_ui::primary(caption))
             .clicked()
         {
             self.choice = None;

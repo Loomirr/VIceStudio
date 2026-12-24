@@ -54,10 +54,23 @@ pub fn items() -> &'static [Item] {
     })
 }
 
+/// Items sharing an ID, in catalogue order.
+pub(crate) fn with_id(ident: &str) -> &'static [&'static Item] {
+    type Index = std::collections::HashMap<String, Vec<&'static Item>>;
+    static INDEX: OnceLock<Index> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        let mut index = Index::new();
+        for item in items() {
+            index.entry(item.id.to_ascii_lowercase()).or_default().push(item);
+        }
+        index
+    });
+    index.get(&ident.to_ascii_lowercase()).map_or(&[], Vec::as_slice)
+}
+
 fn lookup(group: &str, ident: &str, owner: &str) -> Option<&'static Item> {
-    items().iter().find(|r| {
+    with_id(ident).iter().copied().find(|r| {
         r.group == group
-            && r.id.eq_ignore_ascii_case(ident)
             && (r.owners.is_empty() || r.owners.iter().any(|o| o.eq_ignore_ascii_case(owner)))
     })
 }
@@ -232,7 +245,23 @@ fn vehicle_screenshot(id: &str) -> Option<Screenshot> {
 
 type GarmentPhoto = (&'static str, &'static str, &'static str, &'static [u8]);
 const GARMENTS: &[GarmentPhoto] = include!(concat!(env!("OUT_DIR"), "/garments.rs"));
+/// False in the public checkout, which leaves the item renders out.
+#[cfg(test)]
+pub(crate) fn has_renders() -> bool {
+    !RENDERS.is_empty()
+}
+const RENDERS: &[(&str, &str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/renders.rs"));
+const LOCAL_RENDER: &str = "Local render · Rockstar Games";
 fn garment(id: &str, owner: &str) -> Option<Screenshot> {
+    if let Ok(idx) = RENDERS.binary_search_by_key(&id, |row| row.0) {
+        let (_, who, bytes) = RENDERS[idx];
+        return who.eq_ignore_ascii_case(owner).then_some(Screenshot {
+            bytes,
+            bounds: [0., 0., 1., 1.],
+            credit: LOCAL_RENDER,
+            source: "",
+        });
+    }
     let idx = GARMENTS.binary_search_by_key(&id, |row| row.0).ok()?;
     let (_, who, source, bytes) = GARMENTS[idx];
     who.eq_ignore_ascii_case(owner).then_some(Screenshot {
@@ -394,7 +423,121 @@ pub fn has_photo(item: &Item) -> bool {
     screenshot(item).is_some()
 }
 
+/// The picture for a catalogue item, whatever its kind. The flag marks cut-out items
+/// that should be shown whole instead of filling a tile.
+pub(crate) fn item_picture(ctx: &egui::Context, item: &Item) -> Option<(TextureHandle, bool)> {
+    match item.group.as_str() {
+        "Hair" => {
+            let owner = item.owners.first()?;
+            stills::exact(ctx, &format!("hair-{owner}-{}", item.id)).map(|t| (t, true))
+                .or_else(|| texture(ctx, &item.id, screenshot(item)?.bytes).map(|t| (t, false)))
+        }
+        "Vehicles" => vehicle_texture(ctx, &item.id).map(|t| (t, false)),
+        group => {
+            if group == "Clothing" && let Some(tex) = stills::exact(ctx, &item.id.to_ascii_lowercase()) {
+                return Some((tex, true));
+            }
+            let image = screenshot(item)?;
+            texture(ctx, &item.id, image.bytes).map(|t| (t, matches!(group, "Clothing" | "Outfits")))
+        }
+    }
+}
+
+/// A weapon's picture, the part of it to use, and whether its background is clear.
+pub(crate) fn weapon_photo(ctx: &egui::Context, item: &Item) -> Option<(TextureHandle, egui::Rect, bool)> {
+    let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
+    // The molotov picture is the one without a clear background.
+    let plain = item.id == "weaponspec_thrown_molotov_default";
+    if let Some(tex) = (!plain).then(|| model_texture(ctx, &item.id)).flatten() {
+        return Some((tex, whole, true));
+    }
+    let key = egui::Id::new(("weapon-cutout", &item.id));
+    if let Some(saved) = ctx.data(|d| d.get_temp::<Option<TextureHandle>>(key)) {
+        return Some((saved?, whole, false));
+    }
+    let image = if plain { model_photo(&item.id) } else { screenshot(item) };
+    // Just the bottle, without the glare on the floor.
+    let cut = image.and_then(|image| cut_out(image.bytes, if plain { [0.46, 0., 0.84, 0.9] } else { image.bounds }))
+        .map(|pixels| ctx.load_texture(format!("cutout-{}", item.id), pixels, TextureOptions::LINEAR));
+    ctx.data_mut(|d| d.insert_temp(key, cut.clone()));
+    Some((cut?, whole, false))
+}
+
+/// Lift a weapon off the dark shop wall: everything dark that touches the edge of the
+/// picture goes clear. Dark parts inside the weapon stay.
+fn cut_out(bytes: &[u8], [left, top, right, bottom]: [f32; 4]) -> Option<egui::ColorImage> {
+    const WALL: u8 = 38;
+    let photo = image::load_from_memory(bytes).ok()?.to_rgb8();
+    let (w, h) = photo.dimensions();
+    let at = |share: f32, size: u32| (share * size as f32) as u32;
+    let (x, y) = (at(left, w), at(top, h));
+    let photo = image::imageops::crop_imm(&photo, x, y, at(right, w) - x, at(bottom, h) - y).to_image();
+    let (w, h) = (photo.width() as usize, photo.height() as usize);
+    let dark: Vec<bool> = photo.pixels().map(|p| p.0.iter().all(|&c| c < WALL)).collect();
+    let mut wall = vec![false; w * h];
+    let mut next: Vec<usize> = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1])).collect();
+    while let Some(i) = next.pop() {
+        if wall[i] || !dark[i] {
+            continue;
+        }
+        wall[i] = true;
+        let (x, y) = (i % w, i / w);
+        if x > 0 { next.push(i - 1); }
+        if x + 1 < w { next.push(i + 1); }
+        if y > 0 { next.push(i - w); }
+        if y + 1 < h { next.push(i + w); }
+    }
+    // Glare on the wall leaves specks behind. Keep the weapon and anything of a real size.
+    let mut blob = vec![0usize; w * h];
+    let mut sizes = vec![0usize];
+    for start in 0..w * h {
+        if wall[start] || blob[start] != 0 {
+            continue;
+        }
+        let mut next = vec![start];
+        blob[start] = sizes.len();
+        let mut size = 0;
+        while let Some(i) = next.pop() {
+            size += 1;
+            let (x, y) = (i % w, i / w);
+            for (inside, n) in [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (y > 0, i.wrapping_sub(w)), (y + 1 < h, i + w)] {
+                if inside && !wall[n] && blob[n] == 0 {
+                    blob[n] = sizes.len();
+                    next.push(n);
+                }
+            }
+        }
+        sizes.push(size);
+    }
+    let keep = sizes.iter().max().map_or(0, |&n| n / 5);
+    for i in 0..w * h {
+        wall[i] |= sizes[blob[i]] < keep;
+    }
+    let pixels = photo.pixels().enumerate().map(|(i, p)| {
+        // Average over the neighbours for a soft outline.
+        let (x, y) = (i % w, i / w);
+        let (mut solid, mut count) = (0u32, 0u32);
+        for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+            for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                solid += u32::from(!wall[ny * w + nx]);
+                count += 1;
+            }
+        }
+        let alpha = if wall[i] { 0 } else { solid * 255 / count };
+        let [r, g, b] = p.0;
+        egui::Color32::from_rgba_unmultiplied(r, g, b, alpha as u8)
+    }).collect();
+    Some(egui::ColorImage { size: [w, h], pixels })
+}
+
 pub fn paint_item(ui: &mut egui::Ui, item: &Item, size: Vec2) -> bool {
+    if item.group == "Hair"
+        && let Some(owner) = item.owners.first()
+        && let Some(tex) = stills::exact(ui.ctx(), &format!("hair-{owner}-{}", item.id))
+    {
+        ui.image((tex.id(), Vec2::splat(size.min_elem()))).on_hover_text("Local hairstyle preview");
+        return true;
+    }
     if item.group == "Clothing" && let Some(tex)=stills::exact(ui.ctx(),&item.id.to_ascii_lowercase()){
         ui.image((tex.id(),Vec2::splat(size.min_elem())));
         return true;
@@ -432,6 +575,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_weapon_is_lifted_off_a_dark_wall_and_keeps_its_dark_parts() {
+        let mut photo = image::RgbImage::from_pixel(20, 20, image::Rgb([16, 15, 20]));
+        for y in 5..15 {
+            for x in 5..15 {
+                photo.put_pixel(x, y, image::Rgb([150, 120, 90]));
+            }
+        }
+        photo.put_pixel(10, 10, image::Rgb([8, 8, 8]));
+        photo.put_pixel(2, 17, image::Rgb([90, 90, 90]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        photo.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let cut = cut_out(png.get_ref(), [0., 0., 1., 1.]).unwrap();
+        assert_eq!(cut.size, [20, 20]);
+        assert_eq!(cut[(1, 1)].a(), 0);
+        assert_eq!(cut[(2, 17)].a(), 0, "a speck on the wall goes too");
+        assert_eq!(cut[(10, 10)].a(), 255);
+        assert_eq!(cut[(7, 7)].a(), 255);
+        assert!((1..255).contains(&cut[(5, 10)].a()));
+    }
+
+    #[test]
     fn salon_photos_match_the_character_and_shop_name() {
         let mut seen = std::collections::BTreeSet::new();
         for line in include_str!("../assets/salon-photos.tsv").lines() {
@@ -452,7 +616,10 @@ mod tests {
 
     #[test]
     fn item_catalogue_still_has_editable_identifiers_after_art_swap() {
-        assert!(items().len() > 5000);
+        assert!(items().len() > 13_000);
+        for item in items() {
+            assert!(!item.title.trim().is_empty() && with_id(&item.id).iter().any(|r| std::ptr::eq(*r, item)));
+        }
         let mascot = crate::wardrobe::mascot::gallery_id().expect("wearable Mascot");
         assert!(lookup("Outfits", mascot, "Jason").is_some());
         assert!(lookup("Vehicles", "462fe277", "").is_some());
@@ -466,7 +633,7 @@ mod tests {
             .count();
         for (group, expected) in [
             ("Weapons", 13 + weapons),
-            ("Clothing", 6 + GARMENTS.len()),
+            ("Clothing", 6 + GARMENTS.len() + RENDERS.len()),
             ("Vehicles", 5 + MODELS.len() - weapons),
         ] {
             let mut count = 0;
@@ -483,7 +650,7 @@ mod tests {
                 assert!(0. <= top && top < bottom && bottom <= 1.);
                 let (credit, source) = image_reference(item);
                 assert!(credit.contains("Rockstar Games"));
-                assert!(source.starts_with("https://"));
+                assert!(source.starts_with("https://") || credit == LOCAL_RENDER);
                 let owner = item.owners.first().map(String::as_str).unwrap_or_default();
                 assert!(std::ptr::eq(lookup(group, &item.id, owner).unwrap(), item));
             }
@@ -492,7 +659,7 @@ mod tests {
         assert!(lookup("Clothing", "54db90a5", "Jason").is_none());
         assert!(garment("7dfeecf4", "Lucia").is_none());
         assert!(garment("7dfeecf4", "Jason").is_some());
-        assert!(garment("86881a9b", "Lucia").is_some());
+        assert_eq!(garment("86881a9b", "Lucia").is_some(), has_renders());
         let rsx = lookup("Vehicles", "bb78956a", "").unwrap();
         assert!(
             image_reference(rsx)

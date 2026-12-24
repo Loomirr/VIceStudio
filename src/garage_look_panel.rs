@@ -15,6 +15,8 @@ pub(in super::super) struct Studio {
     review: bool,
     cached: Option<(u64, Vec<u32>, Result<Change, String>)>,
     repair: Option<Reconstruction>,
+    layouts: Vec<(&'static str, Reconstruction)>,
+    layout: usize,
     without_glass: Option<Look>,
     approved: bool,
     #[cfg(feature = "ui-capture")]
@@ -77,6 +79,22 @@ fn index_label(id: u32) -> Option<String> {
         })
 }
 
+/// What the panel at the top shows: the color and finish being picked, or the fitted ones.
+fn sample(ui: &mut egui::Ui, look: Look, fitted: &fitted::Fitted, height: f32) {
+    use studio_ui::paint_sample as paint;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let body = look.product(0);
+    let known = body.or_else(|| shop::products().iter().find(|p| p.slot == KEYS[0] && p.name == fitted.0[0].name));
+    let finish = look.product(1).map_or(fitted.0[1].name.as_str(), |p| p.name);
+    paint::panel(ui.painter(), ui.id().with("paint-sample"), r, known.map_or(C::from_rgb(120, 126, 140), color), paint::finish(finish));
+    let p = ui.painter_at(r);
+    studio_ui::shade_card(&p, r, 13., 0.5, 150);
+    let name = body.map_or(fitted.0[0].name.as_str(), |p| p.name);
+    let left = p.layout_no_wrap(name.to_owned(), display(20.), WHITE);
+    p.galley(r.left_bottom() + vec2(15., -12. - left.size().y), left, WHITE);
+    p.text(r.right_bottom() + vec2(-15., -15.), Align2::RIGHT_BOTTOM, finish, display(14.), WHITE);
+}
+
 impl Studio {
     pub(in super::super) fn pending(&self) -> bool {
         self.look != Look::default()
@@ -99,9 +117,14 @@ impl Studio {
             .pending()
             .then(|| (car.guid, car.words.clone(), preview(car, look)));
         self.repair = None;
+        self.layouts.clear();
+        self.layout = 0;
         if let Some((_, _, Err(error))) = &mut self.cached {
-            match Reconstruction::propose(car, look) {
-                Ok(repair) => self.repair = Some(repair),
+            match Reconstruction::layouts(car, look) {
+                Ok(mut plans) => {
+                    self.repair = Some(plans.remove(0).1);
+                    self.layouts = plans;
+                }
                 Err(reason) if reason != LAYOUT && car.model == Some(game_hash("apc")) => *error = reason,
                 Err(reason) if reason != LAYOUT
                     && matches!(purchases(car), Ok([Some(_), None, None] | [None, Some(_), None]))
@@ -288,6 +311,7 @@ impl Studio {
                 for (cell, p) in cells.iter_mut().zip(row) {
                     let selected = self.look.0[i] == p.id;
                     let fitted = mounted.0[i] == p.id;
+                    let seen = crate::seen_in_game::paint(i, p.name);
                     let caption = if i == 0 && self.family == Some("Indexed") {
                         format!("{}   {}", index_label(p.id).unwrap(), p.name)
                     } else {
@@ -295,33 +319,56 @@ impl Studio {
                     };
                     let click = if i == 0 {
                         let (r, response) = cell.allocate_exact_size(vec2(cell.available_width(),43.), Sense::click());
-                        let painter = cell.painter_at(r);
+                        let painter = cell.painter_at(r.expand(4.));
                         let center=r.center();
                         let hot=response.hovered()||response.has_focus();
-                        let radius=if hot{17.}else{15.};
-                        painter.circle(center,radius,color(p),Stroke::new(1.,C::from_white_alpha(90)));
+                        let lift=studio_ui::glow(cell.ctx(),response.id,hot);
+                        let chip=r.shrink2(vec2(1.,2.)).translate(vec2(0.,if studio_ui::still(cell.ctx()){0.}else{-2.5*lift}));
+                        painter.rect_filled(chip,10,color(p));
+                        painter.rect_stroke(chip,10,Stroke::new(1.,C::from_white_alpha(46)),egui::StrokeKind::Inside);
                         if selected || hot || fitted {
-                            painter.circle_stroke(center,radius+4.,Stroke::new(1.8,if selected {PINK}else{ICE}));
+                            painter.rect_stroke(chip.expand(2.),12,Stroke::new(1.8,if selected {PINK}else{ICE.gamma_multiply(if fitted {1.} else {lift})}),egui::StrokeKind::Outside);
                             if selected{
                                 painter.circle_filled(center,8.,C::from_black_alpha(130));
                                 painter.line_segment([center+vec2(-4.,0.),center+vec2(-1.,3.)],Stroke::new(1.5,WHITE));
                                 painter.line_segment([center+vec2(-1.,3.),center+vec2(4.,-3.)],Stroke::new(1.5,WHITE));
                             }
                         }
+                        if seen.is_some() {
+                            studio_ui::Console::PlayStation.tick(&painter, chip.right_top() + vec2(-11., 11.));
+                        }
                         response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &caption)
                         });
                         response
                     } else {
-                        cell.add(
-                            egui::Button::new(if fitted { format!("{caption} · Fitted") } else { caption.clone() })
-                                .min_size(vec2(cell.available_width(), 33.))
-                                .wrap()
-                                .selected(selected),
-                        )
+                        let label = if fitted { format!("{caption} · Fitted") } else { caption.clone() };
+                        let (r, response) = cell.allocate_exact_size(vec2(cell.available_width(), 40.), Sense::click());
+                        let lift = studio_ui::glow(cell.ctx(), response.id, response.hovered() || response.has_focus());
+                        let painter = cell.painter_at(r);
+                        painter.rect(r, 10, if selected { studio_ui::ACTIVE } else { C::from_rgb(20, 28, 44).lerp_to_gamma(studio_ui::HOVER, lift) },
+                            Stroke::new(if selected { 1.6 } else { 1. }, if selected { PINK } else { studio_ui::EDGE.lerp_to_gamma(ICE, lift) }), egui::StrokeKind::Inside);
+                        use studio_ui::paint_sample::{Sample, ball, coat, finish};
+                        let sample = if i == 2 {
+                            let [front, rear] = tint::film_sample(p.id);
+                            Sample::Glass(front, rear)
+                        } else {
+                            let body = self.look.product(0).or_else(|| shop::find(KEYS[0], mounted.0[0]));
+                            Sample::Paint(coat(body.map(|p| p.rgb)), finish(p.name))
+                        };
+                        ball(&painter, response.id.with("sample"), r.left_center() + vec2(23., 0.), 15., sample, lift);
+                        let mut job = egui::text::LayoutJob::simple_singleline(label, egui::FontId::proportional(14.), WHITE);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - if seen.is_some() { 74. } else { 54. });
+                        let text = painter.layout_job(job);
+                        painter.galley(r.left_center() + vec2(47., -text.size().y * 0.5), text, WHITE);
+                        if seen.is_some() {
+                            studio_ui::Console::PlayStation.tick(&painter, r.right_center() - vec2(14., 0.));
+                        }
+                        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, &caption));
+                        response
                     };
                     if click
-                        .on_hover_text(format!("{}{} · {:08X}", caption, if fitted { " · Fitted" } else { "" }, p.id))
+                        .on_hover_text(format!("{}{} · {:08X}{}", caption, if fitted { " · Fitted" } else { "" }, p.id, seen.map_or(String::new(), |s| format!("\nPS5 · {s}"))))
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -357,6 +404,11 @@ impl Studio {
         {
             self.captured = true;
             let mut example = PRESETS[0].1;
+            // "color name|page" for pictures of the lists.
+            if let Ok(want) = std::env::var("VICE_CAPTURE_LOOK") && let Some((name, page)) = want.split_once('|') {
+                example.0[0] = shop::products().iter().find(|p| p.slot == KEYS[0] && p.name == name).map_or(example.0[0], |p| p.id);
+                self.page = page.parse().unwrap_or(0);
+            }
             if page == "Paint repair" && matches!(purchases(car), Ok([None, Some(_), None])) {
                 example = PRESETS[2].1;
                 example.0[1] = 0;
@@ -374,7 +426,10 @@ impl Studio {
         let pending = self.pending();
         let body = |ui:&mut egui::Ui|{
             ui.set_min_width(ui.available_width());
+            // Ready-made looks were removed from the menu. The interface tests still use
+            // them as a one-click way to stage a color, finish and tint.
             let presets = |this: &mut Self, ui: &mut egui::Ui| {
+                if !cfg!(test) { return; }
                 ui.horizontal_wrapped(|ui|{
                     ui.spacing_mut().item_spacing.x=6.;
                     let w=((ui.available_width()-19.)/4.).clamp(105.,140.);
@@ -395,6 +450,10 @@ impl Studio {
             if !self.review && !compact { presets(self, ui); }
             let fitted = fitted::Fitted::read(car);
             let mounted = fitted.selection([true; 3]);
+            let tall = ui.ctx().screen_rect().height();
+            if !self.review && self.view < 2 && tall >= 760. {
+                sample(ui, self.look, &fitted, if tall >= 860. { 132. } else { 92. });
+            }
             let mut switch=None;
             ui.columns(3,|cols|for (i,col) in cols.iter_mut().enumerate(){
                 let current = &fitted.0[i];
@@ -473,6 +532,22 @@ impl Studio {
                 });
             } else if let Some((_,_,Err(e)))=&self.cached{ui.colored_label(studio_ui::AMBER,e);}
             if self.review {
+                if !self.layouts.is_empty() && self.repair.is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak("New layer order");
+                        for i in 0..=self.layouts.len() {
+                            let name = if i==0 { "Standard" } else { self.layouts[i-1].0 };
+                            if ui.selectable_label(i==self.layout,name).clicked() && i!=self.layout {
+                                let mut plans = Reconstruction::layouts(car,self.look).unwrap_or_default();
+                                if plans.len()==self.layouts.len()+1 {
+                                    self.repair=Some(plans.remove(i).1);
+                                    self.layout=i;
+                                    self.approved=false;
+                                }
+                            }
+                        }
+                    });
+                }
                 if let Some(change)=self.cached.as_ref().and_then(|(_,_,v)|v.as_ref().ok())
                     .or_else(||self.repair.as_ref().map(|r|&r.change)){
                     studio_ui::accent_card(ui,ICE,|ui|{
@@ -484,9 +559,7 @@ impl Studio {
                             if !repair.added.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.strong("Missing layers");
-                                    let mut added = repair.added.clone();
-                                    added.sort_by_key(|&id| (paint::body_site(id,false).is_none(),
-                                        paint::body_site(id,false).or_else(|| paint::body_site(id,true))));
+                                    let added = repair.added.clone();
                                     for id in added {
                                         if let Some(i) = paint::body_site(id, false) {
                                             let kind = if i % 2 == 0 { "color" } else { "highlight" };

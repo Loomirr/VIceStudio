@@ -199,11 +199,8 @@ impl Intro {
     pub(super) fn settings(&mut self, ui: &mut egui::Ui, steady: bool) {
         self.steady = steady;
         self.load_photo(ui.ctx());
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .checkbox(&mut self.enabled, "Play intro on startup")
-                .changed()
-            {
+        ui.scope(|ui| {
+            if crate::studio_ui::switch(ui, &mut self.enabled, "Play intro on startup", "The neon opening.").changed() {
                 self.failed = persist(self.enabled).is_err();
                 if self.failed {
                     self.enabled = !self.enabled;

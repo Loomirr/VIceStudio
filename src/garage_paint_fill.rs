@@ -102,6 +102,29 @@ pub(in crate::garage) fn choices(record: &Record) -> Vec<Fill> {
     options(model, &record.words())
 }
 
+// Matching the base spec and inventory item only establishes layout evidence.
+// Keep every live word. The actual paint always comes from the selected model.
+fn optional_word(model:u32, parts:&[u32]) -> Option<u32> {
+    let fixed:Vec<_>=parts.iter().copied().filter(|&id|
+        !is_fixed_plate_id(id) && !catalogue().contains_key(&id) && trim::layer(id).is_none()
+    ).collect();
+    stock::related_paint_omission(model,&fixed)
+}
+
+fn related_layout(model: u32, words: &[u32], seen: [bool; 9]) -> bool {
+    stock::related_paint_layouts(model).iter().any(|parts| {
+        if mask(parts) != Some([true; 9]) { return false; }
+        let mut layout: Vec<_> = parts.iter().copied()
+            .filter(|&id| !is_fixed_plate_id(id) && index(id).is_none_or(|i| seen[i])).collect();
+        if layout.len() == words.len() { return compatible(model, &layout, words); }
+        if layout.len() != words.len()+1 { return false; }
+        let Some(skip)=optional_word(model,parts) else {return false};
+        let Some(pos)=layout.iter().position(|&id| id==skip) else {return false};
+        layout.remove(pos);
+        compatible(model, &layout, words)
+    })
+}
+
 fn options(model: u32, words: &[u32]) -> Vec<Fill> {
     let Some(seen) = mask(words) else {
         return vec![];
@@ -109,14 +132,13 @@ fn options(model: u32, words: &[u32]) -> Vec<Fill> {
     if !seen.contains(&false) || !seen.contains(&true) {
         return vec![];
     }
-    let recipes = stock::glass_sources()
-        .filter(|(m, _, _)| *m == model)
-        .collect::<Vec<_>>();
-    if !recipes.iter().any(|(_, _, parts)| compatible(model,parts,words)) {
+    let recipes = stock::model_appearance(model);
+    if !recipes.iter().any(|(_, _, parts)| compatible(model,parts,words))
+        && !related_layout(model, words, seen) {
         return vec![];
     }
     let mut results = Vec::new();
-    for (_, donor, parts) in recipes {
+    for &(_, donor, parts) in recipes {
         if mask(parts) != Some([true; 9]) {
             continue;
         }
@@ -287,6 +309,7 @@ pub(super) fn show(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn layer_studio_customized_records() {
         let mut counts=[0usize;6];
@@ -367,6 +390,7 @@ mod tests {
         assert!(counts.iter().all(|&n|n>0));
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn matched_respray_donors_preserve_existing_words() {
         let mut supported = 0;
@@ -419,3 +443,44 @@ mod tests {
         assert!(supported >= 20);
     }
 }
+
+
+pub(in crate::garage) fn layout_orders(model:u32, live:&[u32], added:&[u32]) -> Vec<(&'static str, Vec<usize>)> {
+    let mut orders = Vec::new();
+    if added.len() < 2 || added.iter().any(|&id| index(id).is_none()) { return orders; }
+    for fill in options(model,live) {
+        let order: Vec<_> = fill.added.iter().filter_map(|&word|
+            added.iter().position(|&id| index(id) == index(word))).collect();
+        if order.len() == added.len() && order.iter().copied().ne(0..added.len())
+            && !orders.iter().any(|(_,prior)| prior == &order) {
+            orders.push((fill.donor,order));
+        }
+    }
+    orders
+}
+
+
+// Rebuild comparison inputs only. The purchase must replay on the live vehicle.
+pub(in crate::garage) fn related_before_purchase(model:u32, live:&[u32], field:usize) -> Vec<Vec<u32>> {
+    let mut present = [false;9];
+    for &id in live {
+        if let Some(site) = index(id) { present[site]=true; }
+    }
+    let mut result=Vec::new();
+    for &parts in stock::related_paint_layouts(model) {
+        if mask(parts) != Some([true;9]) { continue; }
+        let base:Vec<_>=parts.iter().copied().filter(|&id| !is_fixed_plate_id(id)
+            && index(id).is_none_or(|i| present[i] || (i%3==2)==(field==2))).collect();
+        let size = if field==2 {3} else {6};
+        if base.len() < live.len() || base.len() > live.len()+size {continue;}
+        if let Some(skip)=optional_word(model,parts)
+            && let Some(at)=base.iter().position(|&id|id==skip) {
+            let mut smaller=base.clone();
+            smaller.remove(at);
+            result.push(smaller);
+        }
+        result.push(base);
+    }
+    result
+}
+

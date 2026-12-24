@@ -2,6 +2,9 @@ use super::*;
 
 #[test]
 fn metals_all_rim_positions() {
+    let recorded: std::collections::HashSet<_> = stock::glass_sources()
+        .flat_map(|(_,_,w)| w.iter().copied()).collect();
+
     let mut n = 0;
     let mut hits = [[0; 3]; 7];
     for (_, _, words) in stock::glass_sources() {
@@ -29,39 +32,15 @@ fn metals_all_rim_positions() {
                         expected[i] = new;
                         let (got, derived) = mix(words, picks).unwrap();
                         assert_eq!(got, expected);
-                        if kind == 0 || id < 2 {
-                            assert_eq!(
-                                derived,
-                                usize::from(
-                                    rim > 0
-                                        && matches!(
-                                            key,
-                                            "m_copper"
-                                                | "m_brass"
-                                                | "m_gold_12k"
-                                                | "chrome_brushed"
-                                        )
-                                )
-                            );
-                        }
+                        assert_eq!(derived,usize::from(!recorded.contains(&new)));
                     }
                 }
             }
         }
     }
-    assert_eq!(
-        hits,
-        [
-            [99, 93, 100],
-            [9, 12, 10],
-            [1, 0, 0],
-            [2, 0, 0],
-            [1, 0, 0],
-            [119, 107, 116],
-            [2, 0, 0]
-        ]
-    );
-    assert_eq!(n, (506 + 501 + 502) * 5 + (503 + 500 + 501) * 13);
+    println!("RIM {n} {hits:?}");
+    assert_eq!(n,175179);
+    assert_eq!(hits,[[732,698,718],[48,64,51],[5,2,2],[3,0,0],[3,0,0],[799,772,793],[19,0,0]]);
     let w = 0x8c93750a;
     let mut picks = [[None; 3]; 2];
     picks[0][0] = Some("m_gold_18k");

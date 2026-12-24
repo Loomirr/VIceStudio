@@ -1,5 +1,5 @@
 //! Native same-player transfer and locally assembled presets.
-//! Field interpretation and head identifiers cross-checked against Save Garage e6cd34b (CREDITS.md).
+//! Head identifiers come from game assets, scripts and game-written saves.
 use super::{APPEARANCE, BASE_LOOK, Body, KIT, KITS, PLAYERS, RECORDS, STATE, Save, hash};
 use crate::{
     save::raw_at,
@@ -24,8 +24,9 @@ pub(super) fn compare_reload(before: &Save, after: &Save) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
-const WORN: u32 = 0x9d26590d;
-const CACHE: &str = "$0xcabbe057";
+pub(super) const WORN: u32 = 0x9d26590d;
+pub(super) const CACHE: &str = "$0xcabbe057";
+pub(super) use presets::npc::is_hair;
 const LINKS: [&str; 2] = ["$0x6a7e136d", "$0x8272bc03"];
 fn face(id: u32) -> Option<(Body, &'static str)> {
     use Body::*;
@@ -175,7 +176,9 @@ fn inspect(save: &Save, owner: Body) -> Result<Look, String> {
         if presets::npc::hitman(cache) {
             name = "Niko (cache variant)";
         } else {
-            presets::check_kodak(cache, &fields[&WORN].1)?;
+            // A chosen hairstyle replaces the dreads in every record, by design.
+            let own_hair = fields[&BASE_LOOK].1.contains(&format!("0x{:08x}", presets::DREADS));
+            presets::check_kodak_look(cache, &fields[&WORN].1, own_hair)?;
         }
     }
     if name != owner.name()
@@ -322,7 +325,7 @@ impl Panel {
             None => (&mut *destination, None),
         };
         let mut changed = false;
-        studio_ui::accent_card(ui, PINK, |ui| {
+        ui.scope(|ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.mode, Mode::Library, "NPC library");
                 ui.selectable_value(&mut self.mode, Mode::Presets, "Presets");
@@ -413,4 +416,33 @@ impl Panel {
 mod tests {
 
 
+}
+
+/// Apply every built-in NPC look to a fresh copy and hand it to `check`.
+#[cfg(test)]
+pub(super) fn every_npc_look(base: &Save, mut check: impl FnMut(&Save, Body)) {
+    for body in [Body::Lucia, Body::Jason] {
+        let mut start = base.clone();
+        if let Some(ready) = prepare(&start, body).unwrap() {
+            start = ready;
+        }
+        let look = inspect(&start, body).unwrap();
+        presets::npc::each_stage(&start, &look, |save| check(save, body));
+    }
+}
+#[cfg(test)]
+pub(super) fn still_valid(save: &Save, body: Body) {
+    inspect(save, body).unwrap();
+}
+/// Lucia's current head, and a slot where she wears `head`. Steps out of a saved
+/// outfit first, as the panel does.
+#[cfg(test)]
+pub(super) fn with_lucia_look(base: &Save, head: u32) -> (u32, Save) {
+    let mut save = prepare(base, Body::Lucia).unwrap().unwrap_or_else(|| base.clone());
+    let look = inspect(&save, Body::Lucia).unwrap();
+    if matches!(look.head, 0x1ffa54dc | 0x144e6ee3) {
+        presets::npc::stage_head(&mut save, &look, head);
+    }
+    assert_eq!(inspect(&save, Body::Lucia).unwrap().head, head);
+    (look.head, save)
 }

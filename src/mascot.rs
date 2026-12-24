@@ -33,6 +33,40 @@ pub(crate) fn gallery_id() -> Option<&'static str> {
     super::costume_gallery::mascot_gallery_id()
 }
 
+const STYLES: [(usize,u32);2] = [(0,0x73a62cb1),(2,0xf8d36144)];
+
+pub(super) fn variation(owner: Owner, outfit: &Outfit) -> Option<&'static Preset> {
+    if owner != Owner::Jason || outfit.label != 0x3cb9fd4b || outfit.flag != 0 || outfit.pieces.len() != KIT.len() {
+        return None;
+    }
+    static OPTIONS: std::sync::OnceLock<Vec<Preset>> = std::sync::OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        let Some(base) = preset() else { return Vec::new() };
+        (1..4).map(|mask| {
+            let mut edit = base.outfit.clone();
+            for (bit,(slot,id)) in STYLES.iter().copied().enumerate() {
+                if mask & (1 << bit) != 0 { edit.pieces[slot].garment = id; }
+            }
+            Preset { id: base.id, owner, name: base.name.clone(), outfit: edit, required: base.required.clone() }
+        }).collect()
+    }).iter().find(|p| p.outfit == *outfit)
+}
+
+pub(super) fn textures(ui: &mut eframe::egui::Ui, owner: Owner, edit: &mut Outfit) -> bool {
+    if !matches(owner,edit) && variation(owner,edit).is_none() { return false; }
+    let mut changed = false;
+    ui.label("Mascot textures · Experimental");
+    for ((slot,id),label) in STYLES.into_iter().zip(["Mask","Suit"]) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label);
+            let garment = &mut edit.pieces[slot].garment;
+            changed |= ui.selectable_value(garment,KIT[slot].0,"Original").changed();
+            changed |= ui.selectable_value(garment,id,"Alternate").changed();
+        });
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,4 +87,16 @@ mod tests {
         let mut panel = super::super::WardrobePanel::default();
         assert!(panel.focus_mascot());
     }
+}
+#[test]
+fn mascot_styles_stay_on_the_full_jason_kit() {
+    let mut edit = preset().unwrap().outfit.clone();
+    assert!(variation(Owner::Jason, &edit).is_none());
+    for (slot, id) in STYLES {
+        edit.pieces[slot].garment = id;
+        assert_eq!(variation(Owner::Jason, &edit).unwrap().outfit,edit);
+        assert!(variation(Owner::Lucia, &edit).is_none());
+    }
+    edit.pieces[1].state ^= 1;
+    assert!(variation(Owner::Jason, &edit).is_none());
 }

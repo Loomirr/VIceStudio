@@ -11,6 +11,8 @@ mod tint;
 mod manufacturer;
 #[path = "garage_colorways.rs"]
 mod colorways;
+#[path = "garage_vehicle_components.rs"]
+mod vehicle_components;
 pub(super) use manufacturer::Panel as ManufacturerPanel;
 pub(super) use manufacturer::TrimBrowser;
 pub(super) use tint::Panel as TintPanel;
@@ -300,7 +302,7 @@ impl Overview {
             let (raw, words) = data.map(|(r, w)| (Some(r), w)).unwrap_or_default();
             let mut gear = vec![];
             let mut labels = HashMap::new();
-            let mounts = model.map(|(mh, name)| super::mounts::Classifier::new(mh, name));
+            let mounts = model.map(|(_, name)| super::mounts::Classifier::new(name));
             if let Some((mh, name)) = model {
                 let slot = |suffix: &str| game_hash(&format!("slotid_vmod_{name}_base_{suffix}"));
                 for (suffix, title) in LABELS.iter().chain(APPEARANCE) {
@@ -399,7 +401,7 @@ impl Overview {
                                     .or_else(|| {
                                         mounts
                                             .as_ref()
-                                            .and_then(|m| m.inspect(c.item, c.slot, &words))
+                                            .and_then(|m| m.classify(c.item, c.slot))
                                     })
                                     .unwrap_or_else(|| {
                                         "Unmapped slot · protected from replacement".into()
@@ -514,6 +516,15 @@ impl Overview {
         self.vehicles.iter().find(|v|v.storage()==Some("GTA+ edition")).map(|v|v.guid)
     }
 
+    /// Cars kept outside a garage that have damage or dirt.
+    pub(super) fn worn(&self) -> impl Iterator<Item = u64> {
+        self.vehicles.iter().filter(|v| {
+            v.stored_paint.as_ref().is_some_and(|car| {
+                condition::Condition::read(&car.record().raw).is_some_and(|c| !c.spotless())
+            })
+        }).map(|v| v.guid)
+    }
+
     pub(super) fn stored_car(&self, g: u64) -> Option<&paint::StoredCar> {
         self.car(g)?.stored_paint.as_ref()
     }
@@ -566,6 +577,9 @@ impl Overview {
                 title: &v.title,
                 image: v.model,
                 selected: selected == Some(v.guid),
+                repair: v.stored_paint.as_ref().is_some_and(|car| {
+                    condition::Condition::read(&car.record().raw).is_some_and(|c| !c.spotless())
+                }),
                 detail: v.stored_paint.as_ref().map_or_else(
                     || "Inspect only".into(),
                     |car| format!("{} · {}", car.record().plate(), car.location()),
@@ -651,7 +665,7 @@ impl Overview {
                 let id = ui.id().with("equipment-search");
                 let (mut tab,mut query,mut page)=ui.data(|d|d.get_temp::<(usize,String,usize)>(id)).unwrap_or_default();
                 ui.horizontal_wrapped(|ui|{
-                    for (index,name) in ["Equipment","Inventory","Part IDs"].into_iter().enumerate() {
+                    for (index,name) in ["Equipment","Inventory","Part IDs","Component values"].into_iter().enumerate() {
                         if ui.selectable_value(&mut tab,index,name).changed(){page=0;}
                     }
                     if ui.add(egui::TextEdit::singleline(&mut query).desired_width(185.).hint_text("Find a part or ID…")).changed(){page=0;}
@@ -672,6 +686,32 @@ impl Overview {
                         (label, format!("Item {:08X} · slot {:08X}",a.item,a.slot))
                     }).collect(),
                     2 => v.words.iter().copied().map(part_id_row).collect(),
+                    3 => match v.raw.as_deref().and_then(packed_blocks) {
+                        Some(blocks) => match blocks.get(&8) {
+                            Some(block) => {
+                                ui.weak("Read only · Component ID, saved value and raw bits. The units are unknown.");
+                                match vehicle_components::rows(block.payload) {
+                                    Some(rows) if rows.len() == 0 => {
+                                        ui.weak("Block 8 contains no entries.");
+                                        Vec::new()
+                                    }
+                                    Some(rows) => rows.collect(),
+                                    None => {
+                                        ui.weak("Block 8 length does not match its entry count.");
+                                        Vec::new()
+                                    }
+                                }
+                            }
+                            None => {
+                                ui.weak("This vehicle has no packed block 8.");
+                                Vec::new()
+                            }
+                        },
+                        None => {
+                            ui.weak("No verified packed vehicle record.");
+                            Vec::new()
+                        }
+                    },
                     _ => v.gear.iter().map(|line|{
                         let (title,details)=line.split_once(" · ").unwrap_or((line.as_str(),""));
                         (title.to_owned(),details.to_owned())
@@ -690,7 +730,7 @@ impl Overview {
                         if ui.add_enabled(page+1<pages,egui::Button::new("Next")).clicked(){page+=1;}
                     }
                 });
-                if matches.is_empty(){
+                if matches.is_empty() && !(tab==3 && rows.is_empty()){
                     ui.weak(if !rows.is_empty(){"No matches in this tab."}else if tab==2 && v.raw.is_none(){"No verified parts record."}else{"No entries in this tab."});
                 }
                 for (title,details) in matches.into_iter().skip(page*PAGE).take(PAGE) {
@@ -884,7 +924,7 @@ fn part_id_row(word: u32) -> (String, String) {
     (name.to_owned(), details)
 }
 
-fn record_word_name(word: u32) -> &'static str {
+pub(super) fn record_word_name(word: u32) -> &'static str {
     if let Some(p)=colorways::label(word){return p;}
     if let Some(product)=shop::mounted_product(word) { return product.name; }
     if let Some(label)=tint::channel_name(word) { return label; }

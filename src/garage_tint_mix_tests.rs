@@ -19,7 +19,7 @@ fn outside_glass(words: &[u32]) -> Vec<u32> {
 }
 
 #[test]
-fn compact_glass_mix_supports_standard_and_unique_same_model_donors() {
+fn compact_glass_mix_supports_standard_and_refuses_ambiguous_automatic_donors() {
     let rsx = game_hash("italirsx");
     let words = stock::standard_parts(rsx).unwrap();
     let packed = plan_film(words, rsx, &[], LIMO_TINT).unwrap();
@@ -39,22 +39,10 @@ fn compact_glass_mix_supports_standard_and_unique_same_model_donors() {
     conflicting.push(Shade::Black(5).word(0));
     assert!(plan_mix(&conflicting, rsx, &[], choices).is_err());
 
-    let comet = 3247039025;
+    let comet = game_hash("cometretro");
     let words = stock::standard_parts(comet).unwrap();
     assert!(manufacturer::factory_film(words, comet).is_err());
-    let (base, donor) = expanded_mix_base(words, comet, &[]).unwrap();
-    assert!(donor.unwrap().contains("Widebody, black"));
-    let expected = [50, 50, 5]
-        .into_iter()
-        .enumerate()
-        .map(|(ch, shade)| Some(Shade::Black(shade).word(ch)))
-        .collect::<Vec<_>>();
-    assert_eq!(pane_words(&base).unwrap().as_slice(), expected);
-    let mixed = plan_mix(words, comet, &[], choices).unwrap();
-    assert_eq!(outside_glass(&mixed), outside_glass(words));
-    assert_eq!(
-        pane_words(&mixed).unwrap(),
-        [expected[0], choices[1], expected[2]]
-    );
-    assert!(plan_mix(words, 3087195462, &[], choices).is_err());
+    assert!(expanded_mix_base(words, comet, &[]).is_err());
+    assert!(plan_mix(words, comet, &[], choices).is_err());
+    assert!(plan_mix(words, 0, &[], choices).is_err());
 }

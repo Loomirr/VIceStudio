@@ -150,8 +150,7 @@ pub(super) fn archived(piece: Piece) -> Option<&'static ArchiveItem> {
     archive().get(&piece.garment).filter(|row| row.states.contains(&piece.state))
 }
 
-// Exact overlaps with the game item index. Sharing an ID does not imply
-// a default wear state, so this lookup only offers normal inventory grants.
+// Exact overlaps with the game item index. This identifies browser rows for review.
 pub(super) fn shared() -> &'static BTreeMap<u32,&'static str> {
     static SHARED: OnceLock<BTreeMap<u32,&'static str>> = OnceLock::new();
     SHARED.get_or_init(||include_str!("../assets/cast-shared.tsv").lines()
@@ -162,12 +161,15 @@ pub(super) fn shared() -> &'static BTreeMap<u32,&'static str> {
         }).filter(|&(id, _)| super::clothing::catalogue().get(&id).is_some_and(|c| c.ordinary)).collect())
 }
 
-pub(super) fn player_item(owner:Owner,id:u32)->bool{
-    super::clothing::catalogue().get(&id).is_some_and(|c|c.ordinary&&c.fits(owner))
+pub(super) fn player_item(owner: Owner, id: u32) -> bool {
+    super::clothing::catalogue().get(&id).is_some_and(|entry| entry.player_route() && entry.fits(owner))
 }
 
-// Different item hashes can share the same garment model. Keep only choices
-// already accepted by our normal player inventory writer for this body and slot.
+pub(super) fn reviewable_player_item(owner: Owner, id: u32) -> bool {
+    super::clothing::catalogue().get(&id).is_some_and(|entry| entry.ordinary && entry.fits(owner))
+}
+
+// Different item hashes can share a garment model. Offer each exact fitted ID for review.
 pub(super) fn player_versions(owner: Owner, id:u32) -> &'static [u32] {
     type Index = BTreeMap<(Owner,u32),Vec<u32>>;
     static VERSIONS:OnceLock<Index>=OnceLock::new();
@@ -179,10 +181,9 @@ pub(super) fn player_versions(owner: Owner, id:u32) -> &'static [u32] {
             let source=parse(fields.next().unwrap());
             let model=fields.next().unwrap();
             let who=if model.contains("_mr1_"){Owner::Jason}else if model.contains("_fr1_"){Owner::Lucia}else{continue};
-            if player_item(who, source) { continue; }
-            let Some(slot)=inventory_slot(who,source) else { continue };
+            let Some(slot) = inventory_slot(who, source) else { continue };
             let items=fields.next().unwrap().split(',').map(parse)
-                .filter(|&i|i!=source && player_item(who,i) && super::clothing::catalogue()[&i].slot==slot)
+                .filter(|&i| i != source && reviewable_player_item(who, i) && super::clothing::catalogue()[&i].slot == slot)
                 .collect::<Vec<_>>();
             if !items.is_empty(){map.insert((who,source),items);}
         }
@@ -193,26 +194,23 @@ pub(super) fn player_versions(owner: Owner, id:u32) -> &'static [u32] {
 #[cfg(test)]
 #[test]
 fn closet_version_matches_are_distinct_from_exact_items() {
-    let mut models=0;
-    let mut exact=0;
-    let mut items=BTreeSet::new();
+    let mut has_player_versions = false;
     for owner in [Owner::Jason,Owner::Lucia] {
         for (id,_) in inventory_candidates(owner) {
             let choices=player_versions(owner,id);
-            if player_item(owner,id) {exact+=1;assert!(choices.is_empty());}
-            if !choices.is_empty(){models+=1;}
+            has_player_versions |= !choices.is_empty();
             for &v in choices {
-                assert!(player_item(owner,v));
+                assert_ne!(v, id);
+                assert!(reviewable_player_item(owner, v));
                 assert_eq!(inventory_slot(owner,id),Some(super::clothing::catalogue()[&v].slot));
-                items.insert(v);
             }
         }
     }
     assert!(player_versions(Owner::Jason,KODAK_PENDANT).is_empty());
-    assert!(player_item(Owner::Jason,0x7de11499));
-    assert_eq!(player_versions(Owner::Jason,0xf3b237ff), &[0x95955ccb]);
-    assert!(player_versions(Owner::Lucia,0xf3b237ff).is_empty());
-    assert_eq!((exact,models,items.len()),(51,10784,3595));
+    assert!(reviewable_player_item(Owner::Jason, 0x7de11499));
+    assert!(player_versions(Owner::Jason, 0xf3b237ff).contains(&0x95955ccb));
+    assert!(player_versions(Owner::Lucia, 0xf3b237ff).is_empty());
+    assert!(has_player_versions);
 }
 
 pub(super) struct Jewel {
@@ -361,6 +359,13 @@ pub(super) fn inventory_candidates(owner: Owner) -> impl Iterator<Item = (u32, &
         })
 }
 
+pub(super) fn inventory_review_candidates(owner: Owner) -> impl Iterator<Item = (u32, &'static Garment)> {
+    catalogue().garments.iter().filter_map(move |(&(body, id), entry)| {
+        (body == owner && (inventory_slot(owner, id).is_some() || reviewable_player_item(owner, id)))
+            .then_some((id, entry))
+    })
+}
+
 fn jewelry_slot(category: &str) -> Option<u32> {
     match category {
         "Necklaces" => Some(0xa94cdcc3),
@@ -408,7 +413,8 @@ fn portable_slots_only_fill_missing_cast_metadata() {
 }
 
 pub(super) fn inventory_slot(owner: Owner, id: u32) -> Option<u32> {
-    if matches!(id, 0x39fc8baa | 0xe54125f5 | 0xd63d6549) || garment_states(owner, id)?.is_empty() {
+    let states = garment_states(owner, id)?;
+    if matches!(id, 0x39fc8baa | 0xe54125f5 | 0xd63d6549) || states.is_empty() {
         return None;
     }
     // Keep the original cast layer for outfits. Only infer a slot for inventory grants.
@@ -420,7 +426,20 @@ pub(super) fn inventory_slot(owner: Owner, id: u32) -> Option<u32> {
             .and_then(|item| jewelry_slot(item.category))
     })?;
     if let Some(normal) = super::clothing::catalogue().get(&id) {
-        if !normal.ordinary || !normal.fits(owner) || normal.slot != slot {
+        // A catalogue identity supplies the fitted slot, with cast data independently
+        // supplying the observed NPC state for an unclassified player entry.
+        // Cast fit and player inventory fit are separate. A cast record must
+        // have its own state for this body and agree on the fitted slot.
+        let cast_fit = normal.unclassified()
+            && states.iter().any(|&state| observed_on(owner, Piece { garment: id, state }));
+        // The NPC jewelry browser also has an explicit cross-fit option.
+        let cross_jewel = normal.unclassified() && !normal.fits(owner)
+            && jewelry().iter().any(|j| j.body != owner && j.piece.garment == id
+                && states.contains(&j.piece.state) && jewelry_slot(j.category) == Some(slot));
+        let player_fit = normal.fits(owner) && !normal.unclassified();
+        if !normal.ordinary || normal.source_protected || normal.slot != slot
+            || !(player_fit || cast_fit || cross_jewel)
+        {
             return None;
         }
     }

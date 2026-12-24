@@ -1,6 +1,10 @@
 //! Compiled game facts only. Rendering and draft assembly are native to VIce.
 use super::*;
 use crate::appearance::{barber, face_kits};
+use crate::seen_in_game;
+#[path = "npc_names.rs"]
+mod names;
+use names::{Age, Kind};
 #[derive(Deserialize)]
 struct Persona {
     name: String,
@@ -10,6 +14,8 @@ struct Persona {
     head: u32,
     groups: [Vec<Part>; 3],
     render: Vec<usize>,
+    #[serde(skip)]
+    street: Option<(Kind, Option<Age>)>,
 }
 #[derive(Deserialize)]
 struct Index {
@@ -25,8 +31,30 @@ struct Index {
 static DATA: LazyLock<Index> = LazyLock::new(|| {
     let mut lib: Index =
         serde_json::from_slice(include_bytes!("../assets/native-story-npcs.json")).expect("NPC data");
+    for p in &mut lib.choices {
+        if p.crowd {
+            let (name, kind, age) = names::describe(&p.model, p.jason);
+            p.name = name;
+            p.street = Some((kind, age));
+        } else if let Some((name, _)) = p.name.split_once(" \u{b7} ") {
+            p.name = name.into();
+        }
+    }
     lib.choices
-        .sort_by_cached_key(|p| (p.crowd, p.name.to_lowercase(), p.model.clone()));
+        .sort_by_cached_key(|p| (p.crowd, p.name.to_lowercase(), p.model.clone(), p.head));
+    // Looks that share a name get a number, in a fixed order.
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for p in &lib.choices {
+        *count.entry(p.name.clone()).or_default() += 1;
+    }
+    let mut nth: BTreeMap<String, usize> = BTreeMap::new();
+    for p in &mut lib.choices {
+        if count[&p.name] > 1 {
+            let n = nth.entry(p.name.clone()).or_default();
+            *n += 1;
+            p.name = format!("{} #{n}", p.name);
+        }
+    }
     for (i, p) in lib.choices.iter().enumerate() {
         lib.heads.entry(p.head).or_insert(i);
     }
@@ -37,6 +65,10 @@ static DATA: LazyLock<Index> = LazyLock::new(|| {
         .collect();
     lib
 });
+/// Scalp hair of any character, including styles only NPCs wear.
+pub(in crate::appearance) fn is_hair(k: u32) -> bool {
+    face_kits::is_scalp_style(k) || role_name(k) == "hair"
+}
 pub(in crate::appearance::character_looks) fn identify(k: u32) -> Option<(Body, &'static str)> {
     let p = &DATA.choices[*DATA.heads.get(&k)?];
     Some((p.owner(), &p.name))
@@ -203,12 +235,48 @@ impl Persona {
         Ok(())
     }
 }
+/// `VICE_LOOK_SHARD=2/6` checks every sixth look from the third on, so a real slot
+/// can be covered by several test runs side by side.
+#[cfg(test)]
+pub(crate) fn shard() -> (usize, usize) {
+    std::env::var("VICE_LOOK_SHARD").ok().and_then(|v| {
+        let (part, parts) = v.split_once('/')?;
+        Some((part.parse().ok()?, parts.parse().ok()?))
+    }).unwrap_or((0, 1))
+}
+#[cfg(test)]
+pub(in crate::appearance::character_looks) fn each_stage(base: &Save, look: &Look, mut check: impl FnMut(&Save)) {
+    let (part, parts) = shard();
+    for persona in DATA.choices.iter().filter(|p| p.owner() == look.owner).skip(part).step_by(parts) {
+        let mut save = base.clone();
+        persona.stage(&mut save, look).unwrap_or_else(|e| panic!("{}: {e}", persona.model));
+        check(&save);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn find(model: &str) -> &'static Persona {
         DATA.choices.iter().find(|p| p.model == model).unwrap()
+    }
+    #[test]
+    fn every_look_has_its_own_readable_name() {
+        let mut seen = BTreeSet::new();
+        for p in &DATA.choices {
+            assert!(seen.insert(p.name.to_lowercase()), "{} twice", p.name);
+            assert!(!p.name.contains('_') && !p.name.contains(" Aa "), "{}", p.name);
+            assert_eq!(p.crowd, p.street.is_some());
+        }
+        let street = |k| DATA.choices.iter().filter(|p| p.street.is_some_and(|s| s.0 == k)).count();
+        for k in Kind::ALL {
+            assert!(street(k) > 0, "{}", k.label());
+        }
+        assert_eq!(street(Kind::Unnamed), 483);
+        for head in [0x6bb7365f, 0x5e2c6b2e] {
+            let p = DATA.choices.iter().find(|p| p.head == head).unwrap();
+            assert!(p.name.starts_with("Tourist, older ") && seen_in_game::look(head).is_some(), "{}", p.name);
+        }
     }
     #[test]
     fn npc_all_render_lists() {
@@ -230,6 +298,9 @@ pub(in crate::appearance::character_looks) struct Browser {
     query: String,
     all: bool,
     crowd: Option<bool>,
+    kind: Option<Kind>,
+    age: Option<Age>,
+    seen: bool,
     chosen: Option<usize>,
     error: String,
 }
@@ -242,6 +313,12 @@ impl Browser {
         msg: &mut String,
     ) -> bool {
         let mut changed = false;
+        #[cfg(feature = "ui-capture")]
+        if let Ok(v) = std::env::var("VICE_PREVIEW_LOOK_FILTER") {
+            self.kind = Kind::ALL.into_iter().find(|k| k.label() == v);
+            self.seen = v == "seen";
+            self.crowd = Some(true);
+        }
         ui.add_space(3.);
         if let Some((_, current)) = &target
             && !matches!(current.head, 0x1ffa54dc | 0x144e6ee3)
@@ -255,7 +332,7 @@ impl Browser {
             );
             self.error.clear();
         }
-        let previous = (self.all, self.crowd);
+        let previous = (self.all, self.crowd, self.kind, self.age, self.seen);
         let width = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             let search = if width >= 650. {
@@ -281,12 +358,41 @@ impl Browser {
             }
             ui.selectable_value(&mut self.crowd, None, "All");
             ui.selectable_value(&mut self.crowd, Some(false), "Cast");
-            ui.selectable_value(&mut self.crowd, Some(true), "Crowd");
+            ui.selectable_value(&mut self.crowd, Some(true), "Street");
             ui.checkbox(&mut self.all, "Other body type").on_hover_text(
                 "Include models built for the other protagonist. Clothing may not fit.",
             );
         });
-        if previous != (self.all, self.crowd) {
+        ui.horizontal_wrapped(|ui| {
+            // Type and age come from the street codes, so the cast has neither.
+            if self.crowd == Some(false) {
+                self.kind = None;
+                self.age = None;
+            } else {
+                egui::ComboBox::from_id_salt("npc-kind")
+                    .selected_text(self.kind.map_or("Any type", Kind::label))
+                    .width(150.)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.kind, None, "Any type");
+                        for k in Kind::ALL {
+                            ui.selectable_value(&mut self.kind, Some(k), k.label());
+                        }
+                    });
+                egui::ComboBox::from_id_salt("npc-age")
+                    .selected_text(self.age.map_or("Any age", Age::label))
+                    .width(120.)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.age, None, "Any age");
+                        for a in Age::ALL {
+                            ui.selectable_value(&mut self.age, Some(a), a.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Many street models have no age. They only show under Any age.");
+            }
+            ui.checkbox(&mut self.seen, "Seen in game").on_hover_text("Only looks that worked on a PS5.");
+        });
+        if previous != (self.all, self.crowd, self.kind, self.age, self.seen) {
             self.chosen = None;
             self.error.clear();
         }
@@ -299,8 +405,11 @@ impl Browser {
             .filter(|(_, p)| {
                 (self.all || p.owner() == body)
                     && self.crowd.is_none_or(|c| c == p.crowd)
+                    && self.kind.is_none_or(|k| p.street.is_some_and(|s| s.0 == k))
+                    && self.age.is_none_or(|a| p.street.is_some_and(|s| s.1 == Some(a)))
+                    && (!self.seen || seen_in_game::look(p.head).is_some())
                     && (filter.is_empty()
-                        || p.name.to_lowercase().contains(filter)
+                        || names::matches(&p.name, filter)
                         || p.model.contains(filter)
                         || format!("{:08x}", p.head) == filter)
             })
@@ -325,7 +434,7 @@ impl Browser {
             / per_page;
         let original_page = page;
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(studio_ui::SKY, format!("{} looks", matches.len()));
+            ui.colored_label(studio_ui::SKY, format!("{} look{}", matches.len(), if matches.len() == 1 { "" } else { "s" }));
             if pages > 1 {
                 ui.separator();
                 if ui
@@ -372,14 +481,23 @@ impl Browser {
                     } else {
                         studio_ui::WHITE
                     };
-                    let image = crate::catalog::stills::character(ui.ctx(), &p.model);
-                    let label = egui::RichText::new(&p.name).size(14.).color(color);
+                    let image = crate::catalog::stills::persona(ui.ctx(), &p.model, p.head);
+                    // Street names are long: type on top, the rest below it.
+                    let (top, rest) = match p.name.split_once(", ") {
+                        Some((a, b)) if p.crowd => (a, b),
+                        _ => (p.name.as_str(), ""),
+                    };
+                    let mut label = egui::text::LayoutJob::simple(top.into(), egui::FontId::proportional(14.), color, 0.);
+                    if !rest.is_empty() {
+                        let font_id = egui::FontId::proportional(12.);
+                        label.append(&format!("\n{rest}"), 0., egui::TextFormat { font_id, color: studio_ui::MUTED, ..Default::default() });
+                    }
                     let mut button = match &image {
                         Some(tex) => egui::Button::image_and_text(egui::Image::new((tex.id(),egui::Vec2::splat(44.))).max_size(egui::Vec2::splat(44.)),label),
                         None => egui::Button::new(label),
                     }.stroke(egui::Stroke::new(1., studio_ui::EDGE))
-                            .corner_radius(7)
-                            .truncate();
+                            .corner_radius(7);
+                    button = if rest.is_empty() { button.truncate() } else { button.wrap() };
                     if selected {
                         button = button
                             .fill(egui::Color32::from_rgb(54, 53, 78))
@@ -387,6 +505,9 @@ impl Browser {
                     }
                     let response =
                         ui.add_sized([cell, 60.], button);
+                    if seen_in_game::look(p.head).is_some() {
+                        studio_ui::Console::PlayStation.tick(ui.painter(), response.rect.right_top() + egui::vec2(-12., 12.));
+                    }
                     if response.on_hover_ui(|ui| {
                         if let Some(tex) = image { ui.image((tex.id(),egui::Vec2::splat(252.))); }
                         ui.label(&p.name);
@@ -399,7 +520,7 @@ impl Browser {
         }
         let p = &DATA.choices[self.chosen.unwrap()];
         ui.separator();
-        if let Some(tex)=crate::catalog::stills::character(ui.ctx(),&p.model) {
+        if let Some(tex)=crate::catalog::stills::persona(ui.ctx(), &p.model, p.head) {
             ui.horizontal(|ui|{
                 ui.image((tex.id(),egui::Vec2::splat(146.)));
                 ui.vertical(|ui|{ui.strong(&p.name);ui.weak("Character reference · keeps your outfit");});
@@ -424,7 +545,7 @@ impl Browser {
             if ui
                 .add_enabled(
                     ready,
-                    studio_ui::primary(&format!("Stage {} on {}", p.name, body.name())),
+                    studio_ui::primary(&if p.crowd { format!("Stage this look on {}", body.name()) } else { format!("Stage {} on {}", p.name, body.name()) }),
                 )
                 .clicked()
                 && let Some((save, base)) = target
@@ -454,6 +575,12 @@ impl Browser {
                 p.render.len()
             ));
             ui.weak("Keeps current clothes");
+            match seen_in_game::look(p.head) {
+                Some(note) => studio_ui::Console::PlayStation.confirmed(ui, note),
+                None => {
+                    ui.weak("Not seen in game yet");
+                }
+            }
         });
         ui.colored_label(PINK, "Use a spare manual save. If the look only partly changes, load the same slot again.");
         if !self.error.is_empty() {
@@ -461,4 +588,8 @@ impl Browser {
         }
         changed
     }
+}
+#[cfg(test)]
+pub(in crate::appearance::character_looks) fn stage_head(save: &mut Save, look: &Look, head: u32) {
+    DATA.choices.iter().find(|p| p.owner() == look.owner && p.head == head).expect("look").stage(save, look).unwrap();
 }

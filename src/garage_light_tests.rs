@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn lighting_ambiguity_and_removal() {
     let (model, save, guid) = stock::light_examples()
@@ -51,6 +52,7 @@ fn lighting_ambiguity_and_removal() {
     );
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn lighting_catalogue() {
     let mut count = [0usize; 5];
@@ -97,7 +99,14 @@ fn lighting_catalogue() {
     );
     let rsx = definitions(game_hash("italirsx"));
     let bulbs = rsx.iter().find(|d| d.suffix() == BULB).unwrap();
-    assert_eq!(bulbs.stock, vec![0x330f127e]);
+    let bulb = 0x330f127e;
+    let has_reference = |model, words: &[u32]| model == game_hash("italirsx") && words.contains(&bulb);
+    assert!(bulbs.options.contains(&bulb));
+    assert!(stock::legacy_appearance_sources().any(|(model, _, words)| has_reference(model, words)));
+    assert_eq!(
+        bulbs.is_factory(bulb),
+        stock::glass_sources().any(|(model, _, words)| has_reference(model, words))
+    );
     assert_eq!(BULBS[&0x330f127e].family, Some(2));
     assert_eq!(shop_item(0x330f127e), Some(0x4ecf6bbb));
     assert!(!bulbs.accepts_saved(0x701cdf46));

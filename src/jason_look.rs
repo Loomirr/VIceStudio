@@ -3,7 +3,7 @@ use super::*;
 use crate::appearance::{BASE, barber, face_kits};
 
 pub(crate) const KB: u32 = 0x443db09c;
-const HAIR: u32 = 0xc19cac13;
+pub(crate) const HAIR: u32 = 0xc19cac13;
 const BROWS: u32 = 0x95ca904f;
 const EYES: u32 = 0x8473d44f;
 const FEET: u32 = 0xb54c5b99;
@@ -18,11 +18,18 @@ static RENDER: LazyLock<Vec<Box<RawValue>>> = LazyLock::new(|| {
 
 // A community Hitman look has the same head ID and different draw data.
 pub(crate) fn check_kodak(entries: &[Value], worn: &str) -> Result<(), String> {
+    check_kodak_look(entries, worn, true)
+}
+/// `own_hair` is false once a player hairstyle has replaced Kodak's dreads.
+pub(crate) fn check_kodak_look(entries: &[Value], worn: &str, own_hair: bool) -> Result<(), String> {
     let active: Vec<Value> = serde_json::from_str(worn).map_err(|e| e.to_string())?;
     if RENDER.len() != DRAW.len() {
         return Err("Missing render data.".into());
     }
     for (k, expected) in DRAW.into_iter().zip(RENDER.iter()) {
+        if k == HAIR && !own_hair {
+            continue;
+        }
         let matches = |row: &&Value| hash(&row[KIT]["$data"]) == Some(k);
         let mut draw = entries.iter().filter(matches);
         let mut wear = active.iter().filter(matches);

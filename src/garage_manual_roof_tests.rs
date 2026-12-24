@@ -58,6 +58,7 @@ fn check_installed(save: &Save, guid: u64, edit: Option<u32>, index: usize) {
     }
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn fit235_groups_share_one_writer_slot_and_refuse_conflicts() {
     let mut save = Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();

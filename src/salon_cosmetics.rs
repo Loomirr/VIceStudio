@@ -238,12 +238,13 @@ impl Panel {
         } else {
             ui.horizontal_wrapped(|ui| {
                 for kind in Kind::ALL {
-                    ui.selectable_value(&mut self.kind, kind, kind.label());
+                    if crate::studio_ui::pill(ui, self.kind == kind, kind.label(), "").clicked() {
+                        self.kind = kind;
+                    }
                 }
             });
         }
         let kind = self.kind;
-        ui.heading(kind.label());
         let context = (save.revision(), body, kind);
         if self.current.as_ref().map(|(r, b, k, _)| (*r, *b, *k)) != Some(context) {
             self.current = Some((
@@ -274,27 +275,28 @@ impl Panel {
                 ui.colored_label(ui.visuals().error_fg_color, problem);
             }
         }
-        ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search cosmetic name or ID"));
+        crate::studio_ui::search_field(ui, &mut self.query, "Search cosmetic name or ID", 330.);
         let query = self.query.trim().to_lowercase();
-        egui::ScrollArea::vertical()
-            .id_salt(("salon choices", kind.slot()))
-            .max_height(230.)
-            .show(ui, |ui| {
-                for choice in CHOICES
-                    .iter()
-                    .filter(|choice| choice.kind == kind && choice.body == body)
-                    .filter(|choice| {
-                        choice.label.to_lowercase().contains(&query)
-                            || format!("{:08x}", choice.id).contains(&query)
-                    })
-                {
-                    ui.selectable_value(
-                        &mut self.choice,
-                        Some(choice.id),
-                        format!("{} · {:08X}", choice.label, choice.id),
-                    );
-                }
-            });
+        let shown: Vec<_> = CHOICES
+            .iter()
+            .filter(|choice| choice.kind == kind && choice.body == body)
+            .filter(|choice| {
+                choice.label.to_lowercase().contains(&query)
+                    || format!("{:08x}", choice.id).contains(&query)
+            })
+            .collect();
+        if shown.is_empty() {
+            crate::studio_ui::empty(ui, crate::studio_ui::Icon::Search, "Nothing found", "Try another name.");
+        }
+        let saved = current.ok().and_then(|id| *id);
+        let room = (ui.available_height() - 130.).clamp(120., 470.);
+        crate::studio_ui::tile_grid(ui, ("salon choices", kind.slot()), shown.len(), 206., crate::studio_ui::CHOICE_HEIGHT, room, |ui, i, width| {
+            let choice = shown[i];
+            let mark = if saved == Some(choice.id) { "Saved" } else { "" };
+            if crate::studio_ui::choice_tile(ui, width, choice.label, &format!("{:08X}", choice.id), mark, self.choice == Some(choice.id)).clicked() {
+                self.choice = Some(choice.id);
+            }
+        });
         let mut changed = false;
         if let Some(id) = self.choice {
             if self.locked.as_ref().map(|(r, i, _)| (*r, *i)) != Some((context.0, id)) {

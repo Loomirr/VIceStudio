@@ -57,15 +57,10 @@ struct Index {
 fn index() -> &'static Index {
     static INDEX: OnceLock<Index> = OnceLock::new();
     INDEX.get_or_init(|| {
-        let mut observed: BTreeSet<_> = stock::glass_sources()
+        let observed: BTreeSet<_> = stock::glass_sources()
             .flat_map(|(_, _, p)| p.iter().copied())
             .collect();
-        for line in include_str!("../assets/garage-trim-observations.tsv").lines() {
-            let (hex, name) = line.split_once('\t').unwrap();
-            let id = u32::from_str_radix(hex, 16).unwrap();
-            assert_eq!(id, game_hash(name));
-            observed.insert(id);
-        }
+
         let colors: BTreeSet<_> = color_keys().collect();
         let mut map = HashMap::new();
         let mut keys: [Vec<&'static str>; N] = Default::default();
@@ -171,6 +166,15 @@ impl Area {
     }
 }
 
+// A donor proves the part is fitted. Verify its native slot before copying.
+fn donor_match(p: &Part) -> bool {
+    if p.evidence == Evidence::Recorded { return true; }
+    if finish(p.site) { return false; }
+    let field = prefix(p.site);
+    let slot = field.trim_start_matches("cmn_").trim_end_matches('_');
+    stock::native_component_slot(game_hash(&p.name)) == Some(game_hash(slot))
+}
+
 impl Sample {
     pub(in crate::garage) fn read(words: &[u32]) -> Self {
         Self(mounted_trim(words).map(|pair| pair.map(|(_, id)| id)))
@@ -182,7 +186,7 @@ impl Sample {
     ) -> impl Iterator<Item = (usize, String, Option<[u8; 3]>)> {
         self.0.into_iter().enumerate().filter_map(move |(i, id)| {
             let p = lookup(id?)?;
-            if !area.allows(i) || p.evidence != Evidence::Recorded {
+            if !area.allows(i) || !donor_match(p) {
                 return None;
             }
             Some((i, pretty(p.key), crate::paint_palette::rgb(p.key)))
@@ -195,7 +199,7 @@ impl Sample {
         Plan(std::array::from_fn(|i| {
             let (old, new) = (self.0[i]?, source.0[i]?);
             let p = lookup(new)?;
-            (old != new && area.allows(i) && p.site == i && p.evidence == Evidence::Recorded)
+            (old != new && area.allows(i) && p.site == i && donor_match(p))
                 .then_some((old, new))
         }))
     }
@@ -388,3 +392,62 @@ impl Panel {
 #[cfg(test)]
 #[path = "garage_trim_tests.rs"]
 pub(super) mod tests;
+
+
+#[cfg(test)]
+#[cfg(feature = "private-comparison-tests")]
+#[test]
+fn three_retired_emergency_trim_values_restore_in_their_exact_packed_slots() {
+    for (model, title) in [
+        (0x36F2D2CF, "Police '19 Buffalo"),
+        (0x57A536C6, "Police Lowline"),
+        (0x1044926F, "Police Tempesta"),
+    ] {
+        let mut save = stock::bridge_donor_fixture();
+        let guid = stock::park_bridge_donor(&mut save, model, title).unwrap();
+        let (_, cars) = garage(&save).unwrap();
+        let car = cars.iter().find(|car| car.guid == guid).unwrap();
+        let exact = car.record.words();
+        let sample = Sample::read(&exact);
+        let mut record = car.record.clone();
+        let mut staged = exact.clone();
+        let mut expected = Plan::default();
+        for (site, slot) in mounted_trim(&exact).into_iter().enumerate() {
+            let Some((position, original)) = slot else { continue };
+            let alternative = index().map.iter().filter(|&(&id, part)| part.site == site && id != original)
+                .map(|(&id, _)| id).min().unwrap();
+            staged[position] = alternative;
+            expected.0[site] = Some((alternative, original));
+        }
+        assert!(expected.count() > 0, "{title}");
+        let borrowed = Sample::read(&staged).borrow(sample, Area::Both);
+        for site in 0..N {
+            if let Some((_, original)) = expected.0[site] {
+                assert_eq!(borrowed.0[site], expected.0[site].filter(|_| donor_match(lookup(original).unwrap())));
+            }
+        }
+        record.set_words(&staged).unwrap();
+        assert!(expected.apply(&mut record).unwrap());
+        assert_eq!(record.words(), exact, "{title}");
+    }
+}
+
+#[test]
+fn trim_donors_require_the_same_native_slot() {
+    let mut checked = [0; N];
+    for (&word, p) in &index().map {
+        let field = prefix(p.site);
+        let matched = stock::native_component_slot(word) == Some(game_hash(&field[4..field.len()-1]));
+        let old = index().map.iter().find(|(k, q)| q.site == p.site && **k != word).unwrap().0;
+        let donor = Sample::read(&[word]);
+        let plan = Sample::read(&[*old]).borrow(donor, Area::Both);
+        assert_eq!(plan.0[p.site], ((matched && !finish(p.site)) || p.evidence == Evidence::Recorded).then_some((*old, word)));
+        assert_eq!(Sample::read(&[]).borrow(donor, Area::Both).count(), 0);
+        assert_eq!(Sample::read(&[*old, *old]).borrow(donor, Area::Both).count(), 0);
+        assert_eq!(Sample::read(&[*old]).borrow(Sample::read(&[word, word]), Area::Both).count(), 0);
+        if matched { checked[p.site] += 1; }
+    }
+    for (site, n) in checked.into_iter().enumerate() {
+        if !finish(site) { assert!(n >= 250, "{}", prefix(site)); }
+    }
+}

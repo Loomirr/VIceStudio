@@ -55,8 +55,8 @@ static DESIGNS: LazyLock<BTreeMap<u32, Design>> = LazyLock::new(|| {
     }
     designs
 });
-static LABELS: LazyLock<BTreeMap<u32, &'static str>> = LazyLock::new(|| {
-    include_str!("../assets/cosmetic-display-labels.tsv")
+static FALLBACK_LABELS: LazyLock<BTreeMap<u32, &'static str>> = LazyLock::new(|| {
+    include_str!("../assets/native-cosmetic-fallback-labels.tsv")
         .lines()
         .filter_map(|line| {
             let (hex, name) = line.split_once('\t')?;
@@ -75,7 +75,7 @@ fn title(id: u32) -> String {
         .get(&id)
         .map(|d| d.name)
         .filter(|name| !name.is_empty())
-        .or_else(|| LABELS.get(&id).copied())
+        .or_else(|| FALLBACK_LABELS.get(&id).copied())
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Tattoo {id:08X}"))
 }
@@ -432,6 +432,23 @@ mod tests {
         format!("{:x}", Sha256::digest(bytes))
     }
     #[test]
+    fn native_fallback_labels_do_not_authorize_tattoo_choices() {
+        assert_eq!(FALLBACK_LABELS.len(), 629);
+        assert!(FALLBACK_LABELS.keys().all(|id| !DESIGNS.contains_key(id)));
+        for (id, expected) in [
+            (0x3b03e6c3, "Cherub"),
+            (0x00186f21, "Muted Platinum Rose"),
+            (0x08fe0e70, "Top Knot & Hair Tie (Leopard Print)"),
+            (0x013d77f8, "Pencil Mustache"),
+            (0x00000001, "Tattoo 00000001"),
+        ] {
+            assert_eq!(title(id), expected);
+            assert!(!supports(id, 0) && !supports(id, 1));
+        }
+        assert_eq!(title(0xfb5fc5c0), "Floral Vine");
+    }
+
+    #[test]
     fn parlour_entries_match_their_internal_hash_and_game_label() {
         assert_eq!(DESIGNS.len(), 774);
         let mut keys = 0;
@@ -440,9 +457,6 @@ mod tests {
             let (key, shop, zone) = design.location.unwrap();
             assert!(!zone.is_empty());
             assert_ne!(supports(id, 0), supports(id, 1));
-            if let Some(name) = LABELS.get(&id) {
-                assert_eq!(design.name, *name);
-            }
             if key.is_empty() {
                 assert!(shop.is_empty() && design.evidence == "shop");
                 continue;

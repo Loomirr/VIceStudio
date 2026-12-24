@@ -326,17 +326,86 @@ impl Directory {
     }
 }
 
+/// When the story hands out a number: any of these tags, from the game's phone script.
+#[derive(Deserialize)]
+struct StoryPoint {
+    after: String,
+    /// Side stories have none.
+    chapter: Option<u32>,
+    flags: Vec<String>,
+}
+impl StoryPoint {
+    /// The same without naming a mission this save hasn't reached.
+    fn hint(&self, open: bool) -> String {
+        match self.chapter {
+            _ if open => self.when(),
+            Some(n) => format!("later in chapter {n}"),
+            None => "after a side story".into(),
+        }
+    }
+    fn when(&self) -> String {
+        let chapter = self.chapter.map_or_else(String::new, |n| format!(" in chapter {n}"));
+        format!("after “{}”{chapter}", self.after)
+    }
+}
+static STORY: LazyLock<BTreeMap<u32, StoryPoint>> = LazyLock::new(|| {
+    let raw: BTreeMap<String, StoryPoint> =
+        serde_json::from_str(include_str!("../assets/phone-story.json")).unwrap();
+    raw.into_iter().map(|(k, v)| (u32::from_str_radix(&k, 16).unwrap(), v)).collect()
+});
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Reach {
+    Reached,
+    Later,
+    /// The game data names no story point, or the save has no story tags.
+    Unknown,
+}
+fn story_tags(save: &Save) -> Option<BTreeSet<u32>> {
+    let doc = save.section_json(0x8496351d).ok()?;
+    doc.pointer("/$0x7a47cb05/$0x8496351d/$0x87fcfc4b")?
+        .as_array()?
+        .iter()
+        .map(|row| hex(&row["$0x964561c1"]["$data"]))
+        .collect()
+}
+fn reach(id: u32, tags: Option<&BTreeSet<u32>>) -> Reach {
+    let (Some(point), Some(tags)) = (STORY.get(&id), tags) else {
+        return Reach::Unknown;
+    };
+    let on = point.flags.iter().any(|f| u32::from_str_radix(f, 16).is_ok_and(|f| tags.contains(&f)));
+    if on { Reach::Reached } else { Reach::Later }
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum View {
+    #[default]
+    Phone,
+    Ready,
+    Later,
+    Other,
+}
 #[derive(Default)]
 pub struct ContactsPanel {
     cache: Option<Result<Directory, String>>,
-    saved: bool,
+    tags: Option<BTreeSet<u32>>,
+    view: View,
     search: String,
     filter: Option<u32>,
     selected: Option<Choice>,
     feedback: String,
 }
 impl ContactsPanel {
+    fn view_of(&self, dir: &Directory, id: u32) -> View {
+        match (dir.occupied(id), reach(id, self.tags.as_ref())) {
+            (true, _) => View::Phone,
+            (_, Reach::Reached) => View::Ready,
+            (_, Reach::Later) => View::Later,
+            _ => View::Other,
+        }
+    }
     pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        use crate::studio_ui::{self as skin, ICE, MUTED, PINK, WHITE};
+        use egui::RichText;
         if self
             .cache
             .as_ref()
@@ -344,99 +413,219 @@ impl ContactsPanel {
             .is_none_or(|d| d.revision != save.revision())
         {
             self.cache = Some(Directory::read(save));
+            self.tags = story_tags(save);
             self.selected = None;
             self.feedback.clear();
         }
-        let mut changed = false;
-        ui.collapsing("Phone contacts",|ui|{
-    let dir=match self.cache.as_ref().unwrap(){Ok(d)=>d,Err(e)=>{ui.label(e);return}};
-    ui.horizontal_wrapped(|ui|{
-      for (flag,text) in [(false,"Add or restore"),(true,"On phone")]{
-       if ui.selectable_value(&mut self.saved,flag,text).changed(){ self.selected=None;self.filter=None;self.feedback.clear(); }
-      }
-      if ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(210.).hint_text("Search name or contact ID")).changed(){self.selected=None;self.feedback.clear();}
-      if !self.search.is_empty()&&ui.button("Clear").clicked(){self.search.clear();self.selected=None;}
-    });
-    if self.saved{
-      ui.horizontal_wrapped(|ui|{
-       ui.selectable_value(&mut self.filter,None,"All phones");
-       for (_,id,name) in SIMS{if dir.sims.contains(&id){ui.selectable_value(&mut self.filter,Some(id),name);}}
-      });
-    }else{
-      ui.weak("Pick a contact, then choose who gets the number. Story events may change contacts later.");
-    }
-    let query=self.search.trim().to_lowercase();
-    let mut list=if self.saved{
-       dir.records.iter().filter(|(_,(_,p))|!p.is_empty()&&self.filter.is_none_or(|id|p.contains(&id))).map(|(&id,_)|id).collect::<Vec<_>>()
-    }else{
-       NAMES.keys().copied().filter(|&id|!dir.occupied(id)).collect()
-    };
-    list.retain(|&id|matches_name(id,&query));
-    let mut entries:Vec<_>=list.into_iter().map(|id|(title(id),id)).collect();
-    entries.sort();
-    if entries.is_empty(){ui.weak("No matching contacts.");return}
-    ui.weak(format!("{} contacts",entries.len()));
-    let row_height=ui.spacing().interact_size.y.max(26.);
-    egui::ScrollArea::vertical().id_salt(("phone_pick",self.saved,self.filter,&query)).max_height(230.).auto_shrink([false,true]).show_rows(ui,row_height,entries.len(),|ui,range|{
-     for i in range {
-      let (name,id)=&entries[i];
-      let id=*id;
-      let duplicate=(i>0 && entries[i-1].0==*name)||entries.get(i+1).is_some_and(|r|r.0==*name);
-      let mut label=name.clone();
-      if let Some(alias)=NAMES.get(&id).filter(|s|*s!=name){label.push_str(&format!("  ·  {alias}"))}
-      if duplicate{label.push_str(&format!("  ·  {id:08X}"))}
-      if self.saved{
-       let detail=dir.records[&id].1.iter().copied().map(handset).collect::<Vec<_>>().join(" + ");
-       label.push_str(&format!("   /   {detail}"));
-      }else if dir.records.contains_key(&id){label.push_str("   ·   Restore")}
-      ui.push_id(id,|ui|{
-       let selected=self.selected.as_ref().is_some_and(|c|c.id==id);
-       let row=egui::Button::new(label).selected(selected).truncate().min_size(egui::vec2(ui.available_width(),row_height));
-       if ui.add(row).on_hover_text(format!("{name} · {id:08X}")).clicked() && !self.saved{
-        self.selected=Some(dir.suggest(id));self.feedback.clear();
-       }
-      });
-     }
-    });
-    let Some(choice)=self.selected.as_mut() else{return};
-    ui.separator();
-    let id=choice.id;
-    let restore=dir.records.contains_key(&id);
-    ui.strong(format!("{}   ·   {id:08X}",title(id)));
-    if FACTS.handsets.contains_key(&id) && !choice.code.is_empty(){ui.weak("Suggested from a save. Choose phones in the order you want.");}
-    else if ROUTES.contains_key(&id) && !choice.code.is_empty(){ui.weak("Suggested from calls and messages. Check the phone before adding.");}
-    else {ui.weak("Experimental contact. The game may ignore this number.");}
-    ui.horizontal_wrapped(|ui|{
-      for (code,sim,name) in SIMS {
-        if !dir.sims.contains(&sim){continue}
-        let on=choice.code.contains(code);
-        if ui.selectable_label(on,name).clicked(){
-          if on{choice.code.retain(|c|c!=code)}else{choice.code.push(code)}
-          self.feedback.clear();
+        let dir = match self.cache.as_ref().unwrap() {
+            Ok(d) => d,
+            Err(e) => {
+                skin::empty(ui, skin::Icon::Person, "No phone in this save", e);
+                return false;
+            }
+        };
+        let ids: BTreeSet<u32> = NAMES.keys().chain(dir.records.keys()).copied().collect();
+        let mut counts = [0; 4];
+        for &id in &ids {
+            counts[self.view_of(dir, id) as usize] += 1;
         }
-      }
-      if dir.sims.contains(&JASON_SIM)&&dir.sims.contains(&LUCIA_SIM)&&ui.button("Both").on_hover_text("Jason first, then Lucia").clicked(){choice.code="jl".into();}
-      if choice.code.len()>1&&ui.button("Reverse order").clicked(){choice.code=choice.code.chars().rev().collect();}
-    });
-    if dir.can_register(id){
-       ui.checkbox(&mut choice.register,"Also register in the story directory")
-         .on_hover_text("Creates the contact's directory entry. This does not guarantee a call or unlock a mission.");
-    }
-    let targets=choice.targets().unwrap_or_default();
-    if !targets.is_empty(){
-     let summary=targets.iter().copied().map(handset).collect::<Vec<_>>().join(" → ");
-     ui.label(format!("{}  /  {summary}",title(id)));
-    }
-    ui.horizontal_wrapped(|ui|{
-      if ui.add_enabled(!targets.is_empty(),egui::Button::new(if restore{"Restore contact"}else{"Add contact"})).clicked(){
-         match dir.apply(save,std::slice::from_ref(choice)){
-          Ok(value)=>changed=value,Err(error)=>self.feedback=error
-         }
-      }
-      if !self.feedback.is_empty(){ui.label(&self.feedback);}
-    });
-   });
+        ui.horizontal_wrapped(|ui| {
+            for (view, label) in [
+                (View::Phone, "On phone"),
+                (View::Ready, "Can add now"),
+                (View::Later, "Later in the story"),
+                (View::Other, "No story point known"),
+            ] {
+                if skin::pill(ui, self.view == view, label, &counts[view as usize].to_string()).clicked() && self.view != view {
+                    self.view = view;
+                    self.selected = None;
+                    self.feedback.clear();
+                }
+            }
+        });
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            let search = egui::TextEdit::singleline(&mut self.search).desired_width(230.).hint_text("Find a contact");
+            if ui.add(search).changed() {
+                self.selected = None;
+                self.feedback.clear();
+            }
+            if self.view == View::Later {
+                skin::spoiler_switch(ui);
+            }
+            if self.view == View::Phone {
+                for (sim, name) in std::iter::once((None, "Everyone")).chain(SIMS.iter().filter(|s| dir.sims.contains(&s.1)).map(|s| (Some(s.1), s.2))) {
+                    if skin::pill(ui, self.filter == sim, name, "").clicked() {
+                        self.filter = sim;
+                    }
+                }
+            }
+        });
+        ui.add_space(6.);
+        let query = self.search.trim().to_lowercase();
+        let mut entries: Vec<_> = ids
+            .into_iter()
+            .filter(|&id| self.view_of(dir, id) == self.view && matches_name(id, &query))
+            .filter(|id| self.view != View::Phone || self.filter.is_none_or(|sim| dir.records[id].1.contains(&sim)))
+            .map(|id| (title(id), id))
+            .collect();
+        entries.sort();
+        let wide = ui.available_width() > 640.;
+        let list_width = if wide { ui.available_width() * 0.5 } else { ui.available_width() };
+        let mut pick = None;
+        let open = skin::spoilers(ui.ctx());
+        let chosen = self.selected.as_ref().map(|c| c.id);
+        let mut list = |ui: &mut egui::Ui| {
+            ui.set_width(list_width);
+            if entries.is_empty() {
+                ui.label(RichText::new(if query.is_empty() { "Nobody here." } else { "Nobody by that name here." }).color(MUTED));
+                return;
+            }
+            let height = 40.;
+            egui::ScrollArea::vertical()
+                .id_salt(("phone_pick", self.view as u8, self.filter, &query))
+                .max_height(430.)
+                .auto_shrink([false, true])
+                .show_rows(ui, height, entries.len(), |ui, range| {
+                    for i in range {
+                        let (name, id) = &entries[i];
+                        let twin = (i > 0 && entries[i - 1].0 == *name) || entries.get(i + 1).is_some_and(|r| r.0 == *name);
+                        let detail = match self.view {
+                            View::Phone => {
+                                let who = dir.records[id].1.iter().copied().map(handset).collect::<Vec<_>>().join(" and ");
+                                match reach(*id, self.tags.as_ref()) {
+                                    Reach::Later => format!("{who}  ·  hidden until {}", if open { STORY[id].after.clone() } else { STORY[id].hint(false) }),
+                                    _ => who,
+                                }
+                            }
+                            View::Later if !open => STORY[id].hint(false),
+                            _ => STORY.get(id).map_or_else(String::new, |p| match p.chapter {
+                                Some(n) => format!("Chapter {n}  ·  after {}", p.after),
+                                None => format!("After {}", p.after),
+                            }),
+                        };
+                        let on = chosen == Some(*id);
+                        let (r, response) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 8., height), egui::Sense::click());
+                        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name.as_str()));
+                        if on || response.hovered() || response.has_focus() {
+                            ui.painter().rect_filled(r, 8, if on { skin::ACTIVE } else { skin::HOVER });
+                        }
+                        let p = ui.painter_at(r);
+                        let initial: String = name.chars().find(|c| c.is_alphanumeric()).into_iter().collect();
+                        let dot = r.left_center() + egui::vec2(20., 0.);
+                        p.circle_filled(dot, 14., skin::EDGE);
+                        p.text(dot, egui::Align2::CENTER_CENTER, initial.to_uppercase(), skin::display(14.), if on { ICE } else { WHITE });
+                        let label = if twin { format!("{name}  ·  {id:08X}") } else { name.clone() };
+                        let y = if detail.is_empty() { r.center().y } else { r.top() + 13. };
+                        p.text(egui::pos2(r.left() + 44., y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), WHITE);
+                        p.text(egui::pos2(r.left() + 44., r.bottom() - 11.), egui::Align2::LEFT_CENTER, detail, egui::FontId::proportional(12.), MUTED);
+                        if response.clicked() {
+                            pick = Some(*id);
+                        }
+                    }
+                });
+        };
+        let mut changed = false;
+        if wide {
+            ui.horizontal_top(|ui| {
+                ui.vertical(&mut list);
+                ui.add_space(16.);
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    changed = Self::detail(ui, dir, self.tags.as_ref(), &mut self.selected, &mut self.feedback, save);
+                });
+            });
+        } else {
+            list(ui);
+            ui.add_space(8.);
+            changed = Self::detail(ui, dir, self.tags.as_ref(), &mut self.selected, &mut self.feedback, save);
+        }
+        if !self.feedback.is_empty() {
+            ui.colored_label(PINK, &self.feedback);
+        }
+        if let Some(id) = pick {
+            let mut choice = dir.suggest(id);
+            // Many visible contacts have no directory row, so only suggest one at its story point.
+            choice.register &= reach(id, self.tags.as_ref()) == Reach::Reached;
+            self.selected = Some(choice);
+            self.feedback.clear();
+        }
         changed
+    }
+
+    fn detail(ui: &mut egui::Ui, dir: &Directory, tags: Option<&BTreeSet<u32>>, selected: &mut Option<Choice>, feedback: &mut String, save: &mut Save) -> bool {
+        use crate::studio_ui::{self as skin, MUTED, PINK, WHITE};
+        use egui::RichText;
+        let Some(choice) = selected.as_mut() else {
+            ui.label(RichText::new("Pick a contact to see who has the number.").color(MUTED));
+            return false;
+        };
+        let id = choice.id;
+        let small = |text: String| egui::Label::new(RichText::new(text).size(13.).color(MUTED)).wrap();
+        ui.label(RichText::new(title(id)).font(skin::display(22.)).color(WHITE));
+        if let Some(alias) = NAMES.get(&id).filter(|n| **n != title(id)) {
+            ui.add(small(alias.clone()));
+        }
+        ui.add_space(4.);
+        let point = STORY.get(&id);
+        match (reach(id, tags), point) {
+            (Reach::Reached, Some(p)) => {
+                ui.add(small(format!("The game adds this number after “{}”. This save is past that point.", p.after)));
+            }
+            (Reach::Later, Some(p)) => {
+                ui.colored_label(PINK, "Too early for this save");
+                ui.add(small(format!("The game adds this number {}. Added sooner, it stays hidden until then.", p.hint(skin::spoilers(ui.ctx())))));
+            }
+            (_, Some(p)) => {
+                ui.add(small(format!("The game adds this number {}.", p.hint(skin::spoilers(ui.ctx())))));
+            }
+            _ => {
+                ui.add(small("The game data doesn't say when this number appears, so it may stay hidden.".into()));
+            }
+        }
+        ui.add_space(8.);
+        if dir.occupied(id) {
+            let who = dir.records[&id].1.iter().copied().map(handset).collect::<Vec<_>>().join(" and ");
+            ui.label(format!("Already on {who}'s phone."));
+            return false;
+        }
+        ui.label("Whose phone?");
+        ui.horizontal_wrapped(|ui| {
+            for (code, sim, name) in SIMS {
+                if !dir.sims.contains(&sim) {
+                    continue;
+                }
+                let on = choice.code.contains(code);
+                if skin::pill(ui, on, name, "").clicked() {
+                    if on {
+                        choice.code.retain(|c| c != code)
+                    } else {
+                        choice.code.push(code)
+                    }
+                    feedback.clear();
+                }
+            }
+        });
+        if FACTS.handsets.contains_key(&id) && !choice.code.is_empty() {
+            ui.add(small("Suggested from who has it in a normal story save.".into()));
+        } else if ROUTES.contains_key(&id) && !choice.code.is_empty() {
+            ui.add(small("Suggested from who calls and texts this contact.".into()));
+        }
+        if dir.can_register(id) {
+            ui.add_space(4.);
+            ui.checkbox(&mut choice.register, "Add to the story directory too")
+                .on_hover_text("Only some contacts have this entry. It doesn't start a call or a mission.");
+        }
+        ui.add_space(8.);
+        let ready = choice.targets().is_ok();
+        let label = if dir.records.contains_key(&id) { "Restore contact" } else { "Add contact" };
+        if ui.add_enabled(ready, skin::primary(label)).clicked() {
+            match dir.apply(save, std::slice::from_ref(choice)) {
+                Ok(done) => return done,
+                Err(error) => *feedback = error,
+            }
+        }
+        false
     }
 }
 
@@ -586,6 +775,35 @@ mod tests {
         assert!(after.apply(&mut save, &[choose(id, "jl", false)]).is_err());
     }
     #[test]
+    fn a_contact_is_reached_only_with_its_story_tag() {
+        let nate = 0x0c5b75fb;
+        assert_eq!((STORY[&nate].after.as_str(), STORY[&nate].chapter), ("Making Gainz", Some(4)));
+        assert_eq!(STORY[&nate].hint(false), "later in chapter 4");
+        assert_eq!(reach(nate, Some(&BTreeSet::from([0x92f23978]))), Reach::Reached);
+        assert_eq!(reach(nate, Some(&BTreeSet::from([1]))), Reach::Later);
+        assert_eq!(reach(nate, None), Reach::Unknown);
+        assert_eq!(reach(0xffeeddbb, Some(&BTreeSet::new())), Reach::Unknown);
+        for (id, point) in STORY.iter() {
+            assert!(NAMES.contains_key(id) && !point.flags.is_empty() && !point.after.is_empty());
+            assert!(point.chapter.is_none_or(|n| (1..=9).contains(&n)));
+        }
+        // No story tags in this save: nothing claims to be ready or too early.
+        assert!(story_tags(&fixture()).is_none());
+    }
+    #[test]
+    #[ignore = "local story slots"]
+    fn story_slots_never_hold_a_contact_before_its_point() {
+        let mut checked = 0;
+        for (name, save) in crate::character::physique_story_slots() {
+            let (dir, tags) = (Directory::read(&save).unwrap(), story_tags(&save).unwrap());
+            for id in STORY.keys().filter(|id| dir.occupied(**id)) {
+                assert_ne!(reach(*id, Some(&tags)), Reach::Later, "{name}: {}", title(*id));
+                checked += 1;
+            }
+        }
+        println!("verified {checked} contacts");
+    }
+    #[test]
     fn restore_preserves_registration_and_other_numbers() {
         let mut save = fixture();
         let dir = Directory::read(&save).unwrap();
@@ -602,4 +820,22 @@ mod tests {
         assert_eq!(after.records[&0x86199a43].1, [JASON_SIM, LUCIA_SIM]);
         assert_eq!(after.registry, vec![0x86199a43]);
     }
+}
+#[cfg(test)]
+pub(crate) fn rehearse_ready(save: &Save) -> usize {
+    let (dir, tags) = (Directory::read(save).unwrap(), story_tags(save));
+    NAMES.keys().filter(|id| !dir.occupied(**id) && reach(**id, tags.as_ref()) == Reach::Reached).count()
+}
+#[cfg(test)]
+pub(crate) fn rehearse_contact(save: &mut Save) -> Result<bool, String> {
+    let (dir, tags) = (Directory::read(save)?, story_tags(save));
+    let ready = NAMES.keys().copied().filter(|id| !dir.occupied(*id) && reach(*id, tags.as_ref()) == Reach::Reached);
+    for id in ready {
+        let mut choice = dir.suggest(id);
+        if choice.targets().is_err() {
+            choice.code = "l".into();
+        }
+        return dir.apply(save, &[choice]);
+    }
+    Ok(false)
 }

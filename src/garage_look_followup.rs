@@ -49,7 +49,9 @@ pub(super) fn bases(
         return Err("The fitted paint differs from its shop entry.".into());
     }
     let mut bases = Vec::new();
-    for (_, _, parts) in stock::glass_sources().filter(|&(m, _, _)| m == model) {
+    let related = paint::fill::related_before_purchase(model, &car.words,field);
+    let native = stock::model_appearance(model).iter().map(|row|row.2);
+    for parts in native.chain(related.iter().map(Vec::as_slice)) {
         let factory: Vec<_> = parts.iter().copied().filter(|&id| !is_fixed_plate_id(id)).collect();
         if group(&factory, 3 - field).is_ok() {
             continue;

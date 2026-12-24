@@ -1,7 +1,7 @@
 //! Read-only discovery. Keep the verified source handle and revalidate before editing.
 use crate::{
     session::{Draft, Source},
-    studio_ui::{self, ICE, MUTED, PINK, display, dollars},
+    studio_ui::{self, ICE, Icon, PINK, SaveCard, dollars},
 };
 use chrono::{Local, TimeZone};
 use eframe::egui;
@@ -33,6 +33,7 @@ struct Row {
     time: String,
     date: Option<i64>,
     wallets: String,
+    cash: Vec<(String, i64)>,
     fingerprint: String,
     icon: Option<Vec<u8>>,
 }
@@ -130,11 +131,10 @@ fn scan(paths: Vec<PathBuf>, cancel: &AtomicBool) -> List {
                     continue;
                 }
             };
-            let wallets = draft
-                .save
-                .wallets()
-                .into_iter()
-                .map(|(name, n)| format!("{name} {}", dollars(n)))
+            let cash = draft.save.wallets();
+            let wallets = cash
+                .iter()
+                .map(|(name, n)| format!("{name} {}", dollars(*n)))
                 .collect::<Vec<_>>()
                 .join("    ");
             let time = meta
@@ -160,6 +160,7 @@ fn scan(paths: Vec<PathBuf>, cancel: &AtomicBool) -> List {
                 time,
                 date: meta.timestamp,
                 wallets,
+                cash,
                 fingerprint: hash[..12].to_string(),
                 icon,
             });
@@ -171,6 +172,12 @@ fn scan(paths: Vec<PathBuf>, cancel: &AtomicBool) -> List {
     list.rows
         .sort_by_key(|r| (std::cmp::Reverse(r.date), r.source, r.slot));
     list
+}
+/// "Dec 6, 2026 · 21:06"
+pub(crate) fn when(timestamp: Option<i64>) -> String {
+    timestamp
+        .and_then(|t| Local.timestamp_opt(t, 0).single())
+        .map_or_else(|| "No save time".into(), |d| d.format("%b %-d, %Y · %H:%M").to_string())
 }
 pub(crate) fn badge(slots: &[crate::package::SlotInfo], index: usize) -> &'static str {
     let s = &slots[index];
@@ -283,59 +290,76 @@ impl Picker {
     pub fn show(&mut self, ctx: &egui::Context) -> Choice {
         self.poll(ctx);
         let mut result = Choice::Waiting;
-        egui::Modal::new("drop-picker".into()).show(ctx,|ui|{
-            ui.set_width((ctx.screen_rect().width()-68.).clamp(190.,670.));
-            ui.label(egui::RichText::new("Choose one story save").font(display(24.)));
-            if let Some(data)=&mut self.data {
-                ui.weak(format!("{} readable slots   ·   {} skipped   ·   Save times shown in local time",data.rows.len(),data.skipped));
-                if data.limited {ui.colored_label(PINK,"Scan limit reached. Drop a smaller folder to see remaining saves.");}
-                if data.rows.is_empty(){ui.label("No readable GTA VI story slots. Drop a decrypted export, a loose JSAV file or a folder containing them.");}
-                if !data.issues.is_empty() && !crate::privacy::enabled(){ui.collapsing("Skipped files",|ui|for e in &data.issues {ui.weak(e);});}
-                if !data.rows.is_empty(){
-                    ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Find mission, time, slot, file or fingerprint…").desired_width(f32::INFINITY));
-                    let query=self.query.trim().to_lowercase();
-                    let mut chosen=None;
-                    studio_ui::vice_scroll(ui,egui::ScrollArea::vertical().id_salt("import-list").max_height((ctx.screen_rect().height()-240.).clamp(90.,540.)),|ui|{
-                        let mut visible=0;
-                        for row in &data.rows {
-                            let (src,path)=&data.sources[row.source];
-                            let meta=&src.package.slots[row.slot];
-                            let tag=badge(&src.package.slots,row.slot);
-                            if !format!("{tag} {} {} {} {} {} {}",row.title,row.time,src.name,meta.member,row.fingerprint,row.wallets).to_lowercase().contains(&query){continue}
-                            visible+=1;
-                            ui.push_id((row.source,row.slot),|ui|{
-                                studio_ui::accent_card(ui,PINK,|ui|{
-                                    ui.set_min_width(ui.available_width());
-                                    ui.horizontal_top(|ui|{
-                                        if ui.available_width()>440. {
-                                            if let Some(tex)=row.icon.as_ref().and_then(|b|crate::catalog::texture(ui.ctx(),&format!("slot-icon-{}",row.fingerprint),b)){
-                                                ui.add(egui::Image::new(&tex).max_size(egui::vec2(86.,86.))).on_hover_text("Save icon from the export");
-                                            }
-                                        }
-                                        ui.vertical(|ui|{
-                                            ui.set_max_width(ui.available_width());
-                                            ui.label(egui::RichText::new(&row.title).font(display(18.)));
-                                            ui.colored_label(ICE,format!("{tag}   ·   {}   ·   {}",crate::privacy::slot(&meta.name),row.time));
-                                            if !row.wallets.is_empty(){ui.label(&row.wallets);}
-                                            let source = if crate::privacy::enabled() { format!("Source {} · Slot {}", row.source+1,row.slot+1) } else {format!("{}   /   {}",src.name,meta.member)};
-                                            ui.add(egui::Label::new(egui::RichText::new(source).size(12.).color(MUTED)).truncate()).on_hover_text(crate::privacy::path(path));
-                                            ui.horizontal_wrapped(|ui|{
-                                                if ui.add(studio_ui::primary("Edit this slot")).clicked(){chosen=Some((row.source,row.slot));}
-                                                if !crate::privacy::enabled() {ui.monospace(&row.fingerprint).on_hover_text("First 12 characters of the story slot SHA-256");}
-                                                if src.sample {ui.colored_label(PINK,"Sample");}
-                                            });
-                                        });
-                                    });
-                                });
-                            });
-                        }
-                        if visible==0 {ui.weak("No matches. Clear the search to see all slots.");}
-                    });
-                    if let Some((s,i))=chosen {result=Choice::Open(Box::new(data.sources.swap_remove(s).0),i);}
+        let head = |line| studio_ui::Head { glyph: Icon::Folder, accent: ICE, title: "Choose a story save", line };
+        let Some(data) = &mut self.data else {
+            let shown = studio_ui::dialog(ctx, "drop-picker", 420., head("Reading your saves…"), |ui| {
+                ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(30.).color(ICE)));
+                studio_ui::actions(ui, |ui| ui.button("Cancel").clicked()) || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            });
+            return if shown.inner { Choice::Cancel } else { Choice::Waiting };
+        };
+        let private = crate::privacy::enabled();
+        let line = match data.rows.len() {
+            0 => String::new(),
+            1 => "1 save found. Times are your local time.".into(),
+            n => format!("{n} saves found. Times are your local time."),
+        };
+        let cards: Vec<_> = data.rows.iter().enumerate().map(|(key, row)| {
+            let (src, path) = &data.sources[row.source];
+            let meta = &src.package.slots[row.slot];
+            let tag = badge(&src.package.slots, row.slot);
+            let from = if private { format!("File {}", row.source + 1) } else { src.name.clone() };
+            SaveCard {
+                key,
+                title: row.title.clone(),
+                tag,
+                slot: crate::privacy::slot(&meta.name).to_string(),
+                when: when(row.date),
+                more: if private { format!("{tag}\n{}", row.time) } else {
+                    format!("{tag}\n{}\n{} / {}\nFingerprint {}\n{}", row.time, src.name, meta.member, row.fingerprint, crate::privacy::path(path))
+                },
+                cash: row.cash.clone(),
+                source: (data.sources.len() > 1).then_some(from),
+                sample: src.sample,
+                icon: row.icon.as_ref().and_then(|b| crate::catalog::texture(ctx, &format!("slot-icon-{}", row.fingerprint), b)),
+                find: format!("{tag} {} {} {} {} {} {} {}", row.title, row.time, when(row.date), src.name, meta.member, row.fingerprint, row.wallets).to_lowercase(),
+            }
+        }).collect();
+        let query = &mut self.query;
+        let shown = studio_ui::dialog(ctx, "drop-picker", 720., head(&line), |ui| {
+            if data.limited {
+                ui.colored_label(PINK, "There were too many files to read them all. Drop a smaller folder to see the rest.");
+            }
+            let mut chosen = None;
+            if cards.is_empty() {
+                studio_ui::empty(ui, Icon::Folder, "No story saves here", "Drop a decrypted export, a loose save slot or a folder that holds them.");
+            } else {
+                let height = (ctx.screen_rect().height() - 330.).clamp(100., 520.);
+                chosen = studio_ui::save_list(ui, "drop", &cards, query, height);
+            }
+            if data.skipped > 0 {
+                let what = format!("{} skipped", if data.skipped == 1 { "1 file".into() } else { format!("{} files", data.skipped) });
+                if private || data.issues.is_empty() {
+                    ui.weak(what);
+                } else {
+                    ui.collapsing(what, |ui| for e in &data.issues { ui.weak(e); });
                 }
-            } else {ui.horizontal(|ui|{ui.spinner();ui.label("Checking story slots and console metadata…");});}
-            if ui.button("Cancel").clicked()||ctx.input(|i|i.key_pressed(egui::Key::Escape)){result=Choice::Cancel}
-        });
+            }
+            let cancel = studio_ui::actions(ui, |ui| {
+                let cancel = ui.button("Cancel").clicked();
+                if cards.len() > 1 && ui.available_width() > 330. {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| studio_ui::key_hints(ui, &[("↑ ↓", "Move"), ("Enter", "Open"), ("Esc", "Close")]));
+                }
+                cancel
+            });
+            (chosen, cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)))
+        }).inner;
+        if let Some(key) = shown.0 {
+            let (source, slot) = (data.rows[key].source, data.rows[key].slot);
+            result = Choice::Open(Box::new(data.sources.swap_remove(source).0), slot);
+        } else if shown.1 {
+            result = Choice::Cancel;
+        }
         result
     }
 }

@@ -147,8 +147,8 @@ impl Folders {
         pick
     }
     pub(super) fn settings(&mut self, ui: &mut Ui) {
-        card(ui, "Saves folder", CYAN, |ui| {
-            ui.label("Choose a private folder outside GarlicTransfer. Existing files stay in place.");
+        ui.scope(|ui| {
+            ui.weak("Any folder outside GarlicTransfer. Your existing files stay where they are.");
             if let Some(root) = &self.root {
                 ui.add(egui::Label::new(crate::privacy::path(&root)).truncate()).on_hover_text(crate::privacy::path(root));
             }

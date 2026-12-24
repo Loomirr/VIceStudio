@@ -1,4 +1,4 @@
-//! Verified offline snapshots of Xbox GTA VI story files or an original indexed download.
+//! Verified offline snapshots of Xbox GTA VI story save folders.
 use crate::{
     package::{central_entry_count, hash_exact, read_limited},
     xbox_asav::{StorySlot, slot_number, xbox_slot},
@@ -13,12 +13,6 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-#[cfg(windows)]
-#[path = "xbox_stage.rs"]
-pub(crate) mod stage;
-#[cfg(windows)]
-#[path = "xbox_sync.rs"]
-pub(crate) mod sync;
 
 const TITLE: &str = "2035456122";
 const DATA: &str = "Save Game Data";
@@ -54,6 +48,7 @@ struct Pair {
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Manifest {
     format: String,
+    /// Archives made from an indexed download layout are refused; VIce writes false.
     indexed: bool,
     files: Vec<Member>,
     slots: Vec<Pair>,
@@ -63,7 +58,6 @@ struct Manifest {
 pub(crate) struct Summary {
     pub files: usize,
     pub slots: Vec<StorySlot>,
-    pub indexed: bool,
 }
 
 #[derive(Clone)]
@@ -82,36 +76,6 @@ pub(crate) enum SlotDifference {
     },
     BackupOnly(StorySlot),
     CurrentOnly(StorySlot),
-}
-
-#[derive(Deserialize)]
-struct OriginalIndex {
-    schema: u32,
-    complete: bool,
-    target: Value,
-    containers: Vec<OriginalContainer>,
-    files: BTreeMap<String, Fingerprint>,
-}
-
-#[derive(Deserialize)]
-struct OriginalContainer {
-    container: OriginalName,
-    manifest_path: String,
-    atoms: Vec<OriginalAtom>,
-}
-
-#[derive(Deserialize)]
-struct OriginalName {
-    #[serde(rename = "fileName")]
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct OriginalAtom {
-    name: String,
-    path: String,
-    #[serde(flatten)]
-    fingerprint: Fingerprint,
 }
 
 fn is_ordinary(metadata: &fs::Metadata) -> bool {
@@ -157,101 +121,6 @@ fn source_fingerprint(root: &Path, path: &str) -> Result<Fingerprint> {
     fingerprint(&mut file, size)
 }
 
-fn original_layout(mut read: impl FnMut(&str, u64) -> Result<Vec<u8>>) -> Result<Manifest> {
-    let raw = read("backup.json", MAX_INDEX)?;
-    let source: OriginalIndex = serde_json::from_slice(&raw)?;
-    if source.schema != 1
-        || !source.complete
-        || source.files.len() >= MAX_FILES
-        || !(source.target["title_id"].as_str() == Some(TITLE)
-            || source.target["title_id"].as_u64() == TITLE.parse::<u64>().ok())
-        || !source.target["scid"]
-            .as_str()
-            .is_some_and(|scid| scid.to_ascii_lowercase().ends_with("7952987a"))
-    {
-        return Err("Choose a complete original GTA VI Xbox download.".into());
-    }
-    let mut story_ids = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    let mut expected = BTreeSet::from([
-        "title_metadata.json".to_owned(),
-        "container-index.json".to_owned(),
-    ]);
-    let mut slots = Vec::new();
-    for (i, container) in source.containers.into_iter().enumerate() {
-        if i >= MAX_FILES || !names.insert(container.container.name.clone()) {
-            return Err("The original download lists duplicate or excessive containers.".into());
-        }
-        let prefix = format!("containers/{i:04}");
-        if container.manifest_path != format!("{prefix}/manifest.raw.json")
-            || !expected.insert(container.manifest_path)
-        {
-            return Err("An original container path is inconsistent.".into());
-        }
-        let mut atom_names = BTreeMap::new();
-        for (j, atom) in container.atoms.into_iter().enumerate() {
-            if j >= MAX_FILES
-                || atom.path != format!("{prefix}/atoms/{j:04}.bin")
-                || !expected.insert(atom.path.clone())
-                || source.files.get(&atom.path) != Some(&atom.fingerprint)
-                || atom_names.insert(atom.name, atom.path).is_some()
-            {
-                return Err(
-                    "An original save file is inconsistent with the download inventory.".into(),
-                );
-            }
-        }
-        // A cloud container label may be opaque. Its checked ASAV pair identifies the slot.
-        let label = &container.container.name;
-        let prefix = label.rsplit_once(',').filter(|(_, suffix)| suffix.eq_ignore_ascii_case("savedGame"))
-            .map_or(label.as_str(), |(name, _)| name);
-        let named = slot_number(prefix).is_some();
-        let Some(data) = atom_names.remove(DATA) else {
-            if named || atom_names.contains_key(HEADER) {
-                return Err("A story container is missing Save Game Data.".into());
-            }
-            continue;
-        };
-        let bytes = read(&data, MAX_FILE)?;
-        if !named && !bytes.starts_with(b"ASAV") {
-            continue;
-        }
-        let header = atom_names.remove(HEADER).ok_or("A story container is missing Save Game Header.")?;
-        let slot = xbox_slot(&bytes, &read(&header, 0x128)?)?;
-        if named && slot.name != prefix {
-            return Err("A story container name and its ASAV slot disagree.".into());
-        }
-        if !story_ids.insert(slot.name) {
-            return Err("Two Xbox containers claim the same story slot.".into());
-        }
-        slots.push(Pair { data, header });
-    }
-    if !source.files.keys().eq(expected.iter()) {
-        return Err(
-            "The original file inventory is incomplete or contains unexpected paths.".into(),
-        );
-    }
-    let metadata: Value = serde_json::from_slice(&read("title_metadata.json", MAX_INDEX)?)?;
-    if metadata != source.target {
-        return Err("The title metadata differs from the original download index.".into());
-    }
-    let mut files: Vec<_> = source
-        .files
-        .into_iter()
-        .map(|(path, fingerprint)| Member { path, fingerprint })
-        .collect();
-    files.push(Member {
-        path: "backup.json".into(),
-        fingerprint: fingerprint(&mut raw.as_slice(), raw.len() as u64)?,
-    });
-    Ok(Manifest {
-        format: FORMAT.into(),
-        indexed: true,
-        files,
-        slots,
-    })
-}
-
 fn read_source_pair(root: &Path, data: &str, header: &str) -> Result<StorySlot> {
     let data = read_limited(&mut original_file(root, data)?, MAX_FILE)?;
     let header = read_limited(&mut original_file(root, header)?, 0x128)?;
@@ -277,7 +146,7 @@ fn loose_layout(root: &Path) -> Result<Manifest> {
     }
     if pairs.is_empty() {
         return Err(
-            "Choose the original Xbox download or a folder with GTA VI Xbox story save pairs."
+            "Choose a folder with GTA VI Xbox story save pairs."
                 .into(),
         );
     }
@@ -311,20 +180,10 @@ fn loose_layout(root: &Path) -> Result<Manifest> {
     })
 }
 
-fn numbered(s: &str) -> bool {
-    s.len() == 4 && s.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn allowed_path(path: &str, indexed: bool) -> bool {
-    let parts: Vec<_> = path.split('/').collect();
-    match (indexed, parts.as_slice()) {
-        (true, ["backup.json" | "container-index.json" | "title_metadata.json"]) => true,
-        (true, ["containers", number, "manifest.raw.json"]) => numbered(number),
-        (true, ["containers", number, "atoms", atom]) => {
-            numbered(number) && atom.strip_suffix(".bin").is_some_and(numbered)
-        }
-        (false, [DATA | HEADER]) => true,
-        (false, [name, DATA | HEADER]) => slot_number(name).is_some(),
+fn allowed_path(path: &str) -> bool {
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        [DATA | HEADER] => true,
+        [name, DATA | HEADER] => slot_number(name).is_some(),
         _ => false,
     }
 }
@@ -332,17 +191,20 @@ fn allowed_path(path: &str, indexed: bool) -> bool {
 fn validate(manifest: &Manifest) -> Result<()> {
     let mut total = 0u64;
     let mut paths = BTreeSet::new();
+    if manifest.indexed {
+        return Err("This backup was made from an indexed Xbox download, which VIce no longer reads.".into());
+    }
     if manifest.format != FORMAT
         || manifest.files.is_empty()
         || manifest.files.len() > MAX_FILES
         || manifest.slots.len() > 16
-        || (manifest.slots.is_empty() && !manifest.indexed)
+        || manifest.slots.is_empty()
     {
         return Err("The VIce Xbox backup index is invalid or unsupported.".into());
     }
     for file in &manifest.files {
         let fp = &file.fingerprint;
-        if !allowed_path(&file.path, manifest.indexed)
+        if !allowed_path(&file.path)
             || !paths.insert(file.path.as_str())
             || fp.size > MAX_FILE
             || fp.sha256.len() != 64
@@ -355,13 +217,6 @@ fn validate(manifest: &Manifest) -> Result<()> {
             return Err("The Xbox backup exceeds the total size limit.".into());
         }
     }
-    if manifest.indexed
-        && !["backup.json", "title_metadata.json", "container-index.json"]
-            .into_iter()
-            .all(|path| paths.contains(path))
-    {
-        return Err("The backup is missing original download metadata.".into());
-    }
     let mut used = BTreeSet::new();
     for pair in &manifest.slots {
         if [&pair.data, &pair.header]
@@ -371,7 +226,7 @@ fn validate(manifest: &Manifest) -> Result<()> {
             return Err("The backup contains an incomplete or duplicate story pair.".into());
         }
     }
-    if !manifest.indexed && used != paths {
+    if used != paths {
         return Err("An Xbox story file is unpaired.".into());
     }
     Ok(())
@@ -381,14 +236,10 @@ fn source_manifest(root: &Path) -> Result<Manifest> {
     let directory = fs::symlink_metadata(root)?;
     if !directory.is_dir() || !is_ordinary(&directory) {
         return Err(
-            "Choose the original Xbox download folder or a folder of story save pairs.".into(),
+            "Choose a folder of GTA VI Xbox story save pairs.".into(),
         );
     }
-    let manifest = if root.join("backup.json").exists() {
-        original_layout(|path, limit| read_limited(&mut original_file(root, path)?, limit))?
-    } else {
-        loose_layout(root)?
-    };
+    let manifest = loose_layout(root)?;
     validate(&manifest)?;
     Ok(manifest)
 }
@@ -412,7 +263,7 @@ impl Download {
         let manifest = source_manifest(&root)?;
         let summary = verified_source(&root, &manifest)?;
         if summary.slots.is_empty() {
-            return Err("No Xbox story slots found in this download.".into());
+            return Err("No Xbox story slots found in this folder.".into());
         }
         Ok(Self { root, manifest, summary })
     }
@@ -420,7 +271,7 @@ impl Download {
     pub fn recheck(&self) -> Result<()> {
         let fresh = source_manifest(&self.root)?;
         if fresh != self.manifest {
-            return Err("The Xbox download changed. Reopen it before continuing.".into());
+            return Err("The Xbox story folder changed. Reopen it before continuing.".into());
         }
         verified_source(&self.root, &fresh)?;
         Ok(())
@@ -455,7 +306,7 @@ impl Download {
         baseline.check_output(parent)?;
         let selected = self.summary.slots.get(index).ok_or("Unknown slot.")?;
         if &xbox_slot(data, header)? != selected {
-            return Err("The return slot no longer matches the Xbox download.".into());
+            return Err("The return slot no longer matches the Xbox story folder.".into());
         }
         self.recheck()?;
         baseline.recheck()?;
@@ -491,7 +342,7 @@ impl Download {
 
     pub fn check_output(&self, parent: &Path) -> Result<()> {
         if parent.canonicalize()?.starts_with(self.root.canonicalize()?) {
-            return Err("Choose a folder outside the original Xbox download.".into());
+            return Err("Choose a folder outside the original Xbox story folder.".into());
         }
         Ok(())
     }
@@ -524,7 +375,6 @@ fn verified_source(root: &Path, manifest: &Manifest) -> Result<Summary> {
     Ok(Summary {
         files: manifest.files.len(),
         slots,
-        indexed: manifest.indexed,
     })
 }
 
@@ -547,15 +397,6 @@ fn open_backup(mut file: File) -> Result<(ZipArchive<File>, Manifest)> {
 }
 
 fn verified(archive: &mut ZipArchive<File>, manifest: &Manifest) -> Result<Summary> {
-    if manifest.indexed {
-        let original =
-            original_layout(|path, limit| read_limited(&mut archive.by_name(path)?, limit))?;
-        if &original != manifest {
-            return Err(
-                "The VIce backup inventory differs from the original download index.".into(),
-            );
-        }
-    }
     for file in &manifest.files {
         let mut member = archive.by_name(&file.path)?;
         if !member.is_file()
@@ -572,9 +413,7 @@ fn verified(archive: &mut ZipArchive<File>, manifest: &Manifest) -> Result<Summa
         let header = read_limited(&mut archive.by_name(&pair.header)?, 0x128)?;
         let slot = xbox_slot(&data, &header)?;
         if !found.insert(slot.name.clone())
-            || (!manifest.indexed
-                && pair.data.contains('/')
-                && !pair.data.starts_with(&format!("{}/", slot.name)))
+            || (pair.data.contains('/') && !pair.data.starts_with(&format!("{}/", slot.name)))
         {
             return Err("An archived story slot is duplicated or under the wrong name.".into());
         }
@@ -583,7 +422,6 @@ fn verified(archive: &mut ZipArchive<File>, manifest: &Manifest) -> Result<Summa
     Ok(Summary {
         files: manifest.files.len(),
         slots,
-        indexed: manifest.indexed,
     })
 }
 
@@ -809,7 +647,6 @@ mod tests {
         let path = local.path().join("story.zip");
         let summary = backup(source.path(), &path).unwrap();
         assert_eq!(summary.files, 6);
-        assert!(!summary.indexed);
         assert_eq!(
             summary
                 .slots
@@ -901,69 +738,6 @@ mod tests {
     }
 
     #[test]
-    fn preserves_original_index_and_nonstory_files_from_an_indexed_download() {
-        let source = tempfile::tempdir().unwrap();
-        let root = source.path();
-        let target = json!({"title_id": TITLE, "scid": "00000000-0000-0000-0000-00007952987a"});
-        let (data, header) = fixture(12);
-        let files = [
-            ("title_metadata.json", serde_json::to_vec(&target).unwrap()),
-            ("container-index.json", b"[]".to_vec()),
-            ("containers/0000/manifest.raw.json", b"{}".to_vec()),
-            ("containers/0000/atoms/0000.bin", data),
-            ("containers/0000/atoms/0001.bin", header.to_vec()),
-            ("containers/0001/manifest.raw.json", b"{}".to_vec()),
-            (
-                "containers/0001/atoms/0000.bin",
-                b"profile settings".to_vec(),
-            ),
-        ];
-        for (path, bytes) in &files {
-            put(root, path, bytes);
-        }
-        let manifest: BTreeMap<_, _> = files
-            .iter()
-            .map(|(path, _)| (*path, source_fingerprint(root, path).unwrap()))
-            .collect();
-        let atom = |name, path| json!({"name": name, "path": path, "size": manifest[path].size, "sha256": manifest[path].sha256});
-        let inventory = json!({"schema": 1, "complete": true, "target": target, "files": manifest, "containers": [
-            {"container": {"fileName": "SARC0012"}, "manifest_path": "containers/0000/manifest.raw.json", "atoms": [
-                atom(DATA, "containers/0000/atoms/0000.bin"), atom(HEADER, "containers/0000/atoms/0001.bin")]},
-            {"container": {"fileName": "SettingsProfileSettings"}, "manifest_path": "containers/0001/manifest.raw.json", "atoms": [
-                atom(DATA, "containers/0001/atoms/0000.bin")]}
-        ]});
-        put(
-            root,
-            "backup.json",
-            &serde_json::to_vec(&inventory).unwrap(),
-        );
-        put(root, "editable/test-draft.bin", b"not the original");
-        let local = tempfile::tempdir().unwrap();
-        let output = local.path().join("original.zip");
-        let summary = backup(root, &output).unwrap();
-        assert!(summary.indexed);
-        assert_eq!(summary.files, 8);
-        assert_eq!(summary.slots.len(), 1);
-        let (restored, _) = restore(&output, local.path()).unwrap();
-        let (_, slots) = verify(&output).unwrap();
-        let (single, _) = recover_slot(&output, local.path(), &slots[0]).unwrap();
-        assert_eq!(fs::read_dir(single).unwrap().count(), 2);
-        let loose = tempfile::tempdir().unwrap();
-        numbered_pair(loose.path(), 12);
-        assert!(
-            matches!(compare(&output, loose.path()).unwrap().as_slice(), [SlotDifference::Same(slot)] if slot.name == "SARC0012")
-        );
-        assert!(!restored.join("editable").exists());
-        for (path, bytes) in files {
-            assert_eq!(fs::read(restored.join(path)).unwrap(), bytes);
-        }
-        put(root, "containers/0001/atoms/0000.bin", b"badfile settings");
-        let bad = local.path().join("bad.zip");
-        assert!(backup(root, &bad).is_err());
-        assert!(!bad.exists());
-    }
-
-    #[test]
     fn rejects_incomplete_sources_and_unsafe_or_drifted_archives() {
         let source = tempfile::tempdir().unwrap();
         let local = tempfile::tempdir().unwrap();
@@ -996,5 +770,15 @@ mod tests {
         make_archive(&unsafe_path, &manifest);
         assert!(restore(&unsafe_path, local.path()).is_err());
         assert_eq!(fs::read_dir(local.path()).unwrap().count(), 2);
+        // A folder carrying a download index file is still read only as story save pairs,
+        // and archives marked as indexed downloads are refused.
+        put(source.path(), "backup.json", b"{\"schema\": 1}");
+        let loose = source_manifest(source.path()).unwrap();
+        assert!(!loose.indexed && loose.files.iter().all(|f| allowed_path(&f.path)));
+        let mut indexed = loose;
+        indexed.indexed = true;
+        let marked = local.path().join("indexed.zip");
+        make_archive(&marked, &indexed);
+        assert!(verify(&marked).err().is_some_and(|e| e.to_string().contains("indexed Xbox download")));
     }
 }

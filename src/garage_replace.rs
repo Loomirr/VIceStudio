@@ -2,19 +2,19 @@
 use super::*;
 use serde_json::value::RawValue;
 
-struct Target {
-    space: Space,
+pub(super) struct Target {
+    pub(super) space: Space,
     rows: HashSet<u64>,
-    builds: Vec<Build>,
-    cargo: Option<Cargo>,
+    pub(super) builds: Vec<Build>,
+    pub(super) cargo: Option<Cargo>,
     unknown: Vec<String>,
 }
-struct Cargo {
+pub(super) struct Cargo {
     item: u32,
     roots: HashSet<u64>,
 }
 
-fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
+pub(super) fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
     if !car.record.plate_only_layout() {
         return Err("This car’s extended record supports in-place edits. Replacing its full record is unverified.".into());
     }
@@ -73,8 +73,7 @@ fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
         }
     }
     let mut rows = HashSet::from([car.guid]);
-    let classifier = mounts::Classifier::new(car.model, car.name);
-    let words = car.record.words();
+    let classifier = mounts::Classifier::new(car.name);
     let mut cargo = None;
     let mut problems = Vec::new();
     for r in inv.rows.values().filter(|r| r.parent == car.guid) {
@@ -95,7 +94,7 @@ fn target(save: &Save, inv: &Inventory, car: &Car) -> Result<Target, String> {
                     .collect(),
             });
         }
-        if classifier.classify(r.item, r.slot, &words).is_none()
+        if classifier.classify(r.item, r.slot).is_none()
             && !recipe_has_mount(car.model, r.item, r.slot)
         {
             problems.push(format!("{:08X} / {:08X}", r.item, r.slot));
@@ -343,9 +342,42 @@ fn replace_at_destination(
     remove_unidentified: bool,
     cargo: Option<CargoChoice>,
 ) -> Result<u64, String> {
+    replace_with_source(save, destination, revision, expected,
+        draft_bridge::WriterChoice::Catalogue(build, cargo), plate, remove_unidentified)
+}
+
+#[cfg(test)]
+pub(super) fn replace_with_draft(
+    save: &mut Save, destination: Option<Space>, revision: u64, expected: &Car,
+    draft: &draft_bridge::PreparedDraft, plate: &str, remove_unidentified: bool,
+) -> Result<u64, String> {
+    replace_bound_draft(save, destination, revision, expected, 0, draft, plate, remove_unidentified)
+}
+
+pub(super) fn replace_bound_draft(
+    save: &mut Save, destination: Option<Space>, revision: u64, expected: &Car, document: u64,
+    draft: &draft_bridge::PreparedDraft, plate: &str, remove_unidentified: bool,
+) -> Result<u64, String> {
+    replace_with_source(save, destination, revision, expected,
+        draft_bridge::WriterChoice::Draft(draft, document), plate, remove_unidentified)
+}
+
+pub(super) fn replace_with_manual(
+    save: &mut Save, destination: Option<Space>, revision: u64, expected: &Car,
+    draft: &manual_special::ReviewedBuild, plate: &str, remove_unidentified: bool,
+) -> Result<u64, String> {
+    replace_with_source(save, destination, revision, expected,
+        draft_bridge::WriterChoice::Manual(draft), plate, remove_unidentified)
+}
+
+fn replace_with_source(
+    save: &mut Save, destination: Option<Space>, revision: u64, expected: &Car,
+    source: draft_bridge::WriterChoice<'_>, plate: &str, remove_unidentified: bool,
+) -> Result<u64, String> {
     if save.revision() != revision {
         return Err("This preview belongs to an older draft. Select the vehicle again.".into());
     }
+    source.authorize(save)?;
     let (inv, cars) = garage(save)?;
     let car = cars
         .iter()
@@ -366,11 +398,12 @@ fn replace_at_destination(
             target.unknown.len()
         ));
     }
-    if !target.builds.contains(&build) {
+    if source.catalogue().is_some_and(|build| !target.builds.contains(&build)) {
         return Err("This replacement is unavailable for this slot.".into());
     }
+    let model = source.model();
+    let recipe = source.materialize()?;
     if let Some(required) = &target.cargo {
-        let recipe = build.recipe_for_cargo(cargo)?;
         let mount = (required.item, game_hash("slotid_trunk"));
         if recipe.children.iter().filter(|&&child| child == mount).count() != 1 {
             return Err("Choose the matching trunk for the existing cargo.".into());
@@ -384,7 +417,7 @@ fn replace_at_destination(
         .unwrap_or_default();
     update_inventory(&mut staged, &inv, &target.rows, &temporarily_parked)?;
     remove_record(&mut staged, car)?;
-    let new_guid = create_build_with_cargo(&mut staged, target.space, build, plate, cargo)?;
+    let new_guid = create_with_recipe(&mut staged, target.space, model, plate, || Ok(recipe))?;
     let mut moved = HashMap::new();
     if let Some(c) = &target.cargo {
         let intermediate = Inventory::parse(&staged)?;
@@ -427,15 +460,9 @@ fn replace_at_destination(
     {
         return Err("A surviving vehicle or inventory link changed. Replacement discarded.".into());
     }
-    // Replacing a heavily modified car can produce a shorter payload. Keep
-    // the slot's preallocated NUL padding, as the reference writer does.
-    let original_size = save.bytes().len();
-    let mut finished = staged.bytes();
-    if finished.len() < original_size {
-        finished.resize(original_size, 0);
-        staged = Save::load(&finished)?;
-    }
-    *save = staged;
+    // Story slots written by the game end with only 16-byte NUL alignment after the
+    // trailer (six of six checked), so a shorter replacement makes a shorter slot.
+    *save = staged.game_aligned()?;
     Ok(new_guid)
 }
 
@@ -447,6 +474,12 @@ pub(in crate::garage) struct ReplacePanel {
     cargo: Option<CargoChoice>,
     remove_unidentified: bool,
     confirmed_space: bool,
+    draft_confirmation: bool,
+    draft_review_version: Option<u64>,
+    tab: draft_picker::BuildTab,
+    manual: manual_special::Panel,
+    emergency: manual_special::native_emergency::Picker,
+    draft_picker: draft_picker::Picker,
     search: String,
     category: Option<&'static str>,
     plate: String,
@@ -459,14 +492,23 @@ impl ReplacePanel {
         save: &mut Save,
         car: &Car,
     ) -> Option<u64> {
+        self.show_bound(ui, save, car, None)
+    }
+
+    pub(in crate::garage) fn show_bound(
+        &mut self, ui: &mut egui::Ui, save: &mut Save, car: &Car, document: Option<u64>,
+    ) -> Option<u64> {
         let snapshot = (save.revision(), car.guid);
         if self.snapshot != Some(snapshot) {
             self.snapshot = Some(snapshot);
             self.confirmed_space = false;
+            self.draft_confirmation = false;
+            self.draft_review_version = None;
             self.target = Some(Inventory::parse(save).and_then(|inv| target(save, &inv, car)));
             self.selection = None;
             self.cargo = None;
             self.remove_unidentified = false;
+            self.tab = draft_picker::BuildTab::Ready;
             self.search.clear();
             self.category = None;
             self.message.clear();
@@ -496,14 +538,6 @@ impl ReplacePanel {
                 c.roots.len()
             ));
         }
-        if target.builds.is_empty() {
-            ui.label(if target.cargo.is_some() {
-                "No eligible replacement has the matching trunk for this cargo."
-            } else {
-                "No discovered, unowned replacement builds are available."
-            });
-            return None;
-        }
         if !target.unknown.is_empty() {
             ui.collapsing(
                 format!("{} unidentified direct attachments", target.unknown.len()),
@@ -518,6 +552,92 @@ impl ReplacePanel {
                 "Remove these attachments with this vehicle",
             );
         }
+        #[cfg(feature = "ui-capture")]
+        if std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() == Ok("Configurations") {
+            self.tab = draft_picker::BuildTab::Configuration;
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
+        let previous_tab = self.tab;
+        draft_picker::search_bar(ui, &mut self.search, &mut self.tab, document.is_some());
+        if previous_tab != self.tab {
+            self.draft_confirmation = false;
+            self.confirmed_space = false;
+            self.manual.clear_destination_confirmation();
+            self.emergency.reset_confirmation();
+            self.message.clear();
+        }
+        if self.tab == draft_picker::BuildTab::Emergency {
+            use manual_special::native_emergency::Outcome;
+            return match self.emergency.show_replace(
+                ui, save, car, target.space, &mut self.plate,
+                target.unknown.is_empty() || self.remove_unidentified,
+                target.cargo.as_ref().map(|cargo| cargo.item),
+                &self.search, &mut self.manual,
+            ) {
+                Outcome::Pending => None,
+                Outcome::Local => {
+                    self.tab = draft_picker::BuildTab::Local;
+                    self.search.clear();
+                    self.manual.clear_destination_confirmation();
+                    None
+                }
+                Outcome::Staged(guid) => Some(guid),
+            };
+        }
+        if self.tab == draft_picker::BuildTab::Local {
+            return self.manual.show_replace(ui, save, car, target.space, &mut self.plate,
+                target.unknown.is_empty() || self.remove_unidentified, &mut self.search);
+        }
+        if let Some(document) = document {
+            if self.tab == draft_picker::BuildTab::Configuration {
+                let mut replaced = None;
+                ui.push_id("compose-replace", |ui| {
+                    let location = draft_picker::Destination::Replace { space: target.space, guid: car.guid, key: car.key };
+                    self.draft_picker.show_filtered(ui, save, document, location, &mut self.search);
+                    let Some(draft) = self.draft_picker.prepared(save, document, location) else {
+                        self.draft_confirmation = false;
+                        self.draft_review_version = None;
+                        return;
+                    };
+                    let version = self.draft_picker.review_version();
+                    if self.draft_review_version != Some(version) {
+                        self.draft_confirmation = false;
+                        self.draft_review_version = Some(version);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("New plate");
+                        if ui.add(egui::TextEdit::singleline(&mut self.plate).desired_width(105.0).char_limit(12)).changed() {
+                            self.draft_confirmation = false;
+                        }
+                    });
+                    let cargo_ready = target.cargo.as_ref().is_none_or(|cargo| {
+                        let mount = (cargo.item, game_hash("slotid_trunk"));
+                        draft.recipe_view().children.iter().filter(|&&child| child == mount).count() == 1
+                    });
+                    if !cargo_ready { ui.label("Choose the matching trunk for the existing cargo."); }
+                    ui.checkbox(&mut self.draft_confirmation, format!("Replace {} in {} · spot {}", car.title,
+                        shop().properties[&target.space.property].title, target.space.index + 1));
+                    let ready = self.draft_confirmation && cargo_ready && plate_code(&self.plate).is_ok()
+                        && (target.unknown.is_empty() || self.remove_unidentified);
+                    if ui.add_enabled(ready, crate::studio_ui::primary("Replace with composed vehicle")).clicked() {
+                        match replace_bound_draft(save, Some(target.space), snapshot.0, car, document, draft, &self.plate, self.remove_unidentified) {
+                            Ok(guid) => replaced = Some(guid),
+                            Err(error) => self.message = error,
+                        }
+                    }
+                    if !self.message.is_empty() { ui.label(&self.message); }
+                });
+                return replaced;
+            }
+        }
+        if target.builds.is_empty() {
+            ui.label(if target.cargo.is_some() {
+                "No eligible replacement has the matching trunk for this cargo."
+            } else {
+                "No discovered, unowned replacement builds are available."
+            });
+            return None;
+        }
         let previous = self.selection;
         build_picker(
             ui,
@@ -526,6 +646,7 @@ impl ReplacePanel {
             &mut self.search,
             &mut self.category,
             &mut self.selection,
+            true,
         );
         if self.selection != previous {
             self.message.clear();
@@ -535,6 +656,10 @@ impl ReplacePanel {
             let mut confirm = false;
             crate::studio_ui::surface(13).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                if self.selection != previous {
+                    // Bring the preview up as soon as a car is picked.
+                    ui.scroll_to_cursor(Some(egui::Align::Center));
+                }
                 ui.weak("Replacement preview");
                 ui.heading(build.picker_label());
                 ui.label(format!("Replaces {} · {}", car.title, build.group()));
@@ -612,9 +737,43 @@ mod tests {
     fn sample() -> Save {
         Save::load(include_bytes!("../fixtures/garage-full.jsav")).unwrap()
     }
+    /// Length of a game-written slot: trailer end, a reserved NUL, 16-byte alignment.
+    pub(super) fn game_padded_len(bytes: &[u8]) -> usize {
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let count = word(8) + word(12);
+        let end = (0..count).map(|n| word(16 + 20 * n + 12) + word(16 + 20 * n + 16)).max().unwrap() + 4;
+        (end + 2).next_multiple_of(16)
+    }
+    #[test]
+    fn replacement_keeps_only_the_games_padding() {
+        let build = Build::Special(0);
+        let replaceable = |save: &Save| {
+            let (inv, cars) = garage(save).unwrap();
+            cars.into_iter()
+                .find(|car| target(save, &inv, car).is_ok_and(|t| t.builds.contains(&build)
+                    && t.cargo.is_none() && t.unknown.is_empty()))
+                .unwrap()
+        };
+        let plain = sample();
+        assert_eq!(plain.byte_len(), game_padded_len(&plain.bytes()));
+        assert_eq!(plain.game_aligned().unwrap().bytes(), plain.bytes());
+        // A large zero reserve, which game-written slots never keep, is dropped.
+        let mut padded_bytes = plain.bytes();
+        padded_bytes.resize(padded_bytes.len() + 4096, 0);
+        for mut save in [plain.clone(), Save::load(&padded_bytes).unwrap()] {
+            let car = replaceable(&save);
+            let revision = save.revision();
+            let guid = replace(&mut save, revision, &car, build, "VC1 001").unwrap();
+            let bytes = save.bytes();
+            assert_eq!(bytes.len(), game_padded_len(&bytes));
+            let reopened = Save::load(&bytes).unwrap();
+            assert!(garage(&reopened).unwrap().1.iter().any(|c| c.guid == guid && c.model == build.model()));
+        }
+    }
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn full_garage_specials_and_stock_replace_only_the_selected_car() {
-        let builds = (0..6).map(Build::Special).chain([Build::Stock(0xc189e231)]);
+        let builds = (0..legacy_specials().len()).map(Build::LegacySpecial).chain([Build::Stock(0xc189e231)]);
         let expected = &build_digests().replacement;
         assert_eq!(expected.len(), builds.clone().count());
         for (build, digest) in builds.zip(expected) {
@@ -625,7 +784,11 @@ mod tests {
             assert!(choices(&save, &before).unwrap().spaces.is_empty());
             let old = &cars[0];
             let revision = save.revision();
-            let guid = replace(&mut save, revision, old, build, "VC1 001").unwrap();
+            let guid = if matches!(build, Build::LegacySpecial(_)) {
+                replace_archived(&mut save, revision, old, build, "VC1 001").unwrap()
+            } else {
+                replace(&mut save, revision, old, build, "VC1 001").unwrap()
+            };
             digest.assert_save(&save, build.label());
             let (after, updated) = garage(&Save::load(&save.bytes()).unwrap()).unwrap();
             let new = updated.iter().find(|car| car.guid == guid).unwrap();
@@ -658,7 +821,7 @@ mod tests {
                     .all(|(id, content)| matches!(id, INV | VEH)
                         || save.section_bytes(id) == Some(content))
             );
-            assert!(save.byte_len() >= original.byte_len());
+            assert_eq!(save.byte_len(), game_padded_len(&save.bytes()));
         }
     }
     #[test]
@@ -740,6 +903,7 @@ mod tests {
         );
         assert_eq!(s.bytes(), snapshot);
     }
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn trunk_cargo_keeps_identity_nested_contents_and_fields_or_refuses_an_incompatible_build() {
         let mut s = sample();
@@ -802,18 +966,18 @@ mod tests {
         let duplicate_bytes = duplicate.bytes();
         let duplicate_rev = duplicate.revision();
         assert!(
-            replace(
+            replace_archived(
                 &mut duplicate,
                 duplicate_rev,
                 old,
-                Build::Special(2),
+                Build::LegacySpecial(2),
                 "VC1 001"
             )
             .unwrap_err()
             .contains("More than one trunk")
         );
         assert_eq!(duplicate.bytes(), duplicate_bytes);
-        let car = replace(&mut s, rev, old, Build::Special(2), "VC1 001").unwrap();
+        let car = replace_archived(&mut s, rev, old, Build::LegacySpecial(2), "VC1 001").unwrap();
         let (after, parked) = garage(&s).unwrap();
         let dest = after
             .rows
@@ -849,7 +1013,7 @@ mod tests {
         let mut draw = |panel: &mut ReplacePanel| {
             let out = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    assert!(panel.show(ui, &mut save, &car).is_none());
+                    assert!(panel.show_bound(ui, &mut save, &car, Some(11)).is_none());
                 });
             });
             out.shapes
@@ -861,10 +1025,21 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         draw(&mut panel);
-        panel.search = "tEmPesTa".into();
-        panel.selection = Some(Build::Special(2));
+        let native = Build::Special(0);
+        panel.search = native.label().to_ascii_uppercase();
+        panel.selection = Some(native);
         draw(&mut panel);
-        assert_eq!(panel.selection, Some(Build::Special(2)));
+        assert_eq!(panel.selection, Some(native));
+        panel.search = "ambulance2".into();
+        let labels = draw(&mut panel);
+        assert!(panel.selection.is_none());
+        assert!(labels.iter().any(|s| s.contains("Configurations · 1 model")));
+        assert!(labels.iter().any(|s| s.contains("Choose Configurations")));
+        panel.tab = draft_picker::BuildTab::Configuration;
+        let labels = draw(&mut panel);
+        assert!(labels.iter().any(|s| s.contains("Choose a vehicle")));
+        assert!(labels.iter().all(|s| !s.contains("Replace in draft")));
+        panel.tab = draft_picker::BuildTab::Ready;
         panel.search = "no such car".into();
         let labels = draw(&mut panel);
         assert!(panel.selection.is_none());
@@ -958,7 +1133,7 @@ use super::*;
 // Append these tests inside garage_replace.rs's existing tests module.
 const AMBIENT_PROPERTIES: [u32; 2] = [0x3a65_e599, 0x8239_8b06];
 
-fn ambient_fixture(property: u32) -> (Save, Space, [u64; 5]) {
+pub(super) fn ambient_fixture(property: u32) -> (Save, Space, [u64; 5]) {
     let mut save = Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
     let garage = &shop().properties[&property];
     assert!(garage.ambient_twin);
@@ -1181,3 +1356,261 @@ mod reservation_tests {
         }
     }
 }
+
+#[cfg(test)]
+fn legacy_source_replace(
+    save: &mut Save,
+    destination: Option<Space>,
+    revision: u64,
+    expected: &Car,
+    build: Build,
+    plate: &str,
+    remove_unidentified: bool,
+    cargo: Option<CargoChoice>,
+) -> Result<u64, String> {
+    if save.revision() != revision {
+        return Err("This preview belongs to an older draft. Select the vehicle again.".into());
+    }
+    let (inv, cars) = garage(save)?;
+    let car = cars
+        .iter()
+        .find(|c| {
+            c.guid == expected.guid
+                && c.key == expected.key
+                && c.model == expected.model
+                && c.record.raw == expected.record.raw
+        })
+        .ok_or("The selected vehicle changed after the preview.")?;
+    let target = target(save, &inv, car)?;
+    if destination != Some(target.space) {
+        return Err("Confirm the current garage and parking spot before replacing this car.".into());
+    }
+    if !target.unknown.is_empty() && !remove_unidentified {
+        return Err(format!(
+            "{} attached item(s) have no verified vehicle mount. Review them before replacing.",
+            target.unknown.len()
+        ));
+    }
+    let historical_fixture_admitted = matches!(build, Build::ExpandedStock(_) | Build::ExpandedSpecial(_))
+        && target.cargo.as_ref().is_none_or(|cargo| build.accepts_cargo(cargo.item));
+    if !target.builds.contains(&build) && !historical_fixture_admitted {
+        return Err("This replacement is unavailable for this slot.".into());
+    }
+    if let Some(required) = &target.cargo {
+        let recipe = build.recipe_for_cargo(cargo)?;
+        let mount = (required.item, game_hash("slotid_trunk"));
+        if recipe.children.iter().filter(|&&child| child == mount).count() != 1 {
+            return Err("Choose the matching trunk for the existing cargo.".into());
+        }
+    }
+    let mut staged = save.clone();
+    let temporarily_parked = target
+        .cargo
+        .as_ref()
+        .map(|c| c.roots.iter().map(|&g| (g, target.space.bay)).collect())
+        .unwrap_or_default();
+    update_inventory(&mut staged, &inv, &target.rows, &temporarily_parked)?;
+    remove_record(&mut staged, car)?;
+    let new_guid = legacy_source_add(&mut staged, target.space, build, plate, cargo)?;
+    let mut moved = HashMap::new();
+    if let Some(c) = &target.cargo {
+        let intermediate = Inventory::parse(&staged)?;
+        let mut trunks = intermediate
+            .rows
+            .values()
+            .filter(|r| r.parent == new_guid && r.slot == game_hash("slotid_trunk"));
+        let trunk = trunks
+            .next()
+            .filter(|r| r.list == 0 && r.item == c.item)
+            .ok_or("Replacement trunk did not match the original.")?;
+        if trunks.next().is_some() {
+            return Err("Replacement has ambiguous trunk storage.".into());
+        }
+        moved.extend(c.roots.iter().map(|&g| (g, trunk.guid)));
+        update_inventory(&mut staged, &intermediate, &HashSet::new(), &moved)?;
+    }
+    let (after, parked) = garage(&staged)?;
+    if !inv
+        .rows
+        .values()
+        .filter(|r| !target.rows.contains(&r.guid))
+        .all(|r| {
+            after.rows.get(&r.guid).is_some_and(|n| {
+                (n.parent, n.slot, n.item, n.list)
+                    == (
+                        *moved.get(&r.guid).unwrap_or(&r.parent),
+                        r.slot,
+                        r.item,
+                        r.list,
+                    )
+            })
+        })
+        || !cars.iter().filter(|c| c.guid != car.guid).all(|c| {
+            parked
+                .iter()
+                .any(|n| n.guid == c.guid && n.key == c.key && n.record.raw == c.record.raw)
+        })
+        || parked.len() != cars.len()
+    {
+        return Err("A surviving vehicle or inventory link changed. Replacement discarded.".into());
+    }
+    // Story slots written by the game end with only 16-byte NUL alignment after the
+    // trailer (six of six checked), so a shorter replacement makes a shorter slot.
+    *save = staged.game_aligned()?;
+    Ok(new_guid)
+}
+
+
+#[cfg(test)]
+pub(super) fn bridge_test_space(save: &Save, car: &Car) -> Space {
+    target(save, &Inventory::parse(save).unwrap(), car).unwrap().space
+}
+
+#[cfg(test)]
+pub(super) fn bridge_test_before(save: &mut Save, car: &Car, build: Build, plate: &str) -> Result<u64, String> {
+    let destination = bridge_test_space(save, car);
+    legacy_source_replace(save, Some(destination), save.revision(), car, build, plate, false, None)
+}
+
+#[cfg(test)]
+pub(super) fn bridge_donor_fixture() -> Save { ambient_tests::ambient_fixture(0x3a65_e599).0 }
+
+#[cfg(test)]
+#[test]
+fn expanded_stock_models_add_and_replace_without_changing_neighbors() {
+    let open = Save::load(include_bytes!("../fixtures/garage-story.jsav")).unwrap();
+    let full = Save::load(include_bytes!("../fixtures/garage-full.jsav")).unwrap();
+    let (inventory, _) = garage(&open).unwrap();
+    let space = choices(&open, &inventory).unwrap().spaces[0];
+    let mut counts = [0; 2];
+    let mut failed = Vec::new();
+    let all = std::env::var_os("CHECK_ALL_CONFIGS").is_some();
+    let choices: Vec<_> = if all {
+        (0..native_stock().len()).map(Build::NativeStock).collect()
+    } else {
+        stock_choices()
+            .models
+            .iter()
+            .filter_map(|(&model, recipe)| {
+                (!build_digests().stock.contains_key(&model) && !new_stock_base(recipe))
+                    .then_some(Build::Stock(model))
+            })
+            .collect()
+    };
+    let total = if all { 2106 } else { 72 };
+    assert_eq!(choices.len(), total);
+    let workers = if all { 4 } else { 1 };
+    std::thread::scope(|pool| {
+        let mut threads = vec![];
+        for chunk in choices.chunks(total.div_ceil(workers)) {
+            let (open, full) = (&open, &full);
+            threads.push(pool.spawn(move || {
+                let mut counts = [0usize; 2];
+                let mut failed = Vec::new();
+                for &build in chunk {
+                    let model = build.model();
+                    let recipe = build.recipe();
+                    for (i, original) in [open, full].into_iter().enumerate() {
+                        let mut save = original.clone();
+                        let (inv, cars) = garage(&save).unwrap();
+                        let result = if i == 0 {
+                            create_build_with_cargo(
+                                &mut save,
+                                space,
+                                build,
+                                "VC1 001",
+                                Some(CargoChoice::None),
+                            )
+                        } else {
+                            let dest = target(&save, &inv, &cars[0]).unwrap().space;
+                            let rev = save.revision();
+                            replace_at_destination(
+                                &mut save,
+                                Some(dest),
+                                rev,
+                                &cars[0],
+                                build,
+                                "VC1 001",
+                                false,
+                                Some(CargoChoice::None),
+                            )
+                        };
+                        let guid = match result {
+                            Ok(guid) => guid,
+                            Err(e) => {
+                                assert_eq!(save.bytes(), original.bytes());
+                                failed.push((recipe.title.clone(), i, e));
+                                continue;
+                            }
+                        };
+                        let reopened = Save::load(&save.bytes()).unwrap();
+                        let (_, after) = garage(&reopened).unwrap();
+                        let added = after.iter().find(|car| car.guid == guid).unwrap();
+                        assert_eq!(added.model, model);
+                        assert_eq!(added.record.plate(), "VC1  001");
+                        assert!(
+                            recipe
+                                .parts
+                                .iter()
+                                .copied()
+                                .filter(|&w| !is_fixed_plate_id(w))
+                                .eq(added.record.words())
+                        );
+                        assert_eq!(after.len(), cars.len() + 1 - i);
+                        for sibling in &cars[i..] {
+                            assert!(after.iter().any(|other| other.guid == sibling.guid
+                                && other.record.raw == sibling.record.raw));
+                        }
+                        counts[i] += 1;
+                    }
+                }
+                (counts, failed)
+            }));
+        }
+        for thread in threads {
+            let (done, failures) = thread.join().unwrap();
+            counts[0] += done[0];
+            counts[1] += done[1];
+            failed.extend(failures);
+        }
+    });
+    assert_eq!(counts, [total, total], "{failed:?}");
+    println!("Verified {} adds and {} replacements", counts[0], counts[1]);
+}
+
+#[cfg(test)]
+fn replace_archived(save: &mut Save, revision: u64, car: &Car, build: Build, plate: &str) -> Result<u64, String> {
+    let (inventory, _) = garage(save)?;
+    let target = target(save, &inventory, car)?;
+    let manual = manual_special::archived_recipe(build);
+    replace_with_manual(save, Some(target.space), revision, car, &manual, plate, false)
+}
+
+#[cfg(test)]
+#[test]
+fn native_emergency_tab_is_reachable_in_replace() {
+    let mut save = Save::load(include_bytes!("../fixtures/garage-full.jsav")).unwrap();
+    let (_, cars) = garage(&save).unwrap();
+    let selected = &cars[0];
+    let mut panel = ReplacePanel::default();
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            assert!(panel.show(ui, &mut save, selected).is_none());
+        });
+    });
+    panel.tab = draft_picker::BuildTab::Emergency;
+    let output = ctx.run(egui::RawInput::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            assert!(panel.show(ui, &mut save, selected).is_none());
+        });
+    });
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape,egui::epaint::Shape::Text(text)
+            if text.galley.text().contains("Choose a native police configuration"))
+    }));
+}
+
+#[cfg(test)]
+#[path = "garage_mount_diff_tests.rs"]
+mod mount_diff_tests;

@@ -4,14 +4,10 @@ use super::*;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-struct Recipes {
-    suffixes: Vec<String>,
-    pairs: HashMap<u32, HashSet<(u32, u32)>>,
-}
-#[derive(Deserialize)]
 struct Shop {
     mounts: HashMap<String, String>,
-    parts: Vec<String>,
+    names: Vec<String>,
+    items: Vec<u32>,
 }
 #[derive(Deserialize)]
 struct EquipmentNames {
@@ -48,54 +44,40 @@ pub(super) fn record_word_name(word: u32) -> Option<&'static str> {
     verified_equipment_names().1.get(&word).map(String::as_str)
 }
 
+/// Parts a paint preset must leave alone. Rust and wear overlays may change.
+pub(super) fn physical_part(word: u32) -> bool {
+    // An exhaust power mod with a typed native slot but no recovered name.
+    word == 0xc39c5a1d || record_word_name(word).is_some_and(|name| !name.ends_with("_overlay"))
+}
+
 struct Data {
-    recipes: Recipes,
     suffixes: Vec<String>,
-    donor_slots: HashMap<u32, HashSet<u32>>,
-    donor_items: HashSet<u32>,
-    part_names: HashMap<u32, (u32, String)>,
+    parts: HashMap<u32, Option<String>>,
 }
 fn data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(|| {
-        let recipes: Recipes =
-            serde_json::from_str(include_str!("../assets/garage-equipment-identity.json"))
-                .expect("vehicle recipes");
-        // Public slot/category hashes: six.mics.dev/vehicle-mods, 1.0.2.1;
-        // global name index f58d100 (NotHGM/gta6-hash-database). Verify both
-        // the independently listed shop hash and the full model-specific mount.
+        // Vehicle mod items from the LeonidaPedia shop catalogue, 1.0.2.1, plus
+        // native mount groups. Trunks and registration keep their exact rules.
+        // Earlier slot research: six.mics.dev/vehicle-mods and the name index
+        // f58d100 (NotHGM/gta6-hash-database).
         let shop: Shop = serde_json::from_str(include_str!("../assets/garage-shop-mounts.json"))
             .expect("shop mounts");
-        let mut suffixes = recipes.suffixes.clone();
+        let mut suffixes = Vec::new();
         for (s, h) in shop.mounts {
             assert_eq!(Some(game_hash(&s)), u32::from_str_radix(&h, 16).ok());
             suffixes.push(s);
         }
         suffixes.sort_unstable();
         suffixes.dedup();
-        let mut donor_slots = HashMap::new();
-        let mut donor_items = HashSet::new();
-        for (&model, rows) in &recipes.pairs {
-            let mut slots = HashSet::new();
-            for &(i, s) in rows {
-                if s != game_hash("slotid_trunk") && s != game_hash("slotid_registration") {
-                    slots.insert(s);
-                    donor_items.insert(i);
-                }
-            }
-            donor_slots.insert(model, slots);
+        let mut parts: HashMap<_, _> = shop.items.into_iter().map(|item| (item, None)).collect();
+        for name in shop.names {
+            let item = game_hash(&format!("vehiclemod_{name}"));
+            assert!(parts.insert(item, Some(name)).is_none());
         }
-        let part_names = shop
-            .parts
-            .into_iter()
-            .map(|n| (game_hash(&format!("vehiclemod_{n}")), (game_hash(&n), n)))
-            .collect();
         Data {
-            recipes,
             suffixes,
-            donor_slots,
-            donor_items,
-            part_names,
+            parts,
         }
     })
 }
@@ -108,11 +90,10 @@ pub(super) fn trunk(item: u32, slot: u32) -> Option<u8> {
         .find(|n| item == game_hash(&format!("vehicle_trunk_storage_{n}")))
 }
 pub(super) struct Classifier {
-    model: u32,
     names: HashMap<u32, &'static str>,
 }
 impl Classifier {
-    pub(super) fn new(model: u32, name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let names = data()
             .suffixes
             .iter()
@@ -123,9 +104,10 @@ impl Classifier {
                 )
             })
             .collect();
-        Self { model, names }
+        Self { names }
     }
-    pub(super) fn classify(&self, item: u32, slot: u32, words: &[u32]) -> Option<String> {
+    /// Name a direct child that belongs to the car. Replacing the car removes it.
+    pub(super) fn classify(&self, item: u32, slot: u32) -> Option<String> {
         let d = data();
         if let Some(size) = trunk(item, slot) {
             return Some(format!("Trunk · size {size}"));
@@ -136,34 +118,9 @@ impl Classifier {
         if let Some(s) = self.names.get(&slot) {
             return Some(format!("{} · model mount", s.replace('_', " ")));
         }
-        if d.recipes
-            .pairs
-            .get(&self.model)
-            .is_some_and(|r| r.contains(&(item, slot)))
-        {
-            return Some("Vehicle fitting · recipe matches item and mount".into());
-        }
-        if d.donor_slots
-            .get(&self.model)
-            .is_some_and(|r| r.contains(&slot))
-        {
-            return Some("Vehicle fitting · mount documented on this model".into());
-        }
-        if let Some((word, name)) = d.part_names.get(&item)
-            && words.contains(word)
-        {
-            return Some(format!(
-                "{} · part in vehicle record",
-                name.replace('_', " ")
-            ));
-        }
-        None
-    }
-    pub(super) fn inspect(&self, item: u32, slot: u32, words: &[u32]) -> Option<String> {
-        self.classify(item, slot, words).or_else(|| {
-            data().donor_items.contains(&item).then(|| {
-                "Item also appears in a vehicle recipe · unverified mount, protected".into()
-            })
+        d.parts.get(&item).map(|name| match name {
+            Some(name) => format!("{} · vehicle part", name.replace('_', " ")),
+            None => "Vehicle part".into(),
         })
     }
 }
@@ -171,34 +128,71 @@ impl Classifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The roof finish sold as "Large Forged Dry Carbon" (game item BD1B72CD). Its record
+    /// word name must also give the item ID through the vehiclemod_ rule; a string that
+    /// only matches the word is a collision.
     #[test]
-    fn verified_names_do_not_authorize_equipment_removal() {
+    fn roof_finish_word_name_matches_its_game_item() {
+        let name = record_word_name(0xdbecb8e7).unwrap();
+        assert_eq!(game_hash(name), 0xdbecb8e7);
+        assert_eq!(game_hash(&format!("vehiclemod_{name}")), 0xbd1b72cd);
+        assert!(physical_part(0xdbecb8e7));
+        assert_ne!(game_hash("vehiclemod_con_huntau_acwo_01"), 0xbd1b72cd);
+    }
+
+    #[test]
+    fn known_parts_are_recognized_in_any_mount() {
         assert_eq!(
             attached_item_name(0xa66daf14),
             Some("vehiclemod_towing_front_histr_02e")
         );
-        assert_eq!(record_word_name(0xc39c5a1d), Some("power_mod_exhaust_2"));
-        let on_elegy = Classifier::new(game_hash("elegy"), "elegy");
-        assert!(on_elegy.classify(0xa66daf14, 0xdeadbeef, &[]).is_none());
+        let (&word, name) = verified_equipment_names().1.iter().next().unwrap();
+        assert_eq!(record_word_name(word), Some(name.as_str()));
+        assert!(physical_part(0xc39c5a1d));
+        assert!(physical_part(game_hash("cmn_stwheel_street_09")));
+        assert!(record_word_name(game_hash("trotter_rusty_light_overlay")).is_some());
+        assert!(!physical_part(game_hash("trotter_rusty_light_overlay")));
+        let on_elegy = Classifier::new("elegy");
+        assert_eq!(
+            on_elegy.classify(0xa66daf14, 0xdeadbeef).as_deref(),
+            Some("towing front histr 02e · vehicle part")
+        );
+        let on_manana = Classifier::new("manana");
+        assert!(on_manana.classify(0x0656b16a, 0xdeadbeef).is_some());
+        assert!(on_manana.classify(0xdeadbeef, 0xdeadbeef).is_none());
     }
     #[test]
-    fn a_familiar_item_in_an_unverified_mount_is_inspectable_only() {
-        let on_manana = Classifier::new(game_hash("manana"), "manana");
-        assert!(
-            on_manana
-                .inspect(0x0656b16a, 0x47191c0d, &[])
-                .unwrap()
-                .contains("protected")
-        );
-        assert!(on_manana.classify(0x0656b16a, 0x47191c0d, &[]).is_none());
-        assert!(on_manana.inspect(0xdeadbeef, 0x47191c0d, &[]).is_none());
-        let on_bison = Classifier::new(game_hash("bison1800"), "bison1800");
-        assert!(
-            on_bison
-                .classify(0xdeadbeef, 0xe4be91c7, &[])
-                .unwrap()
-                .contains("wheel layouts")
-        );
-        assert!(on_manana.classify(0xdeadbeef, 0xe4be91c7, &[]).is_none());
+    fn trunks_and_registration_need_their_own_mount() {
+        let on_elegy = Classifier::new("elegy");
+        for size in [2, 4, 6, 10] {
+            let item = game_hash(&format!("vehicle_trunk_storage_{size}"));
+            assert!(on_elegy.classify(item, game_hash("slotid_trunk")).is_some());
+            assert!(on_elegy.classify(item, 0xdeadbeef).is_none());
+        }
+        assert!(on_elegy.classify(0x1b0f3a0e, game_hash("slotid_registration")).is_some());
+        assert!(on_elegy.classify(0x1b0f3a0e, 0xdeadbeef).is_none());
+        assert!(on_elegy.classify(0xdeadbeef, game_hash("slotid_trunk")).is_none());
+    }
+    #[test]
+    fn model_mounts_stay_on_their_model() {
+        let on_bison = Classifier::new("bison1800");
+        assert!(on_bison.classify(0xdeadbeef, 0xe4be91c7).unwrap().contains("wheel layouts"));
+        let on_manana = Classifier::new("manana");
+        assert!(on_manana.classify(0xdeadbeef, 0xe4be91c7).is_none());
+    }
+    #[test]
+    fn name_tables_label_parts_but_never_authorize_removal() {
+        // Named items are recognized only because they are shop vehicle parts. Record-word
+        // names are labels for packed parts and never make an inventory child removable.
+        let (items, words) = verified_equipment_names();
+        assert!(items.keys().all(|item| data().parts.contains_key(item)));
+        let on_elegy = Classifier::new("elegy");
+        let unlisted = game_hash("mount_name_table_unlisted_slot");
+        let mut checked = 0;
+        for word in words.keys().filter(|word| !data().parts.contains_key(word)) {
+            assert!(on_elegy.classify(*word, unlisted).is_none(), "{word:08x}");
+            checked += 1;
+        }
+        assert!(checked > 2000);
     }
 }

@@ -39,11 +39,7 @@ impl Browser {
             if ui.button("Reset filters").clicked() {
                 *self = Self::default();
             }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .desired_width(210.)
-                    .hint_text("Wearer, style or item ID"),
-            );
+            crate::studio_ui::search_field(ui, &mut self.query, "Wearer, style or item ID", 260.);
         });
         ui.horizontal_wrapped(|ui| {
             menu(ui, "jewelry-type")
@@ -91,8 +87,7 @@ impl Browser {
         );
         for index in range {
             let r = rows[index];
-            ui.push_id((r.piece.garment, r.piece.state), |ui| {
-                ui.separator();
+            ui.push_id((r.piece.garment, r.piece.state), |ui| crate::studio_ui::item_card(ui, |ui| {
                 if r.body != view.owner {
                     ui.colored_label(
                         crate::studio_ui::PINK,
@@ -116,7 +111,7 @@ impl Browser {
                         "{}\n{}  ·  {:08X}",
                         r.wearers, r.model, r.piece.garment
                     ));
-            });
+            }));
         }
     }
 }

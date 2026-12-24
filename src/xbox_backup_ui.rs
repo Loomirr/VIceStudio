@@ -1,9 +1,8 @@
 use crate::{
-    studio_ui,
     xbox_asav::StorySlot,
     xbox_backup::{self, SlotDifference, Summary, VerifiedSlot},
 };
-use chrono::{Local, TimeZone, Utc};
+use chrono::Local;
 use eframe::egui;
 use std::{
     path::PathBuf,
@@ -13,8 +12,13 @@ use std::{
 #[cfg(windows)]
 #[path="xbox_desk.rs"]
 mod desk;
+#[cfg(windows)]
+#[path="xbox_transfer_view.rs"]
+mod view;
 
 enum Report {
+    #[cfg(windows)]
+    CloudReady(PathBuf, std::sync::Arc<xbox_backup::Download>),
     #[cfg(windows)]
     Download(std::sync::Arc<xbox_backup::Download>),
     #[cfg(windows)]
@@ -30,6 +34,10 @@ type JobResult = Result<Report, String>;
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    #[cfg(windows)]
+    cloud_batch: Option<PathBuf>,
+    #[cfg(windows)]
+    cloud_progress: std::sync::Arc<std::sync::Mutex<String>>,
     source: Option<PathBuf>,
     archive: Option<PathBuf>,
     result: Option<JobResult>,
@@ -66,87 +74,268 @@ enum ConversionAction {
     RecoverPc,
 }
 
-#[cfg(windows)]
-impl Conversion {
-    fn show(&mut self, ui: &mut egui::Ui) -> Option<ConversionAction> {
-        let mut action = None;
-        egui::CollapsingHeader::new("Local story conversion").default_open(false).show(ui, |ui| {
-            ui.weak("Select a PC ZIP to list slots. Choose ASAV parameters to export or rebuild a copy.");
-            if ui.button("Choose ASAV parameters…").clicked() {
-                self.parameters = rfd::FileDialog::new()
-                    .add_filter("ASAV parameters", &["json", "py", "txt"]).pick_file().or(self.parameters.take());
+impl Panel {
+    #[cfg(windows)]
+    fn local_model(&self) -> view::LocalModel {
+        let pc = &self.conversion;
+        let pc_ready = pc.parameters.is_some() && pc.selected_pc.is_some();
+        let xbox_ready = pc.parameters.is_some() && pc.xbox.is_some();
+        let result = match &self.result {
+            Some(Ok(Report::Files(message, summary))) => Some(view::LocalResult::Summary {
+                message: crate::privacy::message(message).to_owned(),
+                files: summary.files,
+                slots: summary.slots.iter().map(|s| (view::slot_title(&s.name, s.autosave).to_owned(), format!("{} · {}", s.mission, view::slot_details(s.when, s.percent)))).collect(),
+            }),
+            Some(Ok(Report::OpenedBackup(summary, _))) => Some(view::LocalResult::Summary {
+                message: "Backup verified.".into(),
+                files: summary.files,
+                slots: summary.slots.iter().map(|s| (view::slot_title(&s.name, s.autosave).to_owned(), format!("{} · {}", s.mission, view::slot_details(s.when, s.percent)))).collect(),
+            }),
+            Some(Ok(Report::Comparison(rows))) => Some(view::LocalResult::Comparison(rows.iter().map(|row| match row {
+                SlotDifference::Same(s) => format!("{} · Identical", s.name),
+                SlotDifference::Changed { backup, .. } => format!("{} · Different bytes", backup.name),
+                SlotDifference::BackupOnly(s) => format!("{} · Only in backup", s.name),
+                SlotDifference::CurrentOnly(s) => format!("{} · Only in folder", s.name),
+            }).collect())),
+            Some(Err(message)) => Some(view::LocalResult::Error(crate::privacy::message(message).to_owned())),
+            _ => None,
+        };
+        view::LocalModel {
+            busy: self.worker.is_some(),
+            source: self.source.as_ref().map(|p| crate::privacy::path(p)),
+            archive: self.archive.as_ref().map(|p| crate::privacy::path(p)),
+            parameters: pc.parameters.is_some(),
+            pc_zip: pc.pc_zip.as_ref().map(|p| crate::privacy::path(p)),
+            pc_slots: pc.pc_slots.0.iter().map(|s| (format!("{} · {} · {:.2}%", s.name, s.mission, s.percent), pc.selected_pc.as_ref()==Some(s))).collect(),
+            pc_error: (!pc.pc_slots.1.is_empty()).then(|| crate::privacy::message(&pc.pc_slots.1).to_owned()),
+            xbox_slot: pc.xbox.as_ref().map(|s| format!("{} · {}", crate::privacy::path(&s.folder), s.info.name)),
+            ps5_zip: pc.ps5.as_ref().map(|p| crate::privacy::path(p)),
+            pc_ready,
+            recover_pc: pc_ready && pc.selected_pc.as_ref().is_some_and(|s| s.autosave),
+            xbox_ready,
+            both_ready: xbox_ready && pc.ps5.is_some(),
+            result,
+        }
+    }
+
+    #[cfg(windows)]
+    fn local_action(&mut self, ctx: &egui::Context, action: view::LocalAction) {
+        use view::LocalAction as A;
+        match action {
+            A::Parameters => {
+                self.conversion.parameters = rfd::FileDialog::new().add_filter("ASAV parameters", &["json", "py", "txt"]).pick_file().or(self.conversion.parameters.take());
             }
-            if self.parameters.is_none() && let Some(local)=std::env::current_exe().ok().and_then(|p|p.parent().map(|d|d.join("Local/ASAV-reference.txt"))) && local.is_file() && ui.button("Use local ASAV reference").clicked(){
-                self.parameters=Some(local);
+            A::PcZip => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("PC port save ZIP", &["zip"]).pick_file() {
+                    self.conversion.pc_zip = Some(path.clone());
+                    self.conversion.selected_pc = None;
+                    self.conversion.pc_slots = match crate::pc_port::list(&path) {
+                        Ok(rows) => {
+                            if rows.len()==1 { self.conversion.selected_pc = Some(rows[0].clone()); }
+                            ResultSlots(rows, String::new())
+                        }
+                        Err(e) => ResultSlots(vec![], e),
+                    };
+                }
             }
-            if self.parameters.is_some() {
-                ui.weak("ASAV parameter file selected");
+            A::PcSlot(index) => self.conversion.selected_pc = self.conversion.pc_slots.0.get(index).cloned(),
+            A::ExtractPc => self.start_conversion(ctx, ConversionAction::ExtractPc),
+            A::RebuildPc => self.start_conversion(ctx, ConversionAction::RebuildPc),
+            A::RecoverPc => self.start_conversion(ctx, ConversionAction::RecoverPc),
+            A::XboxSlot => {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    self.conversion.xbox = None;
+                    self.start_conversion(ctx, ConversionAction::SelectXbox(folder));
+                }
             }
-            ui.separator();
-            ui.strong("PC port • VIctory ZIP");
-            if ui.button("Choose a PC port save ZIP…").clicked() && let Some(path)=rfd::FileDialog::new().add_filter("PC port save ZIP",&["zip"]).pick_file(){
-                self.pc_zip=Some(path.clone());self.selected_pc=None;
-                self.pc_slots=match crate::pc_port::list(&path){
-                    Ok(rows)=>{if rows.len()==1{self.selected_pc=Some(rows[0].clone());}ResultSlots(rows,String::new())},
-                    Err(e)=>ResultSlots(vec![],e),
-                };
+            A::Ps5Zip => self.conversion.ps5 = rfd::FileDialog::new().add_filter("Readable PS5 export", &["zip"]).pick_file().or(self.conversion.ps5.take()),
+            A::DecodeXbox => self.start_conversion(ctx, ConversionAction::DecodeXbox),
+            A::EditXbox => self.start_conversion(ctx, ConversionAction::EditXbox),
+            A::PrepareXbox => self.start_conversion(ctx, ConversionAction::PrepareXbox),
+            A::PreparePs5 => self.start_conversion(ctx, ConversionAction::PreparePs5),
+            A::Source => {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    self.source = Some(folder.clone());
+                    self.cloud_batch = None;
+                    self.start(ctx, "Checking source files…", move || {
+                        xbox_backup::inspect(&folder).map(|summary| Report::Files("Source files checked.".into(), summary)).map_err(|e| e.to_string())
+                    });
+                }
             }
-            if let Some(zip)=&self.pc_zip {ui.weak(crate::privacy::path(zip));}
-            if !self.pc_slots.1.is_empty(){ui.label(crate::privacy::message(&self.pc_slots.1));}
-            for slot in &self.pc_slots.0{
-                ui.selectable_value(&mut self.selected_pc,Some(slot.clone()),format!("{} · {} · {:.2}%",slot.name,slot.mission,slot.percent));
-            }
-            let pc_ready=self.parameters.is_some() && self.selected_pc.is_some();
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(pc_ready,egui::Button::new("Export PC slot as JSAV…")).clicked(){action=Some(ConversionAction::ExtractPc);}
-                if ui.add_enabled(pc_ready,egui::Button::new("Rebuild PC ZIP from edited JSAV…")).clicked(){action=Some(ConversionAction::RebuildPc);}
-                if ui.add_enabled(pc_ready && self.selected_pc.as_ref().is_some_and(|s|s.autosave),egui::Button::new("Copy autosave to free manual slot…")).clicked(){action=Some(ConversionAction::RecoverPc);}
-            });
-            ui.weak("Importing a PC ZIP can replace the entire save set. Back up the current profile first.");
-            ui.separator();
-            if ui.button("Choose an Xbox slot folder…").clicked()
-                && let Some(folder) = rfd::FileDialog::new().pick_folder()
-            {
-                self.xbox = None;
-                action = Some(ConversionAction::SelectXbox(folder));
-            }
-            if let Some(selected) = &self.xbox {
-                ui.weak(crate::privacy::path(&selected.folder));
-                ui.horizontal_wrapped(|ui| slot_row(ui, &selected.info));
-            }
-            if ui.button("Choose a PS5 slot ZIP…").clicked() {
-                self.ps5 = rfd::FileDialog::new().add_filter("Readable PS5 export", &["zip"])
-                    .pick_file().or(self.ps5.take());
-            }
-            if let Some(zip) = &self.ps5 {
-                ui.weak(crate::privacy::path(&zip));
-            }
-            let xbox_ready = self.parameters.is_some() && self.xbox.is_some();
-            let both_ready = xbox_ready && self.ps5.is_some();
-            ui.horizontal_wrapped(|ui| {
-                for (enabled, label, command) in [
-                    (xbox_ready, "Export readable Xbox slot…", ConversionAction::DecodeXbox),
-                    (xbox_ready, "Write edited Xbox copy…", ConversionAction::EditXbox),
-                    (both_ready, "Prepare PS5 → Xbox…", ConversionAction::PrepareXbox),
-                    (both_ready, "Prepare Xbox → PS5…", ConversionAction::PreparePs5),
-                ] {
-                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                        action = Some(command);
+            A::Backup => {
+                if let Some(folder) = self.source.clone() {
+                    let suggested = format!("VIce-Xbox-{}.zip", Local::now().format("%Y%m%d-%H%M%S"));
+                    if let Some(output) = rfd::FileDialog::new().add_filter("ZIP backup", &["zip"]).set_file_name(suggested).save_file() {
+                        self.start(ctx, "Writing and verifying backup…", move || {
+                            xbox_backup::backup(&folder, &output).map(|summary| Report::Files(format!("Backup verified. {}", output.display()), summary)).map_err(|e| e.to_string())
+                        });
                     }
                 }
-            });
-        });
-        action
+            }
+            A::Archive => {
+                if let Some(path) = rfd::FileDialog::new().add_filter("ZIP backup", &["zip"]).pick_file() {
+                    self.archive = Some(path.clone());
+                    self.start(ctx, "Verifying backup…", move || {
+                        xbox_backup::verify(&path).map(|(summary, slots)| Report::OpenedBackup(summary, slots)).map_err(|e| e.to_string())
+                    });
+                }
+            }
+            A::Compare => {
+                if let (Some(path), Some(folder)) = (self.archive.clone(), self.source.clone()) {
+                    self.start(ctx, "Comparing verified story slots…", move || {
+                        xbox_backup::compare(&path, &folder).map(Report::Comparison).map_err(|e| e.to_string())
+                    });
+                }
+            }
+            A::Restore => {
+                if let Some(path) = self.archive.clone()
+                    && let Some(parent) = rfd::FileDialog::new().set_title("Choose where to put the restored Xbox folder").pick_folder() {
+                    self.start(ctx, "Restoring and verifying files…", move || {
+                        xbox_backup::restore(&path, &parent).map(|(folder, summary)| Report::Files(format!("Restored and verified. {}", folder.display()), summary)).map_err(|e| e.to_string())
+                    });
+                }
+            }
+            A::RecoverSlot(index) => {
+                if let (Some(Ok(Report::OpenedBackup(_, slots))), Some(path)) = (&self.result, self.archive.clone())
+                    && let Some(slot) = slots.get(index).cloned()
+                    && let Some(parent) = rfd::FileDialog::new().set_title("Choose where to recover the selected Xbox story slot").pick_folder() {
+                    self.start(ctx, "Recovering the selected slot…", move || {
+                        xbox_backup::recover_slot(&path, &parent, &slot).map(|(folder, summary)| Report::Files(format!("Story slot recovered. {}", folder.display()), summary)).map_err(|e| e.to_string())
+                    });
+                }
+            }
+        }
     }
-}
 
-impl Panel {
+    #[cfg(windows)]
+    fn transfer_model(&self) -> view::Model {
+        let current = self.desk.current.as_ref();
+        let slots = current.map(|download| download.summary.slots.iter().map(|slot| view::Slot {
+            name: slot.name.clone(),
+            mission: slot.mission.clone(),
+            when: slot.when,
+            percent: slot.percent,
+            autosave: slot.autosave,
+            edited: self.desk.edited.contains(&slot.name),
+            selected: self.desk.selected.contains(&slot.name),
+        }).collect()).unwrap_or_default();
+        view::Model {
+            busy: self.worker.is_some(),
+            can_send: self.cloud_batch.is_some() && self.desk.prepared_path().is_some(),
+            download_path: self.cloud_batch.as_ref().map(|p| crate::privacy::path(p)),
+            has_story: current.is_some(),
+            needs_parameters: current.is_some() && self.conversion.parameters.is_none(),
+            ready: !self.desk.edited.is_empty(),
+            selected_count: self.desk.selected.len(),
+            story_path: current.map(|d| crate::privacy::path(d.path())),
+            notice: (!self.desk.notice.is_empty()).then(|| crate::privacy::message(&self.desk.notice).to_owned()),
+            error: self.result.as_ref().and_then(|r| r.as_ref().err()).map(|e| crate::privacy::message(e).to_owned()),
+            worker_label: self.worker.as_ref().map(|(label, _)| *label),
+            worker_progress: self.cloud_progress.lock().ok().and_then(|line| (!line.is_empty()).then(|| line.clone())),
+            slots,
+        }
+    }
+
+    #[cfg(windows)]
+    fn transfer_action(&mut self, ctx: &egui::Context, action: view::Action) {
+        use crate::{session::Source, xbox_asav::codec::Parameters, xbox_conversion::ReturnSlot};
+        match action {
+            view::Action::Download => self.download_from_xbox(ctx),
+            view::Action::Send => self.send_to_xbox(ctx),
+            view::Action::OpenLocal => {
+                if let Some(root) = rfd::FileDialog::new().set_title("Choose a folder of Xbox story saves").pick_folder() {
+                    self.source = None;
+                    self.cloud_batch = None;
+                    self.desk = desk::Desk::default();
+                    self.start(ctx, "Verifying the Xbox story folder…", move || {
+                        xbox_backup::Download::open(root).map(|d| Report::Download(std::sync::Arc::new(d))).map_err(|e| e.to_string())
+                    });
+                }
+            }
+            view::Action::OpenBackups => {
+                if let Some(folder) = self.desk.current.as_ref().and_then(|d| d.path().parent())
+                    && std::process::Command::new("explorer.exe").arg(folder).spawn().is_err() {
+                    self.desk.notice = "Couldn't open the backup folder.".into();
+                }
+            }
+            view::Action::SelectEdited => self.desk.selected = self.desk.edited.clone(),
+            view::Action::SelectAll => {
+                if let Some(d) = &self.desk.current {
+                    self.desk.selected = d.summary.slots.iter().map(|s| s.name.clone()).collect();
+                }
+            }
+            view::Action::ClearSelection => self.desk.selected.clear(),
+            view::Action::SelectSlot(index, picked) => {
+                if let Some(slot) = self.desk.current.as_ref().and_then(|d| d.summary.slots.get(index)) {
+                    if picked { self.desk.selected.insert(slot.name.clone()); }
+                    else { self.desk.selected.remove(&slot.name); }
+                }
+            }
+            view::Action::Edit(index) => {
+                let Some(download) = self.desk.current.clone() else { return };
+                let local = std::env::current_exe().ok().map(|exe| exe.with_file_name("Local").join("ASAV-reference.txt")).filter(|p| p.is_file());
+                let Some(file) = self.conversion.parameters.clone().or(local).or_else(|| {
+                    rfd::FileDialog::new().set_title("Select the ASAV parameter file · read as data only").add_filter("ASAV parameters",&["py","txt","json"]).pick_file()
+                }) else { return };
+                self.conversion.parameters = Some(file.clone());
+                self.start(ctx, "Opening the selected Xbox slot…", move || {
+                    let parameters = Parameters::read(&file)?;
+                    let source = Source::xbox(ReturnSlot { download, index, parameters })?;
+                    Ok(Report::Edit(Box::new(source)))
+                });
+            }
+            view::Action::CopyPath(index) => {
+                if let Some(download) = &self.desk.current
+                    && let Some(slot) = download.summary.slots.get(index) {
+                    self.desk.notice = match download.recheck() {
+                        Ok(()) => {
+                            ctx.copy_text(download.path().join(&slot.name).join("Save Game Data").display().to_string());
+                            format!("{} copied. Paste into the file picker for this slot.", slot.name)
+                        }
+                        Err(e) => e.to_string(),
+                    };
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn download_from_xbox(&mut self, ctx: &egui::Context) {
+        self.cloud_batch = None;
+        self.desk = desk::Desk::default();
+        self.start(ctx, "Downloading and verifying Xbox saves…", || {
+            let batch = crate::xbox_cloud::with_xbox(crate::xbox_cloud::download).map_err(|e| e.to_string())?;
+            let local = crate::xbox_cloud_bridge::localize(&batch).map_err(|e| e.to_string())?;
+            let download = xbox_backup::Download::open(local).map_err(|e| e.to_string())?;
+            Ok(Report::CloudReady(batch, std::sync::Arc::new(download)))
+        });
+    }
+
+    #[cfg(windows)]
+    fn send_to_xbox(&mut self, ctx: &egui::Context) {
+        let (Some(batch), Some(edited)) = (self.cloud_batch.clone(), self.desk.prepared_path().map(PathBuf::from)) else { return };
+        let progress = self.cloud_progress.clone();
+        self.start(ctx, "Sending and verifying Xbox saves…", move || {
+            let data = crate::xbox_cloud::data_dir().map_err(|e| e.to_string())?;
+            let dest = data.join("transfers").join(format!("prepared-{}", chrono::Utc::now().timestamp_micros()));
+            let staged = crate::xbox_cloud_bridge::stage(&batch, &edited, &dest).map_err(|e| e.to_string())?;
+            let fresh = crate::xbox_cloud::with_xbox(|storage, data| crate::xbox_cloud::send(storage, data, &staged, &mut |stage| {
+                if let Ok(mut line) = progress.lock() { *line = stage.into(); }
+            })).map_err(|e| e.to_string())?;
+            let local = crate::xbox_cloud_bridge::localize(&fresh).map_err(|e| e.to_string())?;
+            let download = xbox_backup::Download::open(local).map_err(|e| e.to_string())?;
+            Ok(Report::CloudReady(fresh, std::sync::Arc::new(download)))
+        });
+    }
+
     fn start(
         &mut self,
         ctx: &egui::Context,
         label: &'static str,
         job: impl FnOnce() -> JobResult + Send + 'static,
     ) {
+        #[cfg(windows)]
+        if let Ok(mut line) = self.cloud_progress.lock() { line.clear(); }
         let (send, receive) = mpsc::channel();
         let app = ctx.clone();
         match std::thread::Builder::new()
@@ -169,6 +358,14 @@ impl Panel {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui) {
         if let Some((_, receive)) = self.worker.as_ref() {
             match receive.try_recv() {
+                #[cfg(windows)]
+                Ok(Ok(Report::CloudReady(batch, download))) => {
+                    self.worker = None;
+                    self.cloud_batch = Some(batch);
+                    self.source = Some(download.path().to_owned());
+                    self.desk = desk::Desk::new(download);
+                    self.result = None;
+                }
                 #[cfg(windows)]
                 Ok(Ok(Report::Download(download))) => {
                     self.worker = None;
@@ -202,131 +399,17 @@ impl Panel {
             }
         }
 
-        ui.colored_label(
-            crate::studio_ui::ICE,
-            "VIce edits local copies. Save Garage handles Xbox cloud downloads and sends.",
-        );
-        ui.add_space(12.0);
-        ui.add_enabled_ui(self.worker.is_none(), |ui| {
-            #[cfg(windows)]
-            self.xbox_workflow(ui);
-            #[cfg(windows)]
-            if let Some(action) = self.conversion.show(ui) {
-                self.start_conversion(ui.ctx(), action);
-            }
-
-            studio_ui::surface(16).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.heading("Create a backup");
-                ui.weak("Use the original download folder or a folder with Save Game Data and Save Game Header for each story slot.");
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Choose Xbox save folder…").clicked()
-                        && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                    {
-                        self.source = Some(folder.clone());
-                        self.start(ui.ctx(), "Checking source files…", move || {
-                            xbox_backup::inspect(&folder).map(|summary| Report::Files("Source files checked.".into(), summary)).map_err(|error| error.to_string())
-                        });
-                    }
-                    if ui.add_enabled(self.source.is_some(), studio_ui::primary("Create backup ZIP…")).clicked()
-                        && let Some(folder) = self.source.clone()
-                    {
-                        let suggested = format!("VIce-Xbox-{}.zip", Local::now().format("%Y%m%d-%H%M%S"));
-                        if let Some(output) = rfd::FileDialog::new().add_filter("ZIP backup", &["zip"]).set_file_name(suggested).save_file() {
-                            self.start(ui.ctx(), "Writing and verifying backup…", move || {
-                                xbox_backup::backup(&folder, &output)
-                                    .map(|summary| Report::Files(format!("Backup verified. {}", output.display()), summary))
-                                    .map_err(|error| error.to_string())
-                            });
-                        }
-                    }
-                });
-                if let Some(folder) = &self.source { ui.weak(crate::privacy::path(&folder)); }
-            });
-            ui.add_space(10.0);
-            studio_ui::surface(16).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.heading("Verify or restore");
-                ui.weak("Restore creates a separate local copy. Console sync is a separate step.");
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Open backup ZIP…").clicked()
-                        && let Some(path) = rfd::FileDialog::new().add_filter("ZIP backup", &["zip"]).pick_file()
-                    {
-                        self.archive = Some(path.clone());
-                        self.start(ui.ctx(), "Verifying backup…", move || {
-                            xbox_backup::verify(&path).map(|(summary, slots)| Report::OpenedBackup(summary, slots)).map_err(|error| error.to_string())
-                        });
-                    }
-                    if ui.add_enabled(self.archive.is_some() && self.source.is_some(), egui::Button::new("Compare with selected folder")).clicked()
-                        && let (Some(path), Some(folder)) = (self.archive.clone(), self.source.clone())
-                    {
-                        self.start(ui.ctx(), "Comparing verified story slots…", move || {
-                            xbox_backup::compare(&path, &folder).map(Report::Comparison).map_err(|error| error.to_string())
-                        });
-                    }
-                    if ui.add_enabled(self.archive.is_some(), studio_ui::primary("Restore to new folder…")).clicked()
-                        && let Some(path) = self.archive.clone()
-                        && let Some(parent) = rfd::FileDialog::new().set_title("Choose where to put the restored Xbox folder").pick_folder()
-                    {
-                        self.start(ui.ctx(), "Restoring and verifying files…", move || {
-                            xbox_backup::restore(&path, &parent)
-                                .map(|(folder, summary)| Report::Files(format!("Restored and verified. {}", folder.display()), summary))
-                                .map_err(|error| error.to_string())
-                        });
-                    }
-                });
-                if let Some(path) = &self.archive { ui.weak(crate::privacy::path(&path)); }
-            });
-        });
-        ui.add_space(12.0);
-        if let Some((label, _)) = &self.worker {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(*label);
-            });
-        }
-        let mut recover = None;
-        match &self.result {
-            Some(Ok(Report::Files(message, summary))) => show_summary(ui, message, summary),
-            Some(Ok(Report::OpenedBackup(summary, slots))) => {
-                show_file_count(ui, "Backup verified.", summary);
-                for slot in slots {
-                    ui.horizontal_wrapped(|ui| {
-                        slot_row(ui, &slot.slot);
-                        ui.push_id(&slot.slot.name, |ui| {
-                            if ui.button("Recover this slot…").clicked() {
-                                recover = Some(slot.clone());
-                            }
-                        });
-                    });
-                }
-            }
-            Some(Ok(Report::Comparison(differences))) => show_comparison(ui, differences),
-            #[cfg(windows)]
-            Some(Ok(Report::XboxSelected(_) | Report::Download(_) | Report::Edit(_))) => {}
-            Some(Err(message)) => {
-                ui.colored_label(studio_ui::PINK, crate::privacy::message(message));
-            }
-            None => {}
-        }
-        if let (Some(slot), Some(path)) = (recover, self.archive.clone())
-            && let Some(parent) = rfd::FileDialog::new()
-                .set_title("Choose where to recover the selected Xbox story slot")
-                .pick_folder()
+        #[cfg(windows)]
         {
-            self.start(ui.ctx(), "Recovering the selected slot…", move || {
-                xbox_backup::recover_slot(&path, &parent, &slot)
-                    .map(|(folder, summary)| {
-                        Report::Files(
-                            format!("Story slot recovered. {}", folder.display()),
-                            summary,
-                        )
-                    })
-                    .map_err(|error| error.to_string())
-            });
+            let model = self.transfer_model();
+            for action in view::show(ui, &model) { self.transfer_action(ui.ctx(), action); }
         }
+        #[cfg(windows)]
+        {
+            let model = self.local_model();
+            for action in view::show_local(ui, &model) { self.local_action(ui.ctx(), action); }
+        }
+
     }
 }
 
@@ -404,7 +487,6 @@ impl Panel {
                         Summary {
                             files: 1,
                             slots: vec![slot],
-                            indexed: false,
                         },
                     ))
                 },
@@ -499,7 +581,6 @@ impl Panel {
                     Summary {
                         files,
                         slots: vec![slot],
-                        indexed: false,
                     },
                 ))
             },
@@ -507,85 +588,3 @@ impl Panel {
     }
 }
 
-fn show_summary(ui: &mut egui::Ui, message: &str, summary: &Summary) {
-    show_file_count(ui, message, summary);
-    for slot in &summary.slots {
-        ui.horizontal_wrapped(|ui| slot_row(ui, slot));
-    }
-}
-
-fn show_file_count(ui: &mut egui::Ui, message: &str, summary: &Summary) {
-    ui.strong(crate::privacy::message(message));
-    let scope = if summary.indexed {
-        "Original download"
-    } else {
-        "Story files"
-    };
-    ui.weak(format!(
-        "{scope} · {} files · {} story slots",
-        summary.files,
-        summary.slots.len()
-    ));
-}
-
-fn slot_row(ui: &mut egui::Ui, slot: &StorySlot) {
-    ui.colored_label(studio_ui::ICE, slot_name(slot));
-    ui.label(&slot.mission);
-    ui.weak(slot_details(slot));
-}
-
-fn slot_name(slot: &StorySlot) -> &str {
-    if slot.autosave {
-        "Autosave"
-    } else {
-        &slot.name
-    }
-}
-
-fn slot_details(slot: &StorySlot) -> String {
-    let stamp = i64::try_from(slot.when)
-        .ok()
-        .and_then(|secs| Utc.timestamp_opt(secs, 0).single())
-        .map(|time| {
-            time.with_timezone(&Local)
-                .format("%b %d, %Y · %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|| "Time unavailable".into());
-    format!("{:.1}% · {stamp}", slot.percent)
-}
-
-fn show_comparison(ui: &mut egui::Ui, differences: &[SlotDifference]) {
-    ui.strong("Verified story-slot comparison");
-    for difference in differences {
-        let (status, backup, current) = match difference {
-            SlotDifference::Same(slot) => ("Identical", Some(slot), None),
-            SlotDifference::Changed { backup, current } => {
-                ("Different bytes", Some(backup), Some(current))
-            }
-            SlotDifference::BackupOnly(slot) => ("Only in backup", Some(slot), None),
-            SlotDifference::CurrentOnly(slot) => ("Only in folder", None, Some(slot)),
-        };
-        let slot = backup.or(current).unwrap();
-        studio_ui::surface(10).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(studio_ui::ICE, slot_name(slot));
-                ui.strong(status);
-            });
-            if matches!(difference, SlotDifference::Changed { .. }) {
-                for (label, slot) in [("Backup", backup), ("Folder", current)] {
-                    let slot = slot.unwrap();
-                    ui.label(format!(
-                        "{label} · {} · {}",
-                        slot.mission,
-                        slot_details(slot)
-                    ));
-                }
-            } else {
-                ui.weak(format!("{} · {}", slot.mission, slot_details(slot)));
-            }
-        });
-        ui.add_space(5.0);
-    }
-}

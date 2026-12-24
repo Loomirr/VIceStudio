@@ -251,6 +251,9 @@ fn apply(save: &mut Save, view: &Vehicle, choice: Choice) -> Result<(), String> 
         .car(view.guid)
         .filter(|car| car.appearance_editable() && same_vehicle(car, view))
         .ok_or("The vehicle changed. Review the paint again.")?;
+    if let Choice::Restore(request) = choice {
+        request.check_source(car, &overview)?;
+    }
     let model = car.model.ok_or(LAYOUT)?;
     let links_only = matches!(choice, Choice::Links(_));
     let restoring=matches!(choice, Choice::Restore(_)|Choice::History(_));

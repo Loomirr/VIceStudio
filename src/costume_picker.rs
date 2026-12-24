@@ -352,39 +352,47 @@ impl Browser {
                     return self.selected();
                 }
             }
-            ui.label("Choose a costume caption");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Find a title…")
-                    .desired_width(ui.available_width()),
-            );
+            crate::studio_ui::search_field(ui, &mut self.query, "Find a costume by its title…", 420.);
             let q = self.query.trim().to_lowercase();
-            let options = labels(view.owner)
+            let mut options = labels(view.owner)
                 .filter_map(|id| title(id).map(|t| (id, t)))
                 .filter(|(id, t)| t.to_lowercase().contains(&q) || format!("{id:08x}").contains(&q))
                 .collect::<Vec<_>>();
-            egui::ScrollArea::vertical()
-                .id_salt("costume-picker-titles")
-                .max_height(230.)
-                .show(ui, |ui| {
-                    for (id, t) in options {
-                        let duplicate = labels(view.owner)
-                            .filter(|&x| title(x) == Some(t))
-                            .take(2)
-                            .count()
-                            > 1;
-                        let text = if duplicate {
-                            format!("{t} · {id:08x}")
-                        } else {
-                            t.to_owned()
-                        };
-                        if ui.button(text).clicked() {
-                            self.name = Some(id);
-                            self.selected = None;
-                            self.filter.clear();
-                        }
-                    }
-                });
+            // Many costumes carry a mission's name, which can give the story away.
+            if q.is_empty() && !crate::studio_ui::spoilers(ui.ctx()) {
+                let all = options.len();
+                options.retain(|(_, t)| crate::studio_ui::mission_code(t).is_none());
+                let hidden = all - options.len();
+                if hidden > 0 {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak(format!("{hidden} costumes are named after missions. Search for one, or"));
+                        crate::studio_ui::spoiler_switch(ui);
+                    });
+                }
+            }
+            if options.is_empty() {
+                crate::studio_ui::empty(ui, crate::studio_ui::Icon::Search, "No costume with that title", "Try another word.");
+            }
+            let room = (ui.available_height() - 12.).clamp(170., 640.);
+            crate::studio_ui::tile_grid(ui, "costume-picker-titles", options.len(), 236., crate::studio_ui::CHOICE_HEIGHT, room, |ui, i, width| {
+                let (id, t) = options[i];
+                let duplicate = labels(view.owner)
+                    .filter(|&x| title(x) == Some(t))
+                    .take(2)
+                    .count()
+                    > 1;
+                // The same title twice needs its ID to tell them apart.
+                let text = if duplicate {
+                    format!("{t} · {id:08x}")
+                } else {
+                    t.to_owned()
+                };
+                if crate::studio_ui::choice_tile(ui, width, &text, "", "", false).clicked() {
+                    self.name = Some(id);
+                    self.selected = None;
+                    self.filter.clear();
+                }
+            });
             return None;
         }
         let label = self.name.unwrap();

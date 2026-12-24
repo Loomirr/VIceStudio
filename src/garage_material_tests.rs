@@ -20,8 +20,8 @@ fn material_catalogue() {
         counts.push(options.len());
         println!("Material {suffix} {}", options.len());
     }
-    assert_eq!(counts, [44, 44, 16, 38, 35, 31, 26, 4, 28, 31, 20, 9]);
-    assert_eq!(ids.len(), 326);
+    assert_eq!(counts, [44, 44, 16, 38, 35, 31, 26, 4, 28, 31, 22, 10]);
+    assert_eq!(ids.len(), 329);
     for suffix in [FRAME, SECOND] {
         let k = data.slots.iter().position(|(s, _)| s == suffix).unwrap();
         for &id in &data.finishes[&k] {

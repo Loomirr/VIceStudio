@@ -97,6 +97,11 @@ pub(super) struct Builder {
 }
 
 impl Builder {
+    /// Show one kind of clothing in the closet.
+    pub(super) fn show_only(&mut self, category: Option<&'static str>) {
+        self.category = category;
+    }
+
     pub(super) fn inventory(
         &mut self,
         ui: &mut egui::Ui,
@@ -128,6 +133,7 @@ impl Builder {
                     return None;
                 }
                 Some(crate::ocean::Card {
+                    repair: false,
                     id: *id as u64,
                     title: name,
                     detail: category.into(),
@@ -144,7 +150,7 @@ impl Builder {
             self.photos_only,
             &query,
         );
-        let wide = rect.width() >= 1090.;
+        let wide = rect.width() >= 1090. || self.dock.grid;
         let picked = self
             .dock
             .show(ui, rect, Some(who), filter, &items, true, |ui| {
@@ -230,6 +236,9 @@ impl Builder {
                         draft.grants.insert(id);
                     }
                     draft.template = None;
+                    if let Some(from) = self.dock.from.take() {
+                        super::board::send(ui.ctx(), id, from);
+                    }
                     *notice = if let Some(prev) = previous {
                         format!(
                             "Replaced {} with {}.",

@@ -220,6 +220,27 @@ pub(super) fn backup_for_return(
     let lib = scan(root)?;
     let (slot, _) = Package::open(workspace)?.return_identity()?;
     matches_slot(workspace, &lib, &slot)?;
+    backup_library(root, backups)
+}
+
+/// The single-account GTA VI title folder and its account ID.
+pub(super) fn title_folder(root: &Path) -> Result<(PathBuf, String), String> {
+    let lib = scan(root)?;
+    let account = lib
+        .folder
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("The local library has an invalid account folder.")?
+        .to_owned();
+    Ok((lib.folder, account))
+}
+
+/// A verified backup of the complete protected set. A recent backup is reused only
+/// when every file matches; otherwise a new one is written. Never overwrites a file.
+pub(super) fn backup_library(root: &Path, backups: &Path) -> Result<PathBuf, String> {
+    let lib = scan(root)?;
     if !plain_dir(backups)
         || backups
             .canonicalize()
@@ -261,6 +282,81 @@ pub(super) fn backup_for_return(
     ));
     snapshot(&lib, &path).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Put every protected file back exactly as a VIce original backup recorded it.
+/// The folder must hold the same file names; each restored file is staged, hashed
+/// and then moved into place. Returns the number of files replaced.
+pub(super) fn restore_from_backup(backup: &Path, folder: &Path) -> Result<usize, String> {
+    use sha2::Digest;
+    let err = |e: &dyn std::fmt::Display| e.to_string();
+    let account_dir = folder.parent().ok_or("Missing account folder.")?;
+    if !plain_dir(folder) || !plain_dir(account_dir) {
+        return Err("The library folder changed or is linked.".into());
+    }
+    let mut zip = zip::ZipArchive::new(File::open(backup).map_err(|e| err(&e))?)
+        .map_err(|_| "Choose a VIce original backup ZIP.")?;
+    let index: serde_json::Value = {
+        let entry = zip.by_name("backup.json").map_err(|_| "This backup has no index.")?;
+        if entry.size() > 1 << 20 {
+            return Err("The backup index is too large.".into());
+        }
+        serde_json::from_reader(entry.take((1 << 20) + 1)).map_err(|_| "The backup index is unreadable.")?
+    };
+    if index["title"] != TITLE {
+        return Err("This backup belongs to another title.".into());
+    }
+    let files = index["files"].as_object().ok_or("The backup index has no files.")?;
+    let mut wanted = Fingerprints::new();
+    for (member, hex) in files {
+        let name = member
+            .strip_prefix("original-images/")
+            .filter(|n| n.starts_with("sdimg_") && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+            .ok_or("The backup lists an unexpected file.")?;
+        let mut entry = zip.by_name(member).map_err(|_| "The backup is missing a listed file.")?;
+        let size = entry.size();
+        if size > 64 << 20 {
+            return Err("A backup file is too large.".into());
+        }
+        let mut hash = Sha256::new();
+        if std::io::copy(&mut entry.by_ref().take(size + 1), &mut hash).map_err(|e| err(&e))? != size {
+            return Err("A backup file is incomplete.".into());
+        }
+        let hash: [u8; 32] = hash.finalize().into();
+        if hex.as_str() != Some(format!("{:x}", sha2::digest::Output::<Sha256>::from(hash)).as_str()) {
+            return Err(format!("The backup copy of {name} fails its recorded checksum."));
+        }
+        wanted.insert(name.to_owned(), (size, hash));
+    }
+    let current = fingerprints(folder)?;
+    if current.keys().ne(wanted.keys()) {
+        return Err("The library holds different files from this backup. Restore it manually.".into());
+    }
+    let mut restored = 0;
+    for (name, (size, hash)) in &wanted {
+        if current.get(name) == Some(&(*size, *hash)) {
+            continue;
+        }
+        let mut entry = zip.by_name(&format!("original-images/{name}")).map_err(|e| err(&e))?;
+        let mut staged = tempfile::NamedTempFile::new_in(account_dir).map_err(|e| err(&e))?;
+        std::io::copy(&mut entry.by_ref().take(size + 1), staged.as_file_mut()).map_err(|e| err(&e))?;
+        staged.as_file().sync_all().map_err(|e| err(&e))?;
+        let check = {
+            let mut f = File::open(staged.path()).map_err(|e| err(&e))?;
+            let mut h = Sha256::new();
+            let n = std::io::copy(&mut f, &mut h).map_err(|e| err(&e))?;
+            (n, <[u8; 32]>::from(h.finalize()))
+        };
+        if check != (*size, *hash) {
+            return Err(format!("Staging {name} failed verification. The library is unchanged for that file."));
+        }
+        staged.persist(folder.join(name)).map_err(|e| err(&e.error))?;
+        restored += 1;
+    }
+    if fingerprints(folder)? != wanted {
+        return Err("The library does not match the backup after restoring. Keep the backup and inspect the library.".into());
+    }
+    Ok(restored)
 }
 
 #[derive(Default)]

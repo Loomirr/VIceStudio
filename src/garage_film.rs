@@ -6,10 +6,20 @@ use studio_ui::{MUTED, WHITE};
 mod starter;
 pub(super) use starter::choices as pane_options;
 pub(super) use starter::Starter;
+pub(super) use starter::accepts_start as accepts_imported_panes;
 #[path="garage_film_trial.rs"]
 pub(super) mod trial;
-pub(super) fn trial_available(model:u32, words:&[u32])->bool{
-    trial::basis(model,words).is_some()
+pub(super) fn trial_available(model: u32, words: &[u32]) -> bool {
+    compact_default(model, words, trial::reviewed_basis(model, words).as_ref())
+}
+
+fn compact_default(model: u32, words: &[u32], reviewed: Option<&trial::Reviewed>) -> bool {
+    match reviewed {
+        Some(trial::Reviewed::Exact) => true,
+        Some(trial::Reviewed::Native { .. }) => manufacturer::film_base(words, model).is_none()
+            && starter::ordered_choices(words, model, &[]).is_empty(),
+        None => false,
+    }
 }
 pub(super) fn can_remove_trial(model:u32, words:&[u32], links:&[u32])->bool{
     plan(words,model,links,Choice::RemoveTrial).is_ok()
@@ -78,11 +88,19 @@ pub(super) fn previous(links: &[u32]) -> Result<Option<u32>, String> {
 pub(super) enum Choice {
     Film(u32),
     StartFilm(u32),
+    StartFilmFrom(u32, starter::Starter),
     Trial(u32),
     RemoveTrial,
     Factory,
     Panes(starter::Starter),
 }
+fn choice_for_start(id: u32, missing: bool, automatic_compact: bool, source: Option<Starter>) -> Choice {
+    if let Some(source) = source { Choice::StartFilmFrom(id, source) }
+    else if automatic_compact { Choice::Trial(id) }
+    else if missing { Choice::StartFilm(id) }
+    else { Choice::Film(id) }
+}
+
 struct Plan {
     words: Vec<u32>,
     item: Option<u32>,
@@ -95,9 +113,13 @@ fn plan(words: &[u32], model: u32, links: &[u32], choice: Choice) -> Result<Plan
     if matches!(choice,Choice::Trial(_)|Choice::RemoveTrial){
         return trial::plan_trial(words,model,old,choice);
     }
-    if let Choice::StartFilm(id)=choice {
+    if let Choice::StartFilm(id) | Choice::StartFilmFrom(id, _) = choice {
         if old.is_some_and(|item|item!=id) {return Err("Fit the current purchase first or unlink it in Tint purchase.".into());}
-        let (base,_)=manufacturer::film_base(words,model).ok_or("No verified starting panes on this model.")?;
+        let base = match choice {
+            Choice::StartFilmFrom(_, source) if direct(words).is_none() => source.assemble(words, model, &[])?,
+            Choice::StartFilmFrom(..) => return Err("Choose panes for the fitted film first.".into()),
+            _ => manufacturer::film_base(words,model).ok_or("No verified starting panes on this model.")?.0,
+        };
         // The temporary pane recipe can itself match the paid-for film.
         // Compare against the original missing glass, not that intermediate state.
         let mut result=plan(&base,model,&[],Choice::Film(id))?;
@@ -126,7 +148,7 @@ fn plan(words: &[u32], model: u32, links: &[u32], choice: Choice) -> Result<Plan
         return Err("Overlapping glass layouts.".into());
     }
     let (after, item) = match choice {
-        Choice::StartFilm(_) | Choice::Trial(_) | Choice::RemoveTrial => unreachable!("handled before checking mounted sites"),
+        Choice::StartFilm(_) | Choice::StartFilmFrom(..) | Choice::Trial(_) | Choice::RemoveTrial => unreachable!("handled before checking mounted sites"),
         Choice::Panes(row) => (row.assemble(words,model,links)?, None),
         Choice::Factory => (manufacturer::factory_film(words, model)?, None),
         Choice::Film(id) => {
@@ -244,6 +266,9 @@ pub(super) struct Panel {
     family: usize,
     pub(super) review: Option<Choice>,
     approved_trial: bool,
+    starting_panes: Option<(u64, starter::Starter)>,
+    imported_panes: Option<(u64, starter::Starter)>,
+    pane_import_error: Option<String>,
 }
 impl Panel {
     pub(super) fn show(&mut self, ui: &mut egui::Ui, v: &Vehicle, enabled: bool, starters_only:bool) -> Option<Choice> {
@@ -251,8 +276,17 @@ impl Panel {
         let links = &v.appearance[shop::TINT];
         let missing=direct(&v.words).is_none() && pane_words(&v.words)==Ok([None;3]);
         let blank=trial::basis(model,&v.words);
-        let choice_for=|id| if blank.is_some(){Choice::Trial(id)}
-            else if missing{Choice::StartFilm(id)}else{Choice::Film(id)};
+        let reviewed = trial::reviewed_basis(model, &v.words);
+        let automatic_compact = compact_default(model, &v.words, reviewed.as_ref());
+        let native_trial = reviewed.filter(|basis| matches!(basis, trial::Reviewed::Native { .. }));
+        let starts = if missing { starter::ordered_choices(&v.words, model, &[]) } else { &[] };
+        let imported = self.imported_panes.filter(|(guid, source)| *guid == v.guid && source.assemble(&v.words, model, &[]).is_ok());
+        if self.starting_panes.is_some_and(|(guid, source)| guid != v.guid
+            || !(starts.contains(&source) || imported.is_some_and(|entry| entry.1 == source))) {
+            self.starting_panes = None;
+        }
+        let starting_panes = self.starting_panes.map(|(_, starter)| starter);
+        let choice_for = |id| choice_for_start(id, missing, automatic_compact, starting_panes);
         let proposed = |choice| plan(&v.words, model, links, choice);
         let name = |i: Option<u32>| i.and_then(|id| product(id).ok()).map_or("None", |p| p.name);
         let mut commit = None;
@@ -260,7 +294,7 @@ impl Panel {
             if let Some(choice) = self.review {
                 ui.label(
                     egui::RichText::new(match choice {
-                        Choice::Film(id) | Choice::StartFilm(id) | Choice::Trial(id) => name(Some(id)),
+                        Choice::Film(id) | Choice::StartFilm(id) | Choice::StartFilmFrom(id, _) | Choice::Trial(id) => name(Some(id)),
                         Choice::RemoveTrial => "Remove test film",
                         Choice::Factory => "Factory glass",
                         Choice::Panes(row) => row.name,
@@ -294,7 +328,11 @@ impl Panel {
                             }
                         }
                         if trial {
-                            ui.colored_label(studio_ui::AMBER,"No pane layout recorded on this model");
+                            if let Some(trial::Reviewed::Native { spec, configuration }) = &native_trial {
+                                ui.colored_label(studio_ui::AMBER, format!("Same-model blank variant · {spec:08X}/{configuration:08X}"));
+                            } else {
+                                ui.colored_label(studio_ui::AMBER, "The current record has no mapped panes");
+                            }
                             ui.label("Adds one shop preset at the end of the parts list. The game may ignore it. No individual panes are created.");
                             if let Some(film)=direct(&p.words){
                                 let example=stock::glass_sources().find(|(_,_,parts)|parts.contains(&film.model));
@@ -307,7 +345,10 @@ impl Panel {
                             ui.checkbox(&mut self.approved_trial,"Test a compact film on a spare copy");
                         } else if choice==Choice::RemoveTrial{
                             ui.label("Removes only the film and its matching shop entry. Your respray and later upgrades stay in place.");
-                        } else if matches!(choice,Choice::StartFilm(_)){
+                        } else if matches!(choice,Choice::StartFilm(_) | Choice::StartFilmFrom(..)) {
+                            if let Choice::StartFilmFrom(_, source) = choice {
+                                ui.label(format!("Starting panes · {}", source.name));
+                            }
                             ui.label(if p.compact {
                                 "Fits one preset. The game determines the shade."
                             } else {
@@ -316,9 +357,9 @@ impl Panel {
                             ui.weak("Uses a factory layout from the same model. Unknown parts may override the tint. One Undo restores the previous setup.");
                         } else if matches!(choice,Choice::Panes(_)){
                             ui.label(if p.conversion{
-                                "Replace the compact film with these three panes and clear its linked tint purchase if present."
+                                "Replace the compact film with the selected glass settings and clear its tint purchase if present."
                             }else{
-                                "Append three panes. Unknown parts stay in place and may override the new shades in game."
+                                "Add the selected glass settings. Existing unrelated parts stay in place."
                             });
                         } else if choice == Choice::Factory {
                             ui.label("Restore this model’s standard panes. This removes the tint purchase if present. Undo restores your previous glass.");
@@ -397,7 +438,66 @@ impl Panel {
                     trial::Match::Repainted=>"Compact film test  ·  Keeps your respray",
                     trial::Match::Customized(_)=>"Compact film test  ·  Keeps your custom parts",
                 });
-                ui.label("No factory version of this model has mapped panes. These single presets are experimental. Start on a spare save.");
+                ui.label("The current record has no mapped panes. These single presets are experimental.");
+            }
+            if native_trial.is_some() && !automatic_compact {
+                ui.menu_button("Review compact film", |ui| {
+                    for id in (0..GROUPS.len()).flat_map(films) {
+                        let choice = Choice::Trial(id);
+                        if let Ok(entry) = product(id)
+                            && proposed(choice).is_ok()
+                            && ui.add_enabled(enabled, egui::Button::new(format!("Compact · {}",entry.name))).clicked() {
+                            self.review = Some(choice);
+                            self.approved_trial = false;
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if self.review.is_some() { return; }
+            }
+            if accepts_imported_panes(&v.words, &[])
+                && ui.button("Load starting panes from configuration…").clicked()
+                && let Some(path) = rfd::FileDialog::new().add_filter("Packed configuration", &["json"]).pick_file() {
+                match starter::Starter::configured(model, &path).and_then(|source| {
+                    source.assemble(&v.words, model, &[])?;
+                    Ok(source)
+                }) {
+                    Ok(source) => {
+                        self.imported_panes = Some((v.guid, source));
+                        self.starting_panes = Some((v.guid, source));
+                        self.pane_import_error = None;
+                    }
+                    Err(error) => self.pane_import_error = Some(error),
+                }
+                return;
+            }
+            if let Some(error) = &self.pane_import_error { ui.colored_label(PINK, error); }
+            if let Some((_, source)) = imported
+                && proposed(Choice::Panes(source)).is_ok()
+                && ui.add_enabled(enabled, egui::Button::new("Review imported panes")).clicked() {
+                self.review = Some(Choice::Panes(source));
+                return;
+            }
+            if (starts.len() > 1 || imported.is_some()) && !automatic_compact {
+                let mut chosen = self.starting_panes;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Starting glass");
+                    egui::ComboBox::from_id_salt(("film-pane-source", v.guid))
+                        .selected_text(chosen.map_or("Automatic", |(_, source)| source.name))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut chosen, None, "Automatic");
+                            if let Some(source) = imported {
+                                ui.selectable_value(&mut chosen, Some(source), source.1.name);
+                            }
+                            for &source in starts {
+                                ui.selectable_value(&mut chosen, Some((v.guid, source)), source.name);
+                            }
+                        });
+                });
+                if chosen != self.starting_panes {
+                    self.starting_panes = chosen;
+                    return;
+                }
             }
             if missing && let Some(id)=old {
                 ui.label("This vehicle has a tint purchase without a mounted film. Fit it without replacing the purchase.");
@@ -411,7 +511,9 @@ impl Panel {
                 }
                 return;
             }
-            if missing && blank.is_none() {ui.label("Review a film to set up the missing glass and its shop entry together.");}
+            if missing && !automatic_compact {
+                ui.label("Review a film to set up the missing glass and its shop entry together.");
+            }
             if let Some(id) = old
                 && direct(&v.words).map(|p| p.id) != Some(id)
                 && linked_source(&v.words, links) != Some(id)
@@ -482,7 +584,7 @@ impl Panel {
                         let caption = match &change {
                             Err(_) if fitted => "Fitted".into(),
                             Err(_) => "Unavailable".into(),
-                            Ok(_) if blank.is_some() => {
+                            Ok(_) if automatic_compact => {
                                 if stock::glass_sources().any(|(_,_,parts)|parts.contains(&film.model)){
                                     "Seen on another car".into()
                                 }else{"Shop catalog only".into()}

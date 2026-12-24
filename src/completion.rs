@@ -1,4 +1,4 @@
-// Field mappings reference Save Garage 1.55.0. The menu catalog uses native progress text and flags.
+// Progress fields and the menu catalog use native progress text and flags.
 use crate::save::Save;
 use eframe::egui;
 use serde::Deserialize;
@@ -34,6 +34,7 @@ const POSTS: &str = "/$0x24d043f2/$0x557e6aef/$0x45a134ec/$0x480afae2";
 const POST_ID: &str = "$0x08a36043";
 const POST_FLAGS: &str = "$0x56350faf";
 const GROTTI_ANNOUNCEMENT: u32 = 0x5f5eeb7e;
+// Not yet seen in a game-written save. It only blocks the action, never enables it.
 const GROTTI_CLOSING_POST: u32 = 0x7ee3eb93;
 const LUCIA_OPENED: u32 = 1;
 const EITHER_OPENED: u32 = LUCIA_OPENED | (1 << 16);
@@ -441,10 +442,67 @@ fn unlock_radio(save: &mut Save, rows: &[Track], include_talk: bool) -> Result<b
     Ok(true)
 }
 
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+enum Page {
+    #[default]
+    Story,
+    Homes,
+    Export,
+    Stunts,
+    Fitness,
+    Hoops,
+    Grotti,
+    Menus,
+    Collectibles,
+    Cards,
+    Kenton,
+    Vehicles,
+    Discoveries,
+    Robberies,
+    Fencing,
+    Contacts,
+    Phone,
+    Radio,
+    Cheats,
+}
+const PAGES: &[(&str, &[(Page, &str)])] = &[
+    ("Story", &[(Page::Story, "Progress"), (Page::Homes, "Homes & garages"), (Page::Export, "Export checklist")]),
+    (
+        "Activities",
+        &[
+            (Page::Stunts, "Stunts"),
+            (Page::Fitness, "Gyms & meditation"),
+            (Page::Hoops, "Basketball hoops"),
+            (Page::Grotti, "1010 × Grotti"),
+            (Page::Menus, "Activity menus"),
+        ],
+    ),
+    (
+        "Collections",
+        &[
+            (Page::Collectibles, "Collectibles & styles"),
+            (Page::Cards, "Collectible cards"),
+            (Page::Kenton, "Kenton’s treasures"),
+            (Page::Vehicles, "Vehicle compendium"),
+            (Page::Discoveries, "Animals & weapons"),
+        ],
+    ),
+    ("Crime", &[(Page::Robberies, "Robberies"), (Page::Fencing, "Fencing")]),
+    ("Phone", &[(Page::Contacts, "Contacts"), (Page::Phone, "Phone look")]),
+    ("Unlocks", &[(Page::Radio, "Radio"), (Page::Cheats, "Cheats")]),
+];
+impl Page {
+    fn title(self) -> &'static str {
+        PAGES.iter().flat_map(|g| g.1).find(|p| p.0 == self).map_or("", |p| p.1)
+    }
+}
+
 #[derive(Default)]
 pub struct CompletionPanel {
     report: crate::checklist::Panel,
-    category: u8,
+    page: Page,
+    tracker: crate::story_tracker::Panel,
+    homes: crate::story_tracker::HomesPanel,
     grotti: Option<(u64, Result<GrottiCollab, String>)>,
     activities: Option<(u64, Result<BTreeMap<u32, Location>, String>)>,
     contacts: crate::contacts::ContactsPanel,
@@ -465,81 +523,78 @@ pub struct CompletionPanel {
 }
 
 impl CompletionPanel {
+    pub(crate) fn note(&self) -> String {
+        self.page.title().to_owned()
+    }
     pub(crate) fn find_category(&mut self, query: &str) {
-        if let Some(index) = [
-            &[
-                "1010",
-                "grotti",
-                "hoop",
-                "gym",
-                "meditation",
-                "stunt",
-                "activit",
-            ][..],
-            &["card", "collect", "kenton", "treasure", "compendium"],
-            &["crime", "robb", "bank", "fenc"],
-            &["phone", "contact"],
-            &["radio", "music"],
-            &["cheat"],
-        ]
-        .iter()
-        .position(|terms| terms.iter().any(|t| query.contains(*t)))
-        {
-            self.category = index as u8;
+        let terms: [(&[&str], Page); 17] = [
+            (&["1010", "grotti"], Page::Grotti),
+            (&["home", "safehouse", "propert"], Page::Homes),
+            (&["hoop", "basket"], Page::Hoops),
+            (&["gym", "meditation"], Page::Fitness),
+            (&["stunt"], Page::Stunts),
+            (&["arcade", "activit", "drone"], Page::Menus),
+            (&["card"], Page::Cards),
+            (&["kenton", "treasure"], Page::Kenton),
+            (&["collect"], Page::Collectibles),
+            (&["compendium", "animal"], Page::Discoveries),
+            (&["robb", "bank", "crime"], Page::Robberies),
+            (&["fenc"], Page::Fencing),
+            (&["contact"], Page::Contacts),
+            (&["phone"], Page::Phone),
+            (&["radio", "music"], Page::Radio),
+            (&["cheat"], Page::Cheats),
+            (&["mission", "story", "progress"], Page::Story),
+        ];
+        if let Some((_, page)) = terms.iter().find(|(t, _)| t.iter().any(|t| query.contains(t))) {
+            self.page = *page;
             self.feedback.clear();
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        let mut page = self.page;
+        let changed = crate::studio_ui::side_pages(ui, &mut page, PAGES, |ui, page| {
+            if self.page != page {
+                self.page = page;
+                self.feedback.clear();
+            }
+            ui.label(egui::RichText::new(page.title()).font(crate::studio_ui::display(24.)).color(crate::studio_ui::WHITE));
+            ui.add_space(6.);
+            self.contents(ui, save)
+        });
+        if page != self.page {
+            self.page = page;
+            self.feedback.clear();
+        }
+        changed
+    }
+    fn contents(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
         if self.cache.as_ref().map(|c| c.0) != Some(save.revision()) {
             self.cache = Some((save.revision(), Table::read(save), radio(save)));
         }
         let (_, table, tracks) = self.cache.as_ref().unwrap();
         let mut result = Ok(false);
-        let previous = self.category;
-        crate::studio_ui::tabs(
-            ui,
-            &mut self.category,
-            [
-                (0, "Activities"),
-                (1, "Collections"),
-                (2, "Crime"),
-                (3, "Phone"),
-                (4, "Radio"),
-                (5, "Cheats"),
-            ],
-        );
-        ui.separator();
-        if self.category != previous {
-            self.feedback.clear();
-        }
-        self.report.show(ui, save);
-        match self.category {
-            0 => {
-                if ui
-                    .collapsing("Stunts", |ui| self.stunts.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-                if ui
-                    .collapsing("Gyms & meditation", |ui| self.fitness.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-                if ui
-                    .collapsing("Basketball hoops", |ui| self.hoops.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
+        match self.page {
+            Page::Story => self.tracker.show(ui, save),
+            Page::Homes => self.homes.show(ui, save),
+            Page::Export => self.report.show(ui, save),
+            Page::Stunts => return self.stunts.show(ui, save),
+            Page::Fitness => return self.fitness.show(ui, save),
+            Page::Hoops => return self.hoops.show(ui, save),
+            Page::Collectibles => return self.collectibles.show(ui, save),
+            Page::Cards => return self.cards.show(ui, save),
+            Page::Kenton => return self.kenton.show(ui, save),
+            Page::Vehicles => return self.vehicles.show(ui, save),
+            Page::Discoveries => return self.discoveries.show(ui, save),
+            Page::Robberies => return self.robberies.show(ui, save),
+            Page::Fencing => return self.fencing.show(ui, save),
+            Page::Contacts => return self.contacts.show(ui, save),
+            Page::Phone => return self.phone.show(ui, save),
+            Page::Grotti => {
                 if self.grotti.as_ref().map(|(revision, _)| *revision) != Some(save.revision()) {
                     self.grotti = Some((save.revision(), GrottiCollab::read(save)));
                 }
-                ui.collapsing("Missed events · 1010 × Grotti", |ui| {
+                ui.scope(|ui| {
                     ui.weak("Photograph five murals in story mode to earn the ’95 Grotti Cheetah and its garage.");
                     match &self.grotti.as_ref().unwrap().1 {
                         Ok(GrottiCollab::Unopened { .. }) => {
@@ -560,10 +615,12 @@ impl CompletionPanel {
                         Err(error) => { ui.weak(error); }
                     }
                 });
+            }
+            Page::Menus => {
                 if self.activities.as_ref().map(|(r, _)| *r) != Some(save.revision()) {
                     self.activities = Some((save.revision(), activity_states(save)))
                 }
-                ui.collapsing("Activity menus",|ui|{
+                ui.scope(|ui|{
                     ui.label("Unlock arcade games, race menus and paid drone venues already listed in this slot.");
                     match &self.activities.as_ref().unwrap().1{
                         Err(e)=>{ui.label(e);}
@@ -581,76 +638,7 @@ impl CompletionPanel {
                     }
                 });
             }
-            1 => {
-                if ui
-                    .collapsing("Collectibles & styles", |ui| {
-                        self.collectibles.show(ui, save)
-                    })
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-                if ui
-                    .collapsing("Collectible cards", |ui| self.cards.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-                if ui
-                    .collapsing("Kenton’s treasures", |ui| self.kenton.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-                if ui
-                    .collapsing("Vehicle compendium", |ui| self.vehicles.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-                if ui
-                    .collapsing("Animals & weapons compendium", |ui| {
-                        self.discoveries.show(ui, save)
-                    })
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-            }
-            2 => {
-                if ui
-                    .collapsing("Robbery progress", |ui| self.robberies.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-                if ui
-                    .collapsing("Fencing progress", |ui| self.fencing.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-            }
-            3 => {
-                if self.contacts.show(ui, save) {
-                    return true;
-                }
-                if ui
-                    .collapsing("Phone customization", |ui| self.phone.show(ui, save))
-                    .body_returned
-                    == Some(true)
-                {
-                    return true;
-                }
-            }
-            4 => {
+            Page::Radio => {
                 if let Ok(rows) = tracks {
                     let music = rows
                         .iter()
@@ -683,9 +671,8 @@ impl CompletionPanel {
                 } else if let Err(e) = tracks {
                     ui.label(e);
                 }
-                ui.separator();
             }
-            _ => {
+            Page::Cheats => {
                 if let Ok(table) = table {
                     let complete =
                         |c: &Cheat| table.states[&c.1].state & 2 != 0 && table.trackers[&c.2].1;

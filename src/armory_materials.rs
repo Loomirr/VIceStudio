@@ -1,7 +1,6 @@
-//! Save Garage 1.52.0 items.State/Plan.part: metal finishes and camos are
-//! quantity-one main-list rows below the particular weapon's base kit. They use
-//! distinct slots. The reference grants these rows unselected. VIce's selection
-//! follows the active flags observed in story saves. Channel display numbers retain their prior attribution.
+//! Metal finishes and camos are quantity-one main-list rows below the particular
+//! weapon's base kit, in distinct slots. Selection follows the active flags
+//! observed in story saves.
 //! Construction choices join fitted metadata to native model and kit membership. Native groups define finish and color eligibility.
 //! Coating and color channel numbers are local display labels. Construction
 //! names come from matching the game's weaponmod part names on that model and
@@ -259,15 +258,103 @@ fn color_family(rgb: u32) -> &'static str {
     }
 }
 
-fn color_bar(ui: &egui::Ui, rect: egui::Rect, [a, b]: [u32; 2]) {
-    if rect.width() < 16. { return; }
-    let x = rect.center().x;
-    for (start, end, rgb) in [(rect.left()+5., x, a), (x, rect.right()-5., b)] {
-        let strip = egui::Rect::from_min_max(
-            egui::pos2(start, rect.bottom()-5.), egui::pos2(end, rect.bottom()-2.));
-        ui.painter().rect_filled(strip, 0., egui::Color32::from_rgb(
-            (rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
+/// A round sample: the game's own two colors when it has them, otherwise a drawing of the material.
+pub(in crate::armory) fn swatch(p: &egui::Painter, r: egui::Rect, id: Option<u32>, label: &str) {
+    use egui::{Color32 as C, Stroke, vec2};
+    let (at, radius) = (r.center(), r.width().min(r.height()) * 0.5);
+    let ink = |rgb: u32| C::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+    // A line across the circle at height `y`, bowed a little in the middle.
+    let grain = |y: f32, bow: f32, color: C| {
+        let half = (radius * radius - y * y).max(0.).sqrt() - 1.5;
+        let line: Vec<_> = (0..=8).map(|n| {
+            let t = n as f32 / 4. - 1.;
+            at + vec2(half * t, y + bow * (1. - t * t))
+        }).collect();
+        p.add(egui::Shape::line(line, Stroke::new(1.3, color)));
+    };
+    if let Some([a, b]) = id.and_then(colors) {
+        p.circle_filled(at, radius, ink(a));
+        if a != b {
+            let half = (0..=20).map(|n| at + egui::Vec2::angled((n as f32 / 20. * 180. - 45.).to_radians()) * radius).collect();
+            p.add(egui::Shape::convex_polygon(half, ink(b), Stroke::NONE));
+        }
+    } else if id.is_none() {
+        p.circle_filled(at, radius, C::from_rgb(30, 38, 56));
+        p.line_segment([at + vec2(-0.55, 0.55) * radius, at + vec2(0.55, -0.55) * radius], Stroke::new(1.5, crate::studio_ui::MUTED));
+    } else if label.contains("Wood") {
+        p.circle_filled(at, radius, C::from_rgb(134, 84, 48));
+        for (y, bow) in [(-0.62, 2.), (-0.3, 3.), (0.02, 3.5), (0.34, 3.), (0.64, 1.5)] {
+            grain(y * radius, bow, C::from_rgb(88, 50, 27));
+        }
+    } else if label.contains("Rubber") {
+        p.circle_filled(at, radius, C::from_rgb(31, 32, 37));
+        for y in [-0.6, -0.2, 0.2, 0.6] {
+            grain(y * radius, 0., C::from_rgb(66, 68, 76));
+        }
+    } else if label.contains("Polymer") {
+        p.circle_filled(at, radius, C::from_rgb(58, 63, 73));
+        for y in -2..=2 {
+            for x in -2..=2 {
+                let dot = vec2(x as f32 + if y % 2 == 0 { 0. } else { 0.5 }, y as f32) * radius * 0.36;
+                if dot.length() < radius * 0.82 {
+                    p.circle_filled(at + dot, radius * 0.07, C::from_rgb(103, 111, 126));
+                }
+            }
+        }
+    } else {
+        p.circle_filled(at, radius, C::from_rgb(35, 50, 72));
+        let first: String = label.chars().next().into_iter().collect();
+        p.text(at, egui::Align2::CENTER_CENTER, first, crate::studio_ui::display(radius), crate::studio_ui::ICE);
     }
+    p.circle_stroke(at, radius - 0.5, Stroke::new(1., C::from_white_alpha(56)));
+}
+
+fn part_title(ui: &mut egui::Ui, slot: u32, on: bool) {
+    use crate::studio_ui::{MUTED, WHITE, display};
+    ui.label(egui::RichText::new(format!("{} material", channel(slot))).font(display(16.5)).color(if on { WHITE } else { MUTED }));
+}
+
+/// One choice: its sample and name, lit when it's the one on the gun.
+fn choice_tile(ui: &mut egui::Ui, width: f32, id: Option<u32>, label: &str, fitted: bool, enabled: bool) -> egui::Response {
+    use crate::studio_ui::{self as skin, ICE, MUTED, SKY, WHITE, display};
+    let (r, response) = ui.allocate_exact_size(egui::vec2(width, 56.), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, fitted, label));
+    if !ui.is_rect_visible(r) {
+        return response;
+    }
+    let lit = skin::glow(ui.ctx(), response.id.with("lit"), enabled && (response.hovered() || response.has_focus()));
+    if fitted {
+        ui.painter().add(skin::gradient_box(r.expand(1.2), 11.2));
+    }
+    ui.painter().rect_filled(r, 10, egui::Color32::from_rgb(22, 29, 45).lerp_to_gamma(skin::ACTIVE, if fitted { 0.6 } else { lit }));
+    if !fitted {
+        ui.painter().rect_stroke(r, 10, egui::Stroke::new(1., skin::EDGE.lerp_to_gamma(ICE, lit)), egui::StrokeKind::Inside);
+    }
+    swatch(ui.painter(), egui::Rect::from_center_size(r.left_center() + egui::vec2(28., 0.), egui::Vec2::splat(32. + 3. * lit)), id, label);
+    // Same-named finishes carry their item ID. Keep it, but quieter than the name.
+    let (name, code) = match label.rsplit_once(" \u{b7} ") {
+        Some((_, code)) if code.len() == 8 && code.bytes().all(|b| b.is_ascii_hexdigit()) => label.split_at(label.len() - code.len() - 4),
+        _ => (label, ""),
+    };
+    let mut job = egui::text::LayoutJob::simple(name.into(), display(13.), if enabled || fitted { WHITE } else { MUTED }, r.width() - 57.);
+    if !code.is_empty() {
+        job.append(code, 0., egui::TextFormat { font_id: egui::FontId::proportional(11.5), color: MUTED.gamma_multiply(0.8), ..Default::default() });
+    }
+    job.wrap.max_rows = if fitted { 1 } else { 2 };
+    let name = ui.painter().layout_job(job);
+    let y = if fitted { r.top() + 10. } else { r.center().y - name.size().y * 0.5 };
+    ui.painter().galley(egui::pos2(r.left() + 53., y), name, WHITE);
+    if fitted {
+        ui.painter().text(r.min + egui::vec2(53., 30.), egui::Align2::LEFT_TOP, "On this gun", egui::FontId::proportional(12.), SKY);
+    }
+    let response = match crate::seen_in_game::camo(label) {
+        Some(note) => {
+            skin::Console::PlayStation.tick(ui.painter(), r.right_top() + egui::vec2(-12., 12.));
+            response.on_hover_text(format!("PS5 \u{b7} {note}"))
+        }
+        None => response,
+    };
+    if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
 
 const PAGE_SIZE: usize = 16;
@@ -719,6 +806,8 @@ impl AppearanceScope {
 #[derive(Default)]
 pub(in crate::armory) struct Materials {
     pending: Option<(MaterialChange, String)>,
+    /// What the staged change swaps, for the review card.
+    swap: [(Option<u32>, String); 2],
     source: Option<u64>,
     choice: Option<KitChoice>,
     scope: Option<AppearanceScope>,
@@ -726,8 +815,81 @@ pub(in crate::armory) struct Materials {
     query: String,
     page: usize,
     scroll_to_review: bool,
+    /// The part buttons are already under the gun, so leave them out here.
+    staged_parts: bool,
+    jump: Option<u32>,
 }
+
+/// Where a click on a fitted part leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::armory) enum Opens {
+    Part,
+    Finish,
+    List,
+}
+/// One thing on the gun, for the row of parts under it.
+pub(in crate::armory) struct Fitted {
+    pub(in crate::armory) slot: u32,
+    pub(in crate::armory) id: Option<u32>,
+    pub(in crate::armory) place: String,
+    pub(in crate::armory) label: String,
+    pub(in crate::armory) opens: Opens,
+}
+
 impl Materials {
+    pub(in crate::armory) fn parts_on_stage(&mut self, on: bool) {
+        self.staged_parts = on;
+    }
+    pub(in crate::armory) fn at(&self, slot: u32) -> bool {
+        self.selected_channel == Some(slot)
+    }
+    /// Open one part or finish of this gun.
+    pub(in crate::armory) fn focus(&mut self, w: &WeaponInstance, slot: u32) {
+        if self.source != Some(w.guid) {
+            self.source = Some(w.guid);
+            self.choice = None;
+        }
+        self.scope = Some(AppearanceScope::of(slot));
+        self.selected_channel = Some(slot);
+        self.jump = Some(slot);
+        self.query.clear();
+        self.page = 0;
+    }
+    fn saved_for(w: &WeaponInstance, kit: &Component, view: &Armory) -> SavedChoices {
+        let mut saved = SavedChoices::new();
+        if let Ok(instances) = &view.instances {
+            saved_choices(w, kit, view.owner, instances, &mut saved);
+        }
+        saved_choices(w, kit, 1 - view.owner, &view.other_character_guns, &mut saved);
+        saved
+    }
+    /// Everything on the gun: parts that can change first, then its finishes, then the rest.
+    pub(in crate::armory) fn sheet(&self, w: &WeaponInstance, view: &Armory) -> Vec<Fitted> {
+        let choice = self.choice.filter(|_| self.source == Some(w.guid) && base_kit(w).is_none());
+        let mut parts = Vec::new();
+        let mut listed = BTreeSet::new();
+        if let Some(kit) = chosen_kit(w, choice) {
+            for slot in editable_channels(w, kit, &Self::saved_for(w, kit, view)) {
+                let Ok(rows) = rows_for(w, kit, slot) else { continue };
+                let id = rows.iter().find(|c| c.equipped).map(|c| c.id);
+                let scope = AppearanceScope::of(slot);
+                if scope == AppearanceScope::Channel && id.is_none() {
+                    continue;
+                }
+                listed.insert(slot);
+                parts.push(Fitted {
+                    slot, id, place: channel(slot).into(),
+                    label: id.map_or_else(|| "Base".into(), |id| item_label(w, kit, slot, id)),
+                    opens: if scope == AppearanceScope::Part { Opens::Part } else { Opens::Finish },
+                });
+            }
+        }
+        parts.sort_by_key(|p| p.opens != Opens::Part);
+        parts.extend(w.components.iter().filter(|c| c.depth > 1 && c.installed() && !listed.contains(&c.slot)).map(|c| Fitted {
+            slot: c.slot, id: Some(c.id), place: c.slot_name().into(), label: c.label(), opens: Opens::List,
+        }));
+        parts
+    }
     pub(in crate::armory) fn clear_pending(&mut self) {
         self.pending = None;
         self.scroll_to_review = false;
@@ -753,6 +915,18 @@ impl Materials {
             }
             ui.heading("Review weapon appearance");
             ui.label(summary);
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                for (n, (id, label)) in self.swap.iter().enumerate() {
+                    if n > 0 {
+                        ui.label(egui::RichText::new("→").size(20.).color(crate::studio_ui::PINK));
+                    }
+                    let (r, sample) = ui.allocate_exact_size(egui::Vec2::splat(44.), egui::Sense::hover());
+                    swatch(ui.painter(), r.shrink(3.), *id, label);
+                    sample.on_hover_text(label);
+                }
+            });
+            ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
@@ -832,17 +1006,7 @@ impl Materials {
             self.choice = None;
         }
         let Some(kit) = chosen_kit(w, self.choice) else { return };
-        let mut saved = SavedChoices::new();
-        if let Ok(instances) = &view.instances {
-            saved_choices(w, kit, view.owner, instances, &mut saved);
-        }
-        saved_choices(
-            w,
-            kit,
-            1 - view.owner,
-            &view.other_character_guns,
-            &mut saved,
-        );
+        let saved = Self::saved_for(w, kit, view);
         if !kit.installed() {
             ui.colored_label(crate::studio_ui::PINK, "This kit is stored. Its finishes appear only when active.");
         }
@@ -867,8 +1031,7 @@ impl Materials {
         if scopes.len() > 1 {
             ui.horizontal_wrapped(|ui| {
                 for choice in scopes {
-                    let button = egui::Button::new(choice.title()).selected(choice == scope);
-                    if ui.add_enabled(!pending, button).clicked() && scope != choice {
+                    if ui.add_enabled_ui(!pending, |ui| crate::studio_ui::pill(ui, choice == scope, choice.title(), "")).inner.clicked() && scope != choice {
                         scope = choice;
                     }
                 }
@@ -886,7 +1049,8 @@ impl Materials {
         let channels: Vec<_> = channels.into_iter().filter(|&slot| AppearanceScope::of(slot) == scope).collect();
         let mut slot = self.selected_channel.filter(|s| channels.contains(s)).unwrap_or(channels[0]);
         if panel == Some(AppearanceScope::Part) {
-            ui.horizontal_wrapped(|ui| {
+            if !self.staged_parts {
+                ui.horizontal_wrapped(|ui| {
                 for &id in &channels {
                     let label = match channel(id) {
                         "Pistol grip" => "Grip",
@@ -898,13 +1062,16 @@ impl Materials {
                         self.page = 0;
                     }
                 }
-            });
-            ui.separator();
-            ui.label(format!("{}   /   Material", channel(slot)));
+                });
+                ui.separator();
+            }
+            if !self.staged_parts {
+                part_title(ui, slot, true);
+            }
         } else {
             ui.horizontal_wrapped(|ui| {
                 for &id in &channels {
-                    if ui.add_enabled(!pending, egui::Button::new(channel(id)).selected(id == slot)).clicked() && slot != id {
+                    if ui.add_enabled_ui(!pending, |ui| crate::studio_ui::pill(ui, id == slot, channel(id), "")).inner.clicked() && slot != id {
                         slot = id;
                         self.query.clear();
                         self.page = 0;
@@ -913,8 +1080,8 @@ impl Materials {
             });
         }
         self.selected_channel = Some(slot);
-        crate::studio_ui::surface(10).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+        ui.add_space(4.);
+        ui.scope(|ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.add(egui::TextEdit::singleline(&mut self.query)
                     .desired_width(155.).hint_text("Name, ID or #RGB")).changed() {
@@ -925,7 +1092,21 @@ impl Materials {
                     self.page = 0;
                 }
             });
-            self.show_options(ui, w, kit, slot, &saved, pending);
+            if panel == Some(AppearanceScope::Part) && self.staged_parts {
+                // Room for every part at once; the row under the gun scrolls to one.
+                for &part in &channels {
+                    ui.add_space(8.);
+                    if self.jump == Some(part) {
+                        ui.scroll_to_cursor(Some(egui::Align::Center));
+                    }
+                    part_title(ui, part, part == slot);
+                    self.show_options(ui, w, kit, part, &saved, pending);
+                    ui.add_space(4.);
+                }
+                self.jump = None;
+            } else {
+                self.show_options(ui, w, kit, slot, &saved, pending);
+            }
         });
     }
     fn show_options(
@@ -1017,20 +1198,23 @@ impl Materials {
         let range = page_range(ui, &mut self.page, matches.len());
         let visible = &matches[range];
         if visible.iter().any(|(id, _)| id.and_then(colors).is_some()) {
-            ui.weak("Samples use game colors. Color families are estimates. Lighting can change the result.");
+            ui.weak("Samples use game colors. Lighting can change the result.");
         }
-        ui.vertical(|ui| {
-            for &(id, ref label) in visible {
+        let gap = 9.;
+        let columns = if ui.available_width() >= 300. { 2 } else { 1 };
+        let width = (ui.available_width() - 6. - gap * (columns - 1) as f32) / columns as f32;
+        ui.add_space(4.);
+        for row in visible.chunks(columns) {
+            ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.add_space(2.);
+            for &(id, ref label) in row {
                 let pair = id.and_then(colors);
                 let fitted = existing == id;
-                let text = if fitted { format!("{label}   ·   Fitted") } else { label.clone() };
-                let button = egui::Button::new(egui::RichText::new(text).strong())
-                    .min_size(egui::vec2(ui.available_width(), 34.)).wrap().selected(fitted);
-                let response = ui.add_enabled(!pending && !fitted, button);
+                let response = choice_tile(ui, width, id, label, fitted, !pending && !fitted);
                 let response = if let Some(id) = id {
                     let mut detail = format!("Item {id:08X} \u{b7} slot {slot:08X}");
                     if let Some([a,b]) = pair {
-                        color_bar(ui, response.rect, [a,b]);
                         detail.push_str(&format!("\n#{a:06X}"));
                         if a != b { detail.push_str(&format!(" / #{b:06X}")); }
                     }
@@ -1049,6 +1233,7 @@ impl Materials {
                     } else {
                         ""
                     };
+                    self.swap = [(existing, current.clone()), (id, label.clone())];
                     self.pending = Some((
                         change,
                         format!(
@@ -1062,7 +1247,8 @@ impl Materials {
                     self.scroll_to_review = true;
                 }
             }
-        });
+            });
+        }
     }
 }
 
@@ -1261,7 +1447,7 @@ mod tests {
             })
         }).collect::<Vec<_>>();
         for entry in catalog().values().flatten().chain(&surfaces().presets).chain(&native) {
-            let mut w = WeaponInstance { id:entry.model, guid:1000, equipped:true, components:Vec::new() };
+            let mut w = WeaponInstance { id:entry.model, guid:1000, equipped:true, components:Vec::new(), weathering:None };
             // Each observed model/kit/channel is valid on an imported weapon with only its root.
             assert!(base_kit(&w).is_none());
             assert!(plan(&w, entry.slot, Some(entry.id)).is_err());
@@ -1413,7 +1599,7 @@ mod tests {
             let rows = view(&reopened, 1);
             let after = rows.iter().find(|w| w.guid == first).unwrap();
             assert_eq!(item_label(after, base_kit(after).unwrap(), slot, id), title);
-            let wrong = WeaponInstance { id:0, guid:after.guid, equipped:true, components:Vec::new() };
+            let wrong = WeaponInstance { id:0, guid:after.guid, equipped:true, components:Vec::new(), weathering:None };
             assert!(!presets(&wrong, base, slot).any(|(key, _)| key == id));
         }
         draft.undo().unwrap();

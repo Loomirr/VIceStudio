@@ -1,8 +1,10 @@
 use super::*;
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn livery_catalogue() {
-    let data = catalogue();
+    let baseline = catalogue_with_livery(stock::legacy_livery_sources());
+    let data = &baseline;
     let mut models_seen = 0;
     let mut options = 0;
     let mut added = 0;
@@ -41,10 +43,12 @@ fn livery_catalogue() {
     println!(
         "Livery {models_seen} models, {options} options, {added} new, {from_index} indexed, {direct} factory, {special} aliases, {meshes} mesh sets"
     );
-    assert_eq!(from_index, 2379);
-    assert_eq!(meshes, 145);
+    // Native livery table: three unproven bison900 designs moved to the Shared route,
+    // the train design kept without a sticker count, 140 hash-checked captions.
+    assert_eq!(from_index, 2375);
+    assert_eq!(meshes, 140);
     assert_eq!(models_seen, 278);
-    assert_eq!((options, added), (2563, 695));
+    assert_eq!((options, added), (2560, 692));
     for (model, query, expected) in [
         ("italirsx", "status rsx", 0x92ada883),
         ("youga2", "love fist", 0x437e6e1e),
@@ -52,7 +56,7 @@ fn livery_catalogue() {
         ("emerus", "purple drank", 0xd79833e4),
         ("golfcarthotrod", "brimstone", 0x22027890),
     ] {
-        let d = definitions(game_hash(model))
+        let d = data.models[&game_hash(model)]
             .iter()
             .find(|d| d.wraps())
             .unwrap();
@@ -131,4 +135,35 @@ fn livery_templates_supply_all_missing_initial_model_channels() {
         imported += 1;
     }
     assert_eq!(imported, 24);
+}
+
+/// The Dolce Vita RSX design: in one factory build, with no shop item of its own.
+#[cfg(test)]
+const DOLCE_VITA: u32 = 0x538bb369;
+
+#[test]
+fn a_factory_only_design_is_named_but_never_offered() {
+    let livery = |model: u32| definitions(model).iter().find(|d| d.wraps());
+    let itali = livery(game_hash("italirsx")).unwrap();
+    assert!(itali.nullable);
+    assert!(itali.accepts_saved(DOLCE_VITA));
+    assert!(!itali.options.contains(&DOLCE_VITA));
+    assert!(itali.wrap_title(DOLCE_VITA).starts_with("Dolce Vita RSX"), "{}", itali.wrap_title(DOLCE_VITA));
+    assert_eq!(itali.note(DOLCE_VITA), "Factory record   /   Record only");
+    let (mut named, mut kinds) = (0, HashSet::new());
+    for (&model, defs) in &catalogue().models {
+        for def in defs.iter().filter(|d| d.wraps()) {
+            for (&id, build) in &def.livery.as_ref().unwrap().1 {
+                named += 1;
+                kinds.insert(id);
+                assert!(!build.is_empty() && !def.options.contains(&id), "{model:08x} {id:08x}");
+                assert_eq!(catalogue().component_slots.get(&id), Some(&def.kind));
+            }
+        }
+    }
+    println!("{named} factory-only designs, {} records", kinds.len());
+    assert!(named > 0);
+    // A car whose factory builds never use it does not claim it.
+    let other = livery(game_hash("coquette4")).unwrap();
+    assert!(!other.accepts_saved(DOLCE_VITA));
 }

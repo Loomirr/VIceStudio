@@ -4,6 +4,7 @@ VIce Studio uses the original Motel neon and Sunset block wordmarks and icons by
 
 - **Intro lettering** — Loomirr’s original VIce block lettering and a supersampled raster of the Studio script in Rage Italic. No font file is bundled.
 - **Intro background** — Cortez Hotel at night, captured in GTA VI by Loomirr. Game imagery © Rockstar Games / Take-Two Interactive.
+- **Menu backgrounds** — 15 pictures in assets/art/pages, captured in GTA VI on PS5 by Loomirr. Game imagery © Rockstar Games / Take-Two Interactive.
 - **Overview background** — GTA VI Trailer 1 street footage by Rockstar Games, as published by [Sportskeeda](https://www.sportskeeda.com/gta/is-gta-6-based-florida-uncanny-references).
 - **Lucia portrait** — Rockstar Games screenshot, as published by [indy100](https://www.indy100.com/gaming/gta-6-reaction-how-much-cost-to-make-development-release-date-trailer-screenshots-gameplay).
 - **Jason portrait** — Rockstar Games screenshot, as published by [PC Gamer](https://www.pcgamer.com/gta-6-trailers-release-date-gameplay-details/).
@@ -26,17 +27,33 @@ GTA VI imagery © Rockstar Games / Take-Two Interactive. Some catalogue entries 
 
 | Group | Catalogue rows | Local previews | External image links |
 | --- | ---: | ---: | ---: |
-| Clothing | 5,106 | 2,178 | 2,178 |
+| Clothing | 10,055 | 2,178 | 1,276 |
 | Hair | 235 | 169 | 169 |
-| Outfits | 52 | 0 | 0 |
-| Special builds | 54 | 0 | 0 |
-| Vehicles | 334 | 263 | 267 |
-| Weapons | 88 | 82 | 82 |
+| Outfits | 2,650 | 0 | 0 |
+| Special builds | 292 | 0 | 0 |
+| Vehicles | 350 | 263 | 263 |
+| Weapons | 225 | 82 | 82 |
 
 Counts describe the catalogue rows. The individual editors have additional options, including tattoos, weapon parts and vehicle parts. External references are available as links from catalogue details.
 
 The Armory and Garage show model references. See the [model image index](model-photos.tsv) for the per-item GTA Wiki file pages. These do not depict the upgrades on a specific save.
 
-The [garment index](garment-photos.tsv) matches 2,172 watermarked GTAFits.com item renders to item ID and character, with 1,134 for Lucia and 1,038 for Jason. The [GTA6 Fits catalogue](https://gta6fashion.com/catalogue) provides the item pages. The remaining six clothing previews come from the screenshots credited above.
+The [render index](garment-renders.tsv) lists 902 item renders made locally from the game files, 645 for Lucia and 257 for Jason. The [garment index](garment-photos.tsv) matches the other 1,270 items to watermarked GTAFits.com item renders, 489 for Lucia and 781 for Jason. The [GTA6 Fits catalogue](https://gta6fashion.com/catalogue) provides the item pages. The remaining six clothing previews come from the screenshots credited above.
 
 Salon thumbnails come from [NiaMeowDB](https://meowdb.com/gta6/barbers) via [GameMapa](https://gamemapa.com/en/gta-6/tools/style/). The [photo index](salon-photos.tsv) records each style ID, character, shop name and original filename. The 3D paint sample is original VIce geometry.
+
+
+## Model references
+
+The [model photo index](model-photos.tsv) lists 327 GTA Wiki file pages used for the vehicle and weapon previews. Credit for each photo belongs to the creators identified on its source page. The images show the base models. Their inclusion here does not grant permission to redistribute them.
+
+The [salon index](salon-photos.tsv) lists 169 previews, 75 for Lucia and 94 for Jason. The [garment index](garment-photos.tsv) lists 1,270 GTAFits renders and the [render index](garment-renders.tsv) 902 local renders. The six individual clothing photos above are separate from that set.
+
+The [Wiki uploader list](wiki-uploaders.tsv) lists accounts credited on up to ten revisions per file, newest first, from GTA Wiki’s imageinfo API. The exact revision pictured can vary. Uploaders may differ from photographers and rights holders.
+
+## Local preview folder
+
+Preview 271 ships without the optional Model Explorer wardrobe override. Models, materials and textures belong to Rockstar Games / Take-Two Interactive. These renders are for local review. Item matches use garment IDs. Shape previews show the cut and may differ in color or detail. A local override leaves the original credited fallback in the application.
+
+
+Earlier source credits also identify Civicferret8403 for 015A, Volatus and Ripley, and Monkeypolice188 for Crawler1982. The current upload histories differ for these files. Earlier credits describe the Airport Bus, Valkyrie and Ripley images as public domain. That description has not been independently verified for these copies.

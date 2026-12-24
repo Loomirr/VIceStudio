@@ -209,7 +209,7 @@ impl Reconstruction {
         if glass && !color && !finish && let Some(setup)=tint::Setup::for_car(car,look.0[2]) {
             let change=preview_with_setup(car,look,&car.words,Some(setup),look.body())?;
             let evidence=match setup {
-                tint::Setup::Compact(_)=>"This model has no recorded pane layout. Adds a single film preset after painting. The game may ignore the film.",
+                tint::Setup::Compact(_)=>"Adds one film preset after painting. Individual pane shades stay unset.",
                 tint::Setup::Purchased(_)=>"Fits the film you already bought using this model’s glass layout. Keeps the original tint purchase.",
             };
             return Ok(Self{field,setup:Some(setup),added:Vec::new(),evidence,change});
@@ -269,13 +269,34 @@ impl Reconstruction {
         })
     }
 
+    fn layouts(car:&Vehicle, look:Look) -> Result<Vec<(&'static str, Self)>,String> {
+        let default = Self::propose(car, look)?;
+        let model = car.model.ok_or(LAYOUT)?;
+        let mut choices = Vec::new();
+        let start = car.words.len();
+        if default.field != 0 && default.change.words.len() == start + default.added.len() {
+            for (name, order) in paint::fill::layout_orders(model,&car.words,&default.added) {
+                let added: Vec<_> = order.iter().map(|&i| default.added[i]).collect();
+                let words = [car.words.as_slice(), added.as_slice()].concat();
+                let Ok(change) = preview_on(car, look, &words) else { continue };
+                if change.body != default.change.body || change.glass != default.change.glass || change.items != default.change.items || change.words.len() != words.len() || change.words[..start] != default.change.words[..start]
+                    || order.iter().enumerate().any(|(i,&j)| change.words[start+i] != default.change.words[start+j]) {
+                    continue;
+                }
+                choices.push((name, Self { added, change, ..default }));
+            }
+        }
+        choices.insert(0, ("Standard", default));
+        Ok(choices)
+    }
+
     fn apply(&self, save: &mut Save, view: &Vehicle, look: Look) -> Result<(), String> {
         let before = snapshot(save)?;
         let car = before
             .car(view.guid)
             .filter(|v| same_vehicle(view, v))
             .ok_or(LAYOUT)?;
-        if Self::propose(car, look)? != *self {
+        if !Self::layouts(car, look)?.iter().any(|(_,plan)| plan == self) {
             return Err("Layout changed since review. Select the look again.".into());
         }
         let mut staged = save.clone();
@@ -391,3 +412,11 @@ mod followup_tests;
 #[cfg(test)]
 #[path = "garage_look_film_tests.rs"]
 mod film_tests;
+
+#[cfg(test)]
+#[path = "garage_look_route_tests.rs"]
+mod route_tests;
+
+#[cfg(test)]
+#[path = "garage_followup_boundary_tests.rs"]
+mod followup_boundary;

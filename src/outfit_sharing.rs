@@ -29,7 +29,7 @@ impl Sharing {
             self.message = "Selection changed. Preview again for this slot.".into();
         }
         let export = || {
-            recipe::encode_layers(
+            recipe::encode_layers_with_player(
                 save,
                 view,
                 draft.key,
@@ -37,6 +37,7 @@ impl Sharing {
                 &draft.edit,
                 &draft.grants,
                 &draft.hidden,
+                &draft.player_representation,
             )
         };
         ui.horizontal_wrapped(|ui| {
@@ -44,7 +45,7 @@ impl Sharing {
             if ui.add_enabled(filled,egui::Button::new("Copy outfit code"))
                 .on_hover_text("Share this outfit in chat, including NPC pieces. Your save file and account stay private.")
                 .clicked() {
-                self.message=match export().and_then(|raw|recipe::share_code(&raw,view.owner)){
+                self.message=match export().and_then(|raw|recipe::share_code_with_player(&raw, view.owner, &draft.player_representation)){
                     Ok(code)=>{ui.ctx().copy_text(code);format!("Copied {} pieces. Send the code in chat.",draft.edit.pieces.len())}
                     Err(e)=>e,
                 };
@@ -103,7 +104,7 @@ impl Sharing {
                         Err(e)=>self.message=e,
                     }
                 }
-                if let Some(p)=&self.pending {
+                if let Some(p)=&mut self.pending {
                     ui.separator();
                     let caption = outfit_name(p.outfit.label);
                     let title = if view.labels.iter().any(|&id| {
@@ -129,30 +130,38 @@ impl Sharing {
                     if !p.hidden.is_empty(){
                         ui.label(format!("{} decorations hidden",p.hidden.values().map(|items|items.len()).sum::<usize>()));
                     }
-                    if !p.grants.is_empty(){
-                        ui.label(format!("Also adds {} items to the wardrobe inventory.",p.grants.len()));
-                    }
                     egui::ScrollArea::vertical().id_salt("recipe-pieces").max_height(175.).auto_shrink([false,true]).show(ui,|ui|{
-                        for piece in &p.outfit.pieces{
-                            let tag=if !p.costume && recipe::npc(p.owner,*piece){"NPC   "}else if p.grants.contains(&piece.garment){"New   "}else{""};
-                            ui.label(format!("{tag}{}  ·  {}",garment_name(piece.garment,p.owner),state_name(piece.state)));
+                        for (piece, effects) in p.reviewed_pieces() {
+                            ui.label(format!("{}  ·  {}",garment_name(piece.garment,p.owner),state_name(piece.state)));
+                            for effect in effects {
+                                ui.weak(format!("{}  ·  {:08X}", effect.label(), piece.garment));
+                            }
                         }
                     });
-                    ui.label("Your other outfits and current look stay the same.");
+                    if p.requires_confirmation() {
+                        let mut confirmed = p.effects_confirmed();
+                        if ui.checkbox(&mut confirmed, "Approve the listed piece changes").changed() {
+                            p.confirm_effects(confirmed);
+                        }
+                    }
                     let ready = p.visual_error.is_none();
+                    let approved = p.effects_confirmed();
                     ui.horizontal_wrapped(|ui|{
                         if ready {
-                            confirm=ui.add(crate::studio_ui::primary(&format!("Use slot {number}"))).clicked();
+                            confirm=ui.add_enabled(approved,crate::studio_ui::primary(&format!("Use slot {number}"))).clicked();
                         }
-                        stage=ui.button(if ready {"Edit first"}else{"Edit entries only"}).clicked();
+                        stage=ui.add_enabled(approved,egui::Button::new(if ready {"Edit first"}else{"Edit entries only"})).clicked();
                         if ui.button("Back").clicked(){self.pending=None;}
                         cancel=ui.button("Cancel").clicked();
                     });
                 }
             });
         }
-        if stage && let Some(p) = self.pending.take() {
+        if stage && self.pending.as_ref().is_some_and(recipe::Review::effects_confirmed)
+            && let Some(p) = self.pending.take()
+        {
             draft.edit = p.outfit;
+            draft.player_representation = p.player;
             draft.load_layers(save, view);
             draft.hidden = p.hidden;
             draft.grants = p.grants;
@@ -271,11 +280,36 @@ mod tests {
         assert_eq!(share.pending.as_ref().unwrap().outfit, from.record);
         click!("Cancel");
         assert!(!share.open && !applied && save.bytes() == SAMPLE);
+
+        const EXTRA: u32 = 0x03ca8ee1;
+        let mut with_extra = from.record.clone();
+        view.stage_piece(&mut with_extra, EXTRA).unwrap();
+        let raw = recipe::encode(
+            &save, &view, from.key, &from.record, &with_extra, &[EXTRA].into_iter().collect(),
+        ).unwrap();
+        let risky_code = recipe::share_code(&raw, view.owner).unwrap();
+        click!("Import recipe");
+        share.text = risky_code;
+        click!("Preview");
+        let use_it = format!("Use slot {}", target.number);
+        click!(use_it.as_str());
+        click!("Edit first");
+        assert!(controls.contains_key("Add to wardrobe inventory  ·  03CA8EE1"));
+        assert!(!applied && !draft.dirty() && save.bytes() == SAMPLE);
+        click!("Approve the listed piece changes");
+        click!("Edit first");
+        assert_eq!(draft.edit, with_extra);
+        assert!(draft.grants.contains(&EXTRA));
+        assert!(!applied && save.bytes() == SAMPLE);
+
+        draft = Draft::new(target);
         click!("Import recipe");
         share.text = copied.clone();
         click!("Preview");
         assert!(save.bytes() == SAMPLE);
-        let use_it = format!("Use slot {}", target.number);
+        if share.pending.as_ref().unwrap().requires_confirmation() {
+            click!("Approve the listed piece changes");
+        }
         click!(use_it.as_str());
         assert!(applied);
         assert_eq!(
@@ -463,7 +497,7 @@ mod draft_decoration_sharing_regressions {
         assert!(code.starts_with("VSO2-J-"));
 
         let receiver_view = Wardrobe::read(&receiver, OWNER).unwrap();
-        let reviewed =
+        let mut reviewed =
             recipe::review(&receiver, &receiver_view, target.key, code.as_bytes()).unwrap();
         assert_eq!(reviewed.outfit, draft.edit);
         assert_eq!(reviewed.hidden, hidden);
@@ -480,9 +514,22 @@ mod draft_decoration_sharing_regressions {
         let json_review = recipe::review(&receiver, &receiver_view, target.key, &json).unwrap();
         assert_eq!(json_review.outfit, reviewed.outfit);
         assert_eq!(json_review.hidden, reviewed.hidden);
+        assert!(reviewed.reviewed_pieces().all(|(_, effects)| {
+            effects.contains(&recipe::RecipeEffect::NpcVisualOverride)
+        }));
+        let before = receiver.bytes();
+        assert!(reviewed.apply(&mut receiver).is_err());
+        assert_eq!(receiver.bytes(), before);
+        reviewed.confirm_effects(true);
         reviewed.apply(&mut receiver).unwrap();
         let reopened = Save::load(&receiver.bytes()).unwrap();
         let reopened_view = Wardrobe::read(&reopened, OWNER).unwrap();
+        for (piece, effects) in reviewed.reviewed_pieces() {
+            assert_eq!(
+                effects.contains(&recipe::RecipeEffect::NpcInventoryRecord),
+                !receiver_view.owned.contains_key(&piece.garment) && reopened_view.owned.contains_key(&piece.garment)
+            );
+        }
         let slot = reopened_view
             .slots
             .iter()

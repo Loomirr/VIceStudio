@@ -66,6 +66,7 @@ impl Relationship {
 
 #[derive(Debug, Default)]
 struct State {
+    individual: Option<(i64, i64)>,
     actors: [Option<Actor>; 2],
     bond: Option<Relationship>,
 }
@@ -114,6 +115,7 @@ fn inspect(save: &Save) -> Result<State, String> {
         })
     });
     Ok(State {
+        individual: root["$0x3ad16e12"].as_i64().zip(root["$0x4dd72bd6"].as_i64()),
         actors,
         bond: Relationship::read(root),
     })
@@ -408,6 +410,10 @@ impl Panel {
         if let Some(bond) = &self.state.bond {
             studio_ui::surface(12).show(ui, |ui| {
                 ui.heading("Lucia & Jason’s relationship");
+                if let Some((lucia, jason)) = self.state.individual {
+                    ui.label(format!("Individual values · Lucia {lucia} · Jason {jason}"))
+                        .on_hover_text("These are separate from the shared score. Their effect is still unknown.");
+                }
                 ui.weak(format!(
                     "Saved score {} · Stored level {} · Story range {}–{}",
                     bond.value, bond.level, bond.lower, bond.cap

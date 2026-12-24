@@ -11,10 +11,10 @@ pub(crate) fn enabled() -> bool {
 
 pub(crate) fn settings(ui: &mut eframe::egui::Ui) {
     let mut on = enabled();
-    if ui.checkbox(&mut on, "Privacy mode").changed() {
+    if crate::studio_ui::switch(ui, &mut on, "Privacy mode", "Hides file names and folders. On again every time you start.").changed() {
         MASK.set(on);
     }
-    ui.weak("Hides local paths and filenames in VIce. Resets to on when you restart. File pickers, copied paths and GarlicTransfer can still show personal information.");
+    ui.weak("File pickers, copied paths and GarlicTransfer can still show personal information.");
     ui.add_space(12.);
 }
 

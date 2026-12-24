@@ -1,5 +1,6 @@
 //! Native inventory grants are independent of the named outfit editor.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use wardrobe::npc_clothing::{self, KODAK_PENDANT};
 #[path = "npc_compare.rs"]
@@ -30,13 +31,15 @@ fn exact_inventory_picker_uses_original_ids_and_fits() {
             .iter()
             .filter(|r| npc_clothing::shared().contains_key(&r.id))
         {
-            assert!(npc_clothing::player_item(body, r.id) && seen.insert(r.id));
+            assert!(npc_clothing::reviewable_player_item(body, r.id) && seen.insert(r.id));
             let wearer = npc_clothing::shared()[&r.id].split(", ").next().unwrap();
             assert!(r.terms.contains(&wearer.to_lowercase()) && !r.label.starts_with("Garment "));
             let mut draft = original.clone();
             let view = Wardrobe::read(&draft, body).unwrap();
             if !view.owned.contains_key(&r.id) {
-                clothing::grant(&mut draft, body, r.id).unwrap();
+                let pending = PlayerReview::plan(&draft, body, r.id).unwrap();
+                assert_eq!(draft.bytes(), original.bytes());
+                pending.apply(&mut draft, body).unwrap();
             }
             let reopened = Save::load(&draft.bytes()).unwrap();
             assert_eq!(
@@ -49,11 +52,34 @@ fn exact_inventory_picker_uses_original_ids_and_fits() {
             );
         }
     }
-    assert_eq!(seen.len(), 51);
+    assert_eq!(seen.len(), npc_clothing::shared().len());
+    assert!(seen.len() >= 51);
     for id in [KODAK_PENDANT, 0xc3eec7e4, 0x4928ba55, 0x5cab126b] {
         assert!(!seen.contains(&id));
     }
 }
+struct PlayerReview {
+    request: clothing::ReviewGrant,
+    source: [u8; 32],
+}
+
+impl PlayerReview {
+    fn plan(save: &Save, owner: wardrobe::Owner, item: u32) -> Result<Self, String> {
+        Ok(Self {
+            request: clothing::ReviewGrant::plan(save, owner, item)?,
+            source: Sha256::digest(save.bytes()).into(),
+        })
+    }
+
+    fn apply(self, save: &mut Save, owner: wardrobe::Owner) -> Result<(), String> {
+        let current: [u8; 32] = Sha256::digest(save.bytes()).into();
+        if self.request.owner() != owner || self.source != current {
+            return Err("The selected save or character changed. Review this garment again.".into());
+        }
+        self.request.apply(save)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Picker {
     rows: Vec<Choice>,
@@ -66,6 +92,7 @@ pub(super) struct Picker {
     confirm_wear: Option<(u32, u32)>,
     hidden: wardrobe::npc_wear::layers::Hidden,
     confirm_record: Option<u32>,
+    confirm_player: Option<PlayerReview>,
     body: Option<wardrobe::Owner>,
     matches_only: bool,
     exact_only: bool,
@@ -90,7 +117,7 @@ impl Picker {
                 self.probe.preview();
             }
         }
-        if self.reviewing.is_none() && self.versions.is_none() {
+        if self.reviewing.is_none() && self.versions.is_none() && self.confirm_player.is_none() {
             if !self.probe.open && !self.compare.active() && ui.button("Appearance check").on_hover_text("Compare your saved pieces with NPC presets and built-in texture IDs. No game files needed.").clicked() {
                 self.probe.open = true;
             }
@@ -109,7 +136,7 @@ impl Picker {
         for j in npc_clothing::jewelry() {
             jewelry.entry(j.piece.garment).or_insert(j);
         }
-        for (id, g) in npc_clothing::inventory_candidates(who) {
+        for (id, g) in npc_clothing::inventory_review_candidates(who) {
             let jewel = jewelry.get(&id);
             let mut terms = format!("{id:08x} {} {} ", g.name, garment_category(id, who));
             if let Some(j) = jewel {
@@ -131,7 +158,7 @@ impl Picker {
             });
         }
         for (&id, &wearers) in npc_clothing::shared() {
-            if !npc_clothing::player_item(who, id) {
+            if !npc_clothing::reviewable_player_item(who, id) {
                 continue;
             }
             if let Some(existing) = self.rows.iter_mut().find(|r| r.id == id) {
@@ -161,8 +188,24 @@ impl Picker {
             self.links = clothing::OutfitLinks::available(save, view);
             self.reviewing = None;
             self.confirm_record = None;
+            self.confirm_player = None;
             self.confirm_wear = None;
             self.hidden.clear();
+        }
+        if let Some(review) = self.confirm_player.as_ref() {
+            let item = review.request.item();
+            let title = garment_name(item, view.owner);
+            ui.heading(format!("Review {title}"));
+            ui.label(format!("{} · item {item:08X} · slot {:08X}", view.owner.name(), review.request.slot()));
+            ui.label("Store this item with its existing closet visibility.");
+            if ui.button("Confirm inventory record").clicked() {
+                let review = self.confirm_player.take().unwrap();
+                return Some(review.apply(save, view.owner).map(|_| format!("Stored {title} in the inventory.")));
+            }
+            if ui.button("Cancel review").clicked() {
+                self.confirm_player = None;
+            }
+            return None;
         }
         if let Some(links) = self.reviewing.and_then(|index| self.links.get(index)) {
             if ui.button("← NPC pieces").clicked() {
@@ -227,17 +270,15 @@ impl Picker {
                             ui.colored_label(ICE, "In inventory");
                         } else {
                             let b = ui.add_enabled(
-                                action.is_none(),
-                                egui::Button::new("Add player version"),
+                                action.is_none() && self.confirm_player.is_none(),
+                                egui::Button::new("Review player version"),
                             );
                             self.version_pages.track(&b);
                             if b.clicked() {
-                                action =
-                                    Some(clothing::grant(save, view.owner, choice).map(|_| {
-                                        format!(
-                                            "Added {title} to the inventory. Outfits unchanged."
-                                        )
-                                    }));
+                                match PlayerReview::plan(save, view.owner, choice) {
+                                    Ok(review) => self.confirm_player = Some(review),
+                                    Err(error) => action = Some(Err(error)),
+                                }
                             }
                         }
                     });
@@ -269,8 +310,7 @@ impl Picker {
         self.exact_only = scope == 2;
         ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Character, piece, or ID").desired_width(185.));
+            crate::studio_ui::search_field(ui, &mut self.query, "Character, piece, or ID", 270.);
             if ui.button("Kodak’s pendant").clicked() {
                 self.matches_only = false;
                 self.exact_only = false;
@@ -311,9 +351,9 @@ impl Picker {
                 (self.cross || !r.foreign || view.owned.contains_key(&r.id))
                     && (!self.exact_only
                         || npc_clothing::shared().contains_key(&r.id)
-                            && npc_clothing::player_item(view.owner, r.id))
+                            && npc_clothing::reviewable_player_item(view.owner, r.id))
                     && (!self.matches_only
-                        || npc_clothing::player_item(view.owner, r.id)
+                        || npc_clothing::reviewable_player_item(view.owner, r.id)
                         || !npc_clothing::player_versions(view.owner, r.id).is_empty())
                     && self.group.is_none_or(|g| g == r.category)
                     && query
@@ -329,7 +369,7 @@ impl Picker {
         }
         let closet = matches
             .iter()
-            .filter(|r| npc_clothing::player_item(view.owner, r.id))
+            .filter(|r| npc_clothing::reviewable_player_item(view.owner, r.id))
             .count();
         let variants = matches
             .iter()
@@ -354,10 +394,9 @@ impl Picker {
         ) {
             let r = matches[i];
             ui.push_id(r.id, |ui| {
-                crate::studio_ui::surface(10).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
+                crate::studio_ui::item_card(ui, |ui| {
                     let owned = view.owned.contains_key(&r.id);
-                    let normal = npc_clothing::player_item(view.owner, r.id);
+                    let normal = npc_clothing::reviewable_player_item(view.owner, r.id);
                     let versions=npc_clothing::player_versions(view.owner,r.id);
                     if r.id==KODAK_PENDANT {
                         ui.colored_label(AMBER,"Use a saved outfit for this chain. Adding it to inventory alone didn’t work.")
@@ -444,24 +483,29 @@ impl Picker {
                                 if confirming { ui.colored_label(AMBER,wardrobe::npc_wear::NPC_LAYER_NOTE); if ui.small_button("Cancel wear test").clicked(){self.confirm_wear=None;} }
                             }
                         }
-                        if !owned {
+                        if !owned && normal {
+                            let button = ui.add_enabled(result.is_none() && self.confirm_player.is_none(),
+                                egui::Button::new("Review inventory record"));
+                            self.pager.track(&button);
+                            if button.clicked() {
+                                self.confirm_record = None;
+                                self.confirm_wear = None;
+                                match PlayerReview::plan(save, view.owner, r.id) {
+                                    Ok(review) => self.confirm_player = Some(review),
+                                    Err(error) => result = Some(Err(error)),
+                                }
+                            }
+                        }
+                        if !owned && (!normal || !states.is_empty())
+                            && npc_clothing::inventory_slot(view.owner, r.id).is_some()
+                        {
                             let confirming = self.confirm_record == Some(r.id);
                             let b = ui.add_enabled(
-                                result.is_none(),
-                                egui::Button::new(if normal {
-                                    "Add to wardrobe"
-                                } else if confirming {
-                                    "Confirm test record"
-                                } else {
-                                    "Test inventory record"
-                                }),
+                                result.is_none() && self.confirm_player.is_none(),
+                                egui::Button::new(if confirming { "Confirm test record" } else { "Test inventory record" }),
                             );
                             self.pager.track(&b);
-                            if b.clicked() && normal {
-                                result = Some(
-                                    clothing::grant(save, view.owner, r.id)
-                                        .map(|_| format!("Added {} to the inventory.", r.label)));
-                            } else if b.clicked() && confirming {
+                            if b.clicked() && confirming {
                                 result = Some(clothing::grant_npc(save, view.owner, r.id).map(|_| {
                                         "Test record stored. No closet unlock or outfit change."
                                             .into()
@@ -470,7 +514,7 @@ impl Picker {
                             } else if b.clicked() {
                                 self.confirm_record=Some(r.id);
                             }
-                            if confirming && !normal { ui.colored_label(AMBER,"Experimental inventory write. This does not unlock the closet or change the outfit. Continue?"); if ui.small_button("Cancel test").clicked(){self.confirm_record=None;} }
+                            if confirming { ui.colored_label(AMBER,"Experimental inventory write. This does not unlock the closet or change the outfit. Continue?"); if ui.small_button("Cancel test").clicked(){self.confirm_record=None;} }
                         }
                     });
                 });
@@ -478,5 +522,69 @@ impl Picker {
             });
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use wardrobe::Owner;
+
+    const STORY: &[u8] = include_bytes!("../fixtures/wardrobe-story.jsav");
+
+    #[test]
+    fn native_mall_rats_inventory_mapping_survives_player_identity_overlap() {
+        for piece in wardrobe::npc_wear::MALL_RATS {
+            assert!(!npc_clothing::player_item(Owner::Jason, piece.garment));
+            assert!(npc_clothing::inventory_slot(Owner::Jason, piece.garment).is_some());
+            assert!(wardrobe::npc_wear::render_states(Owner::Jason, piece.garment).contains(&piece.state));
+        }
+        let overlap = 0xfe65abc4;
+        assert!(npc_clothing::reviewable_player_item(Owner::Jason, overlap));
+        assert_eq!(npc_clothing::inventory_slot(Owner::Jason, overlap), Some(0x0c065c44));
+        assert!(!npc_clothing::reviewable_player_item(Owner::Lucia, overlap));
+        assert!(wardrobe::clothing::ReviewGrant::plan(
+            &Save::load(include_bytes!("../fixtures/wardrobe-story.jsav")).unwrap(),
+            Owner::Lucia, overlap
+        ).is_err());
+        assert_eq!(npc_clothing::inventory_slot(Owner::Lucia, overlap), Some(0x0c065c44));
+    }
+
+    #[test]
+    fn protected_exact_match_review_leaves_visibility_and_other_character_alone() {
+        let mut save = Save::load(STORY).unwrap();
+        let (owner, item) = [Owner::Jason, Owner::Lucia].into_iter().find_map(|owner| {
+            let wardrobe = Wardrobe::read(&save, owner).unwrap();
+            npc_clothing::shared().keys().copied().find(|&id| {
+                let entry = &clothing::catalogue()[&id];
+                entry.source_protected && entry.fits(owner) && !wardrobe.owned.contains_key(&id)
+                    && PlayerReview::plan(&save, owner, id).is_ok()
+            }).map(|id| (owner, id))
+        }).expect("synthetic wardrobe has a missing protected exact match");
+        let other = if owner == Owner::Jason { Owner::Lucia } else { Owner::Jason };
+        let sibling = Wardrobe::read(&save, other).unwrap().owned;
+        let original = save.bytes();
+        let slot = clothing::catalogue()[&item].slot;
+        let former_visibility = clothing::VisibilityIndex::read(&save).unwrap().get(item);
+
+        assert!(!npc_clothing::player_item(owner, item));
+        assert!(npc_clothing::inventory_slot(owner, item).is_none());
+        let review = PlayerReview::plan(&save, owner, item).unwrap();
+        assert!(review.apply(&mut save, other).is_err());
+        assert_eq!(save.bytes(), original);
+
+        let review = PlayerReview::plan(&save, owner, item).unwrap();
+        let mut different = Save::load(include_bytes!("../fixtures/wardrobe-equipped-story.jsav")).unwrap();
+        let before = different.bytes();
+        assert!(review.apply(&mut different, owner).is_err());
+        assert_eq!(different.bytes(), before);
+
+        PlayerReview::plan(&save, owner, item).unwrap().apply(&mut save, owner).unwrap();
+        let reopened = Save::load(&save.bytes()).unwrap();
+        assert_eq!(Wardrobe::read(&reopened, owner).unwrap().owned.get(&item), Some(&slot));
+        assert_eq!(Wardrobe::read(&reopened, other).unwrap().owned, sibling);
+        assert!(clothing::VisibilityIndex::read(&reopened).unwrap().get(item) == former_visibility);
+        let baseline = Save::load(&original).unwrap();
+        assert_eq!(reopened.section_bytes(wardrobe::APPEARANCE), baseline.section_bytes(wardrobe::APPEARANCE));
     }
 }

@@ -1,5 +1,5 @@
-// Face choices use native appearance records. Earlier edit logic references
-// Save Garage 1.55.0 barber.py and storyhair.py. See CREDITS.md.
+// Face choices use native appearance records. Face and preset IDs come from game
+// assets, scripts and game-written saves.
 use super::{APPEARANCE, BASE, Body, KIT, KITS, OUTFIT_SLOTS, PLAYERS, RECORDS, STATE, Save, hash};
 use eframe::egui;
 use serde::Deserialize;

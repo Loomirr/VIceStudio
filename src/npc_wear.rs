@@ -1,6 +1,8 @@
 //! The current look is separate from named outfit templates and inventory.
 //! Game record provenance and console caveats are in CREDITS.md.
 use super::*;
+#[path = "garment_tints.rs"]
+pub(crate) mod tints;
 use crate::save::raw_at;
 use npc_clothing::KODAK_PENDANT as PENDANT;
 use serde_json::value::RawValue;
@@ -511,24 +513,44 @@ pub(super) fn wear_piece(save: &mut Save, owner: Owner, piece: Piece) -> Result<
 
 pub(super) const NPC_LAYER_NOTE: &str = "NPC clothes layer over the character’s regular clothes. Pieces can overlap or clip. The in-game wardrobe may not list them.";
 
+fn kit_batch(prefix: u8) -> &'static str {
+    use std::io::{Cursor, Read};
+    static BATCHES: [OnceLock<String>; 256] = [const { OnceLock::new() }; 256];
+    BATCHES[prefix as usize].get_or_init(|| {
+        let bytes = include_bytes!("../assets/native-kit-rows.zip");
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).expect("kit archive");
+        let mut file = zip.by_index(prefix as usize).expect("kit batch");
+        assert_eq!(file.name(), format!("{prefix:02x}.json"));
+        let mut text = String::new();
+        file.read_to_string(&mut text).expect("kit rows");
+        text
+    })
+}
+
+fn kit_rows(prefix: u8) -> &'static BTreeMap<u32, BundledRenderRow> {
+    type Batch = OnceLock<BTreeMap<u32, BundledRenderRow>>;
+    static ROWS: [Batch; 256] = [const { OnceLock::new() }; 256];
+    ROWS[prefix as usize].get_or_init(|| {
+        let mut batch = BTreeMap::new();
+        for source in [kit_batch(prefix), include_str!("../assets/cast-layers.json")] {
+            for raw in original_rows(source).expect("appearance records") {
+                let value: Value = serde_json::from_str(raw).expect("appearance row");
+                let id = hash(&value[GARMENT]["$data"]).expect("garment ID");
+                if (id >> 24) as u8 == prefix {
+                    batch.insert(id, BundledRenderRow::new(raw, &value));
+                }
+            }
+        }
+        batch
+    })
+}
+
 fn render_record(owner: Owner, piece: Piece) -> Option<&'static str> {
-    static GAME: OnceLock<BTreeMap<u32, BundledRenderRow>> = OnceLock::new();
     let from_preset = if owner == Owner::Lucia && LUCIA.iter().any(|entry| entry.0 == piece.garment) {
         single_render_row(piece.garment).ok()
     } else {
         None
     };
-    let game = GAME.get_or_init(|| {
-        [
-            include_str!("../assets/npc-wear-archive-render.json"),
-            include_str!("../assets/cast-layers.json"),
-        ].into_iter().flat_map(|data| original_rows(data).expect("NPC appearance records"))
-            .map(|row| {
-                let value: Value = serde_json::from_str(row).expect("NPC appearance row");
-                (hash(&value[GARMENT]["$data"]).expect("NPC garment ID"), BundledRenderRow::new(row, &value))
-            })
-            .collect()
-    });
     let native = npc_clothing::archived(piece).map(|row| row.record);
     // Keep the original PS5-tested layouts for F, H, I, J and K.
     if native.is_some() && from_preset.is_none() && !DOOK.iter().any(|r| r.0 == piece.garment)
@@ -537,6 +559,7 @@ fn render_record(owner: Owner, piece: Piece) -> Option<&'static str> {
     {
         return native;
     }
+    let game = kit_rows((piece.garment >> 24) as u8);
     [from_preset, game.get(&piece.garment)]
         .into_iter()
         .flatten()
@@ -575,6 +598,14 @@ pub(super) const MALL_RATS: [Piece; 5] = [
     Piece { garment: 0x6d82a4a8, state: 0x1e2f0834 },
     Piece { garment: PENDANT, state: BASE },
 ];
+
+pub(super) fn fixed_npc_representation(owner: Owner, piece: Piece) -> bool {
+    if owner == Owner::Jason {
+        MALL_RATS.contains(&piece) || jeans(piece.garment) && piece.state == BASE
+    } else {
+        piece.state == BASE && LUCIA.iter().any(|entry| entry.0 == piece.garment)
+    }
+}
 
 pub(super) fn mall_rats(view: &Wardrobe) -> Result<Outfit, String> {
     if view.owner != Owner::Jason {
@@ -643,17 +674,17 @@ pub(super) fn prepare_named(
 ) -> Result<usize, String> {
     let view = Wardrobe::read(save,owner)?;
     let hidden = layers::read(save,&view,expected);
-    prepare_with_layers(save,owner,key,expected,&hidden)
+    prepare_with_layers(save, owner, key, expected, &hidden, &BTreeSet::new())
 }
 
-fn prepare_with_layers(save:&mut Save,owner:Owner,key:u32,expected:&Outfit,hidden:&layers::Hidden) -> Result<usize,String> {
+fn prepare_with_layers(save: &mut Save, owner: Owner, key: u32, expected: &Outfit, hidden: &layers::Hidden, player: &BTreeSet<Piece>) -> Result<usize, String> {
     layers::validate(owner,expected,hidden)?;
     let before = Wardrobe::read(save, owner)?;
     if key == before.active || !before.slots.iter().any(|s| s.key == key && &s.record == expected) {
         return Err("Reopen the saved outfit before preparing its clothes.".into());
     }
     let pieces: Vec<_> = expected.pieces.iter().copied().filter(|p|
-        npc_clothing::contains(owner, *p) && !npc_clothing::player_item(owner, p.garment)
+        super::recipe::recipe_npc(owner, *p, player)
     ).collect();
     if pieces.is_empty() {
         return Err("Choose an outfit with NPC pieces.".into());
@@ -1609,9 +1640,10 @@ mod tests {
         let code = recipe::share_code(&shared, owner).unwrap();
         assert!(code.len() < 150);
         for input in [code.as_bytes(), shared.as_slice()] {
-            let review=recipe::review(&source,&before,slot.key,input).unwrap();
+            let mut review=recipe::review(&source,&before,slot.key,input).unwrap();
             assert_eq!(review.visuals,5);
             let mut received=source.clone();
+            review.confirm_effects(true);
             review.apply(&mut received).unwrap();
             assert!(received.bytes()==draft.bytes());
             let reopened=Save::load(&received.bytes()).unwrap();

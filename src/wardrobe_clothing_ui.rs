@@ -11,10 +11,11 @@ use eframe::egui;
 pub(super) struct ClothesPanel {
     category: Option<&'static str>,
     search: String,
-    show_missing: bool,
+    pub(super) show_missing: bool,
     photos_only: bool,
     priced_only: bool,
     selected: Option<u32>,
+    add_review: Option<clothing::ReviewGrant>,
     options: Vec<(u32, String)>,
     body: Option<wardrobe::Owner>,
     revision: Option<u64>,
@@ -29,6 +30,8 @@ pub(super) struct ClothesPanel {
 }
 #[path = "npc_inventory.rs"]
 mod npc_inventory;
+#[path = "wardrobe_cleanliness.rs"]
+mod cleanliness;
 type Action = Option<Result<String, String>>;
 
 impl ClothesPanel {
@@ -37,6 +40,7 @@ impl ClothesPanel {
     }
     pub fn inventory(&mut self, ui: &mut egui::Ui, view: &Wardrobe, save: &mut Save) -> Action {
         if self.body != Some(view.owner) || self.revision != Some(save.revision()) {
+            self.add_review = None;
             self.revision = Some(save.revision());
             self.body = Some(view.owner);
             self.options = clothing::catalogue()
@@ -104,11 +108,8 @@ impl ClothesPanel {
         }
         let narrow = ui.available_width() < 655.;
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Search clothes or item ID")
-                    .desired_width((ui.available_width()-18.).clamp(90., 264.)),
-            );
+            let width = (ui.available_width() - 8.).clamp(140., 300.);
+            crate::studio_ui::search_field(ui, &mut self.search, "Search clothes or item ID", width);
             if narrow { ui.end_row(); }
             category_filter(ui, &mut self.category);
             ui.checkbox(&mut self.photos_only, "Has image");
@@ -154,32 +155,29 @@ impl ClothesPanel {
             &query,
         );
         let range = self.inventory_pages.range(ui, shown.len(), 8, scope);
-        for i in range {
-            let (id, name) = shown[i];
+        crate::studio_ui::tile_rows(ui, &shown[range], 250., 3, |ui, (id, name), width| {
             ui.push_id(("inventory-item", id), |ui| {
-                let (photo,shape) = catalog::garment_row(ui.ctx(), *id, view.owner.name());
-                let category = garment_category(*id, view.owner);
-                let detail = clothing::catalogue().get(id).and_then(|g| g.shop_price)
-                    .map(|price| format!("{category} · ${price}"));
-                let caption=detail.as_deref().unwrap_or(category);
-                let caption=if shape{format!("{caption} · Model only")}else{caption.to_string()};
-                let response = crate::studio_ui::record_row_with_photo(
-                    ui,
-                    name,
-                    &caption,
-                    crate::studio_ui::Icon::Shirt,
-                    self.selected == Some(*id),
-                    photo.as_ref(),
-                );
+                let (photo, shape) = catalog::garment_row(ui.ctx(), *id, view.owner.name());
+                let mut caption = garment_category(*id, view.owner).to_owned();
+                if let Some(price) = clothing::catalogue().get(id).and_then(|g| g.shop_price) {
+                    caption.push_str(&format!(" · ${price}"));
+                }
+                if shape {
+                    caption.push_str(" · Model only");
+                }
+                let response = crate::studio_ui::garment_tile(ui, width, photo.as_ref(), name, &caption, self.selected == Some(*id));
                 self.inventory_pages.track(&response);
                 if response.clicked() {
                     self.selected = Some(*id);
                 }
                 response.on_hover_text(format!("{name} · {id:08X}"));
             });
-        }
+        });
         if self.selected.is_none() && !shown.is_empty() {
             ui.weak("Select a garment for details.");
+        }
+        if self.add_review.as_ref().map(|plan| plan.item()) != self.selected || !self.show_missing {
+            self.add_review = None;
         }
         let id = self.selected?;
         let mut result = None;
@@ -201,11 +199,23 @@ impl ClothesPanel {
                     ui.weak(format!("Shop list price · ${price}"));
                 }
                 if self.show_missing {
-                    ui.weak("Adds this garment to the selected character’s wardrobe.");
-                    if ui.button("Add to wardrobe").clicked() {
-                        result = Some(clothing::grant(save, view.owner, id).map(|()| {
-                            format!("Added {} to the wardrobe.", garment_name(id, view.owner))
-                        }));
+                    if self.add_review.is_some() {
+                        ui.label(format!("{:?} · {} · {id:08X}", view.owner, garment_name(id, view.owner)));
+                        ui.weak("Adds this item to inventory. It may stay hidden in the wardrobe.");
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Confirm addition").clicked()
+                                && let Some(plan) = self.add_review.take() {
+                                result = Some(plan.apply(save).map(|()| {
+                                    format!("Added {} to inventory.", garment_name(id, view.owner))
+                                }));
+                            }
+                            if ui.button("Cancel").clicked() { self.add_review = None; }
+                        });
+                    } else if ui.button("Review addition").clicked() {
+                        match clothing::ReviewGrant::plan(save, view.owner, id) {
+                            Ok(plan) => self.add_review = Some(plan),
+                            Err(error) => result = Some(Err(error)),
+                        }
                     }
                 } else {
                     let rows: Vec<_> = view.rows.iter().filter(|r| r.garment == id).collect();
@@ -232,6 +242,11 @@ impl ClothesPanel {
     }
 
     pub fn current(&mut self, ui: &mut egui::Ui, view: &Wardrobe, save: &mut Save) -> Action {
+        if !self.pending()
+            && let Some(action) = wardrobe::npc_wear::tints::panel(ui, view, save, garment_name)
+        {
+            return Some(action);
+        }
         if view.owner == wardrobe::Owner::Jason
             && !self.pending()
             && let Some(action) = wardrobe::npc_wear::panel(ui, save)
@@ -248,6 +263,11 @@ impl ClothesPanel {
             ui.label("This save points to a missing active outfit record.");
             return None;
         };
+        if !self.pending()
+            && let Some(action) = cleanliness::panel(ui, view, save)
+        {
+            return Some(action);
+        }
         ui.strong(format!("{} pieces in the active outfit", look.pieces.len()));
         let saved = view.slots.iter().find(|s| s.key == view.active);
         ui.weak(if let Some(slot) = saved {
@@ -349,7 +369,7 @@ impl ClothesPanel {
         });
         let slot = view.owned.get(&old.garment).copied();
         if !view.active_changes_allowed()
-            || clothing::wearable(view.owner, old.garment) != slot
+            || view.owned_wearable(old.garment) != slot
             || !view
                 .rows
                 .iter()
@@ -366,7 +386,7 @@ impl ClothesPanel {
             .iter()
             .filter(|(id, s)| {
                 **s == slot
-                    && clothing::wearable(view.owner, **id) == Some(slot)
+                    && view.owned_wearable(**id) == Some(slot)
                     && view.states.contains_key(id)
             })
             .map(|(&id, _)| (id, garment_name(id, view.owner)))

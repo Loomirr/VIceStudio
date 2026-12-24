@@ -1,4 +1,5 @@
-//! Character capacity fields follow Save Garage's growth research (see vendor/NOTICE).
+//! Capacity attributes 0..3 are copied at 30..33 (health, stamina, melee stamina, special
+//! ability), matched against each save's own stat table.
 use crate::save::{Save, game_hash};
 use eframe::egui;
 use serde_json::Value;
@@ -47,8 +48,17 @@ fn hash_word(value: &Value) -> Option<u32> {
         .then_some(word as u32)
 }
 
+/// Story slots keep trained points and rank at 100 or less, but the game can raise
+/// the character's own attribute above that (105 seen in a story slot).
 fn capacity_value(value: &Value) -> Option<u8> {
-    u8::try_from(value.as_u64()?).ok().filter(|v| *v <= 100)
+    u8::try_from(value.as_u64()?).ok()
+}
+
+impl Capacity {
+    /// Values above 100 are shown but not edited until their meaning is known.
+    fn editable(&self) -> bool {
+        self.values.iter().all(|v| *v <= 100)
+    }
 }
 
 struct IntegerStats<'a> {
@@ -171,6 +181,39 @@ fn attributes(characters: &Value) -> Result<Attributes<'_>, String> {
     Ok(result)
 }
 
+/// Character section and the in-character attribute slots that mirror dirt
+/// (RPG dirtiness and skin dirtiness, each stored / 100 in every story slot).
+pub(crate) const CHARACTER_SECTION: u32 = CHARACTER;
+pub(crate) const DIRT_ATTRIBUTES: [usize; 2] = [17, 23];
+
+/// Paths and values of the given attribute slots for Lucia (0) or Jason (1).
+pub(crate) fn attribute_fields(
+    characters: &Value,
+    person: usize,
+    slots: &[usize],
+) -> Result<Vec<(String, u64)>, String> {
+    let all = attributes(characters)?;
+    let (values, path) = all
+        .get(person)
+        .and_then(Option::as_ref)
+        .ok_or("This character has no attribute record.")?;
+    slots
+        .iter()
+        .map(|&slot| {
+            let value = values
+                .get(slot)
+                .and_then(Value::as_u64)
+                .ok_or("Unsupported character attribute record.")?;
+            Ok((format!("{path}/{slot}"), value))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn physique_story_slots() -> Vec<(String, Save)> {
+    physique::tests::story_slots()
+}
+
 fn stat_owner(person: usize) -> u32 {
     game_hash(&format!("char{}", CHARACTERS[person].to_lowercase()))
 }
@@ -222,6 +265,9 @@ fn apply(save: &mut Save, person: usize, slot: usize, value: u8) -> Result<bool,
         .and_then(|row| row.get(slot))
         .and_then(Option::as_ref)
         .ok_or("Cannot verify all four capacity fields in this save.")?;
+    if !record.editable() {
+        return Err("This bar is saved above 100, so it can't be edited yet.".into());
+    }
     if record.values == [value; 4] {
         return Ok(false);
     }
@@ -268,70 +314,86 @@ impl CharacterPanel {
         })
     }
 
+    pub(crate) fn is_jason(&self) -> bool {
+        CHARACTERS[self.person] == "Jason"
+    }
+    /// What the last edit here was, for the list of changes.
+    pub(crate) fn note(&self) -> String {
+        let bar = self.message.trim_end_matches('.').replace(" capacity set to ", " bar at ");
+        if !bar.is_empty() {
+            return bar;
+        }
+        let who = CHARACTERS[self.person];
+        if self.profile_tab { format!("{who} · Profile") } else { self.physique.note(self.person).unwrap_or(who).to_owned() }
+    }
     pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
         self.refresh(save);
         ui.horizontal_wrapped(|ui| {
             for (n, name) in CHARACTERS.iter().enumerate() {
-                if ui.selectable_value(&mut self.person, n, *name).changed() {
+                if crate::studio_ui::pill(ui, self.person == n, name, "").clicked() && self.person != n {
+                    self.person = n;
                     self.message.clear();
                 }
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.profile_tab, false, "Training & bars");
-            ui.selectable_value(&mut self.profile_tab, true, "Profile & relationship");
-        });
-        ui.add_space(12.);
+        ui.add_space(6.);
+        crate::ocean::tabs(ui, &mut self.profile_tab, [(false, "Training & bars"), (true, "Profile & relationship")]);
+        ui.add_space(8.);
         if self.profile_tab {
             return self.profile.show(ui, save, self.person);
         }
         if self.physique.show(ui, save, self.person) {
+            self.message.clear();
             return true;
         }
-        ui.add_space(18.);
-        ui.heading("Maximum bar levels");
-        ui.add_space(10.);
         let values = match &self.cache.as_ref().unwrap().1 {
             Ok(items) => &items[self.person],
             Err(_) => {
-                ui.weak("This slot has no supported character capacity records.");
+                ui.weak("This save has no health, stamina or ability bars to edit.");
                 return false;
             }
         };
         let mut change = None;
-        for (n, (name, _)) in CAPACITIES.iter().enumerate() {
-            ui.push_id(n, |ui| {
-                crate::studio_ui::surface(12).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width().min(430.));
-                    ui.strong(*name);
-                    if let Some(record) = &values[n] {
-                        let selected = &mut self.choices[self.person][n];
-                        ui.weak(format!("Saved capacity · {}", record.values[0]));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add(egui::Slider::new(selected, 0..=100));
-                            if ui
-                                .add_enabled(
-                                    record.values != [*selected; 4],
-                                    crate::studio_ui::primary("Apply"),
-                                )
-                                .clicked()
-                            {
-                                change = Some((n, *selected));
+        let choices = &mut self.choices[self.person];
+        crate::studio_ui::group(ui, "Maximum bars", |ui| {
+            let across = if ui.available_width() >= 480. { CAPACITIES.len() } else { 2 };
+            let mut bar = |ui: &mut egui::Ui, n: usize, name: &str| {
+                ui.push_id(n, |ui| {
+                    let Some(record) = &values[n] else {
+                        ui.weak(format!("{name}: no linked record in this save."));
+                        return;
+                    };
+                    let chosen = &mut choices[n];
+                    if !record.editable() {
+                        let saved = record.values[0];
+                        crate::studio_ui::meter(ui, ("capacity", self.person, n), name, f32::from(saved) / 100., &saved.to_string());
+                        ui.weak("The game saved this above 100, so it can't be edited yet.");
+                        return;
+                    }
+                    crate::studio_ui::dial_slider(ui, ("capacity", self.person, n), name, chosen, 100);
+                    ui.vertical_centered(|ui| {
+                        if record.values != [*chosen; 4] {
+                            if ui.add(crate::studio_ui::primary("Apply")).clicked() {
+                                change = Some((n, *chosen));
                             }
-                            if *selected != record.values[0] && ui.small_button("Reset").clicked() {
-                                *selected = record.values[0];
+                            if *chosen != record.values[0] && ui.button("Reset").clicked() {
+                                *chosen = record.values[0];
                             }
-                        });
-                        if record.values != [record.values[0]; 4] {
-                            ui.weak("Saved values differ. Apply to synchronize all four.");
                         }
-                    } else {
-                        ui.weak("Linked capacity records unavailable in this slot.");
+                    });
+                    if record.values != [record.values[0]; 4] {
+                        ui.weak("The saved copies of this bar disagree. Apply sets them all.");
                     }
                 });
-            });
-            ui.add_space(4.);
-        }
+            };
+            for (row, names) in CAPACITIES.chunks(across).enumerate() {
+                ui.columns(across, |cols| {
+                    for (col, (name, _)) in names.iter().enumerate() {
+                        bar(&mut cols[col], row * across + col, name);
+                    }
+                });
+            }
+        });
         if let Some((slot, value)) = change {
             match apply(save, self.person, slot, value) {
                 Ok(true) => {
@@ -443,4 +505,29 @@ mod tests {
         assert_eq!(save.bytes(), original);
         assert!(apply(&mut save, 1, 0, 79).unwrap());
     }
+
+    #[test]
+    fn a_bar_above_100_is_shown_but_never_edited() {
+        // Mirrors a story slot: attribute 105, trained points and rank 100.
+        let mut save = Save::load(SAMPLE).unwrap();
+        let bar = inspect(&save).unwrap()[1][0].clone().unwrap();
+        let attributes: Vec<_> = bar.paths[..2].iter().map(|p| (p.as_str(), Value::from(105))).collect();
+        save.patch_section(CHARACTER, &attributes).unwrap();
+        let stats: Vec<_> = bar.paths[2..].iter().map(|p| (p.as_str(), Value::from(100))).collect();
+        save.patch_section(STATS, &stats).unwrap();
+        let read = inspect(&save).unwrap()[1][0].clone().unwrap();
+        assert_eq!(read.values, [105, 105, 100, 100]);
+        assert!(!read.editable());
+        let original = save.bytes();
+        for value in [0, 90, 100, 105] {
+            assert!(apply(&mut save, 1, 0, value).is_err());
+            assert_eq!(save.bytes(), original);
+        }
+        assert!(apply(&mut save, 1, 1, 77).unwrap());
+        assert_eq!(inspect(&save).unwrap()[1][0].as_ref().unwrap().values, [105, 105, 100, 100]);
+    }
+}
+#[cfg(test)]
+pub(crate) fn rehearse_body(save: &mut Save) -> Result<bool, String> {
+    physique::rehearse(save)
 }

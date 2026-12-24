@@ -1,48 +1,58 @@
-//! Story clock, active health and saved armour. Format reference: Save Garage
-//! 1.52.0, engine/world.py (see NOTICE). The clock is stored in three sections.
+//! Story clock, active health and saved armour. Field names match their game hashes.
+//! Six story slots showed how the values relate: months count from zero, both clocks
+//! agree, and the last spawn time is the same moment in seconds since 1970.
 use crate::save::Save;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use eframe::egui;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
-const SIMPLE: u32 = 0x765fb4e3;
-const PERSIST: u32 = 0x5399d3f4;
-const SPAWN: u32 = 0xec2a7ce9;
-const PED: u32 = 0xe528fe31;
-const LOOKS: u32 = 0x9653b39d;
-const TIME_KEYS: [&str; 3] = ["$0xc8893d05", "$0xfb8c5018", "$0xae65d6cb"];
-const SPAWN_TIME: &str = "/$0x24d043f2/$0xec2a7ce9/$0x45a134ec/$0xdee94c27/$0x98775f68";
+const SIMPLE: u32 = 0x765fb4e3; // SimpleVariables
+const PERSIST: u32 = 0x5399d3f4; // Persistence
+const SPAWN: u32 = 0xec2a7ce9; // ScriptInitialSpawn
+const PED: u32 = 0xe528fe31; // PlayerPed
+const LOOKS: u32 = 0x9653b39d; // PlayerAppearance
+const CLOCKS: [u32; 2] = [SIMPLE, PERSIST];
+const LAST_TIME: &str = "/$0x24d043f2/$0xec2a7ce9/$0x45a134ec/$0xdee94c27/$0x98775f68";
 const HEALTH: &str = "/$0x7a47cb05/$0xe528fe31/$0x0834e1d0";
 const PLAYERS: &str = "/$0x7a47cb05/$0x9653b39d/$0x32fe6867";
-const PARTS: &str = "$0x5e8a4ee1";
-const ARMOUR: &str = "$0x45b925e3";
-const LIMIT: &str = "$0x9f8e2fa0";
+/// 250 is the highest health seen in a story slot.
+const HEALTH_RANGE: std::ops::RangeInclusive<f64> = 1.0..=250.0;
+const UNSUPPORTED: &str = "This slot has unsupported world records.";
 
-fn clock(save: &Save, id: u32) -> Result<NaiveDateTime, String> {
-    let section = save.section_json(id)?;
-    let node = section
-        .pointer(&format!("/$0x7a47cb05/$0x{id:08x}"))
-        .ok_or("Missing world clock.")?;
-    let number = |key: &str| {
-        node[key]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or("Invalid clock field.")
-    };
-    let year = i32::try_from(number("$0x9ebbbabf")?).map_err(|_| "Invalid game year.")?;
-    let month = number("$0xbb64a995")?
-        .checked_add(1)
-        .ok_or("Invalid game month.")?;
-    NaiveDate::from_ymd_opt(year, month, number("$0xdbcb068b")?)
-        .and_then(|day| {
-            day.and_hms_opt(
-                number(TIME_KEYS[0]).ok()?,
-                number(TIME_KEYS[1]).ok()?,
-                number(TIME_KEYS[2]).ok()?,
-            )
-        })
-        .ok_or_else(|| "Unsupported in-game clock.".to_owned())
+fn clock_path(section: u32, field: &str) -> String {
+    format!("/$0x7a47cb05/$0x{section:08x}/{field}")
 }
+
+fn whole(doc: &Value, path: &str) -> Result<i64, String> {
+    doc.pointer(path).and_then(Value::as_i64).ok_or_else(|| UNSUPPORTED.into())
+}
+
+fn finite(value: Option<&Value>) -> Result<f64, String> {
+    value.and_then(Value::as_f64).filter(|n| n.is_finite()).ok_or_else(|| UNSUPPORTED.into())
+}
+
+fn clock(save: &Save, section: u32) -> Result<NaiveDateTime, String> {
+    let doc = save.section_json(section)?;
+    let part = |field: &str| {
+        u32::try_from(whole(&doc, &clock_path(section, field))?).map_err(|_| UNSUPPORTED.to_string())
+    };
+    let year = i32::try_from(part("$0x9ebbbabf")?).map_err(|_| UNSUPPORTED)?;
+    let month = part("$0xbb64a995")?.checked_add(1).ok_or(UNSUPPORTED)?;
+    NaiveDate::from_ymd_opt(year, month, part("$0xdbcb068b")?)
+        .and_then(|day| {
+            let [hour, minute, second] = TIME_FIELDS.map(|(field, _)| part(field).ok());
+            day.and_hms_opt(hour?, minute?, second?)
+        })
+        .ok_or_else(|| UNSUPPORTED.into())
+}
+
+/// Hour, minute and second fields, each with the reader for its value.
+const TIME_FIELDS: [(&str, fn(&NaiveTime) -> u32); 3] = [
+    ("$0xc8893d05", NaiveTime::hour),
+    ("$0xfb8c5018", NaiveTime::minute),
+    ("$0xae65d6cb", NaiveTime::second),
+];
 
 struct Part {
     path: String,
@@ -58,113 +68,74 @@ struct World {
 
 impl World {
     fn read(save: &Save) -> Result<Self, String> {
-        let time = clock(save, SIMPLE)?;
-        let spawn = save.section_json(SPAWN)?;
-        let clocks_agree = clock(save, PERSIST)? == time
-            && spawn.pointer(SPAWN_TIME).and_then(Value::as_i64)
-                == Some(time.and_utc().timestamp());
-        let health = save
-            .section_json(PED)?
-            .pointer(HEALTH)
-            .and_then(Value::as_f64)
-            .ok_or("Unrecognized player health.")?;
+        let now = clock(save, SIMPLE)?;
+        let last = whole(&save.section_json(SPAWN)?, LAST_TIME)?;
+        let health = finite(save.section_json(PED)?.pointer(HEALTH))?;
         let looks = save.section_json(LOOKS)?;
-        let players = looks
-            .pointer(PLAYERS)
-            .and_then(Value::as_array)
-            .ok_or("Missing saved character appearance.")?;
+        let players = looks.pointer(PLAYERS).and_then(Value::as_array).ok_or(UNSUPPORTED)?;
         let mut armour = Vec::new();
-        for (player, value) in players.iter().enumerate() {
-            for (index, part) in value[PARTS]
-                .as_array()
-                .ok_or("Unsupported saved armour.")?
-                .iter()
-                .enumerate()
-            {
+        for (player, record) in players.iter().enumerate() {
+            let parts = record["$0x5e8a4ee1"].as_array().ok_or(UNSUPPORTED)?;
+            for (index, part) in parts.iter().enumerate() {
                 armour.push(Part {
-                    path: format!("{PLAYERS}/{player}/{PARTS}/{index}/{ARMOUR}"),
-                    current: part[ARMOUR].as_f64().ok_or("Invalid armour value.")?,
-                    maximum: part[LIMIT].as_f64().ok_or("Invalid armour capacity.")?,
+                    path: format!("{PLAYERS}/{player}/$0x5e8a4ee1/{index}/$0x45b925e3"),
+                    current: finite(part.get("$0x45b925e3"))?,
+                    maximum: finite(part.get("$0x9f8e2fa0"))?,
                 });
             }
         }
         Ok(Self {
-            clock: time,
-            clocks_agree,
+            clock: now,
+            clocks_agree: clock(save, PERSIST)? == now && last == now.and_utc().timestamp(),
             health,
             armour,
         })
     }
 
-    fn apply(
-        &self,
-        save: &mut Save,
-        time: NaiveTime,
-        health: f64,
-        refill: bool,
-    ) -> Result<(), String> {
-        if health != self.health && !(1.0..=250.0).contains(&health) {
-            return Err("Enter health from 1 to 250.".into());
-        }
-        let mut next = save.clone();
+    /// Unchanged values are not rewritten. Any failure leaves the draft untouched.
+    fn apply(&self, save: &mut Save, time: NaiveTime, health: f64, refill: bool) -> Result<(), String> {
+        let mut edits: BTreeMap<u32, Vec<(String, Value)>> = BTreeMap::new();
         if time != self.clock.time() {
             if !self.clocks_agree {
-                return Err(
-                    "The three saved clock values disagree. This time edit cannot be verified."
-                        .into(),
-                );
+                return Err("The saved clocks disagree, so the time can’t be changed.".into());
             }
-            for id in [SIMPLE, PERSIST] {
-                let paths = TIME_KEYS.map(|k| format!("/$0x7a47cb05/$0x{id:08x}/{k}"));
-                let values = [time.hour(), time.minute(), time.second()];
-                let edits: Vec<_> = paths
-                    .iter()
-                    .zip(values)
-                    .map(|(path, v)| (path.as_str(), json!(v)))
-                    .collect();
-                next.patch_section(id, &edits)?;
+            for section in CLOCKS {
+                let fields = TIME_FIELDS.map(|(field, read)| (clock_path(section, field), json!(read(&time))));
+                edits.entry(section).or_default().extend(fields);
             }
-            next.patch_section(
-                SPAWN,
-                &[(
-                    SPAWN_TIME,
-                    json!(self.clock.date().and_time(time).and_utc().timestamp()),
-                )],
-            )?;
+            let moment = self.clock.date().and_time(time).and_utc().timestamp();
+            edits.entry(SPAWN).or_default().push((LAST_TIME.into(), json!(moment)));
         }
         if health != self.health {
-            next.patch_section(PED, &[(HEALTH, json!(health))])?;
+            if !HEALTH_RANGE.contains(&health) {
+                return Err("Enter a health value from 1 to 250.".into());
+            }
+            edits.entry(PED).or_default().push((HEALTH.into(), json!(health)));
         }
         if refill {
-            let edits: Vec<_> = self
-                .armour
-                .iter()
-                .filter(|p| p.maximum > p.current)
-                .map(|p| (p.path.as_str(), json!(p.maximum)))
-                .collect();
-            if !edits.is_empty() {
-                next.patch_section(LOOKS, &edits)?;
+            for part in self.armour.iter().filter(|part| part.current < part.maximum) {
+                edits.entry(LOOKS).or_default().push((part.path.clone(), json!(part.maximum)));
             }
         }
-        let verified = World::read(&next)?;
-        if verified.clock != self.clock.date().and_time(time)
-            || (time != self.clock.time() && !verified.clocks_agree)
-            || verified.health != health
-            || self.armour.len() != verified.armour.len()
-            || self.armour.iter().zip(&verified.armour).any(|(a, b)| {
-                a.path != b.path
-                    || a.maximum != b.maximum
-                    || b.current
-                        != if refill {
-                            a.current.max(a.maximum)
-                        } else {
-                            a.current
-                        }
-            })
-        {
-            return Err("The edited world values failed read-back.".into());
+        if edits.is_empty() {
+            return Ok(());
         }
-        *save = next;
+        let mut staged = save.clone();
+        staged.patch_sections(edits)?;
+        let after = Self::read(&Save::load(&staged.bytes())?)?;
+        let armour_kept = after.armour.len() == self.armour.len()
+            && after.armour.iter().zip(&self.armour).all(|(new, old)| {
+                let wanted = if refill { old.current.max(old.maximum) } else { old.current };
+                new.current == wanted && new.maximum == old.maximum
+            });
+        if after.clock != self.clock.date().and_time(time)
+            || after.clocks_agree != self.clocks_agree
+            || after.health != health
+            || !armour_kept
+        {
+            return Err("The world records changed unexpectedly. Nothing was applied.".into());
+        }
+        *save = staged;
         Ok(())
     }
 }
@@ -206,10 +177,7 @@ impl WorldPanel {
             self.reset(save);
         }
         ui.add_enabled_ui(!self.has_pending(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.map_tab, false, "Clock and health");
-                ui.selectable_value(&mut self.map_tab, true, "Map exploration");
-            })
+            crate::ocean::tabs(ui, &mut self.map_tab, [(false, "Clock and health"), (true, "Map exploration")]);
         });
         if self.map_tab {
             return match self.map.show(ui, save) {
@@ -224,9 +192,13 @@ impl WorldPanel {
             ui.label("This slot has no supported world records.");
             return false;
         };
-        crate::studio_ui::surface(13).show(ui, |ui| {
-            ui.set_min_width(ui.available_width().min(430.));
-            ui.heading("In this save");
+        ui.add_space(8.);
+        let clock = NaiveTime::parse_from_str(self.time.trim(), "%H:%M:%S").unwrap_or(w.clock.time());
+        let mut minutes = clock.hour() * 60 + clock.minute();
+        if crate::studio_ui::day_dial(ui, &mut minutes, w.clocks_agree) {
+            self.time = format!("{:02}:{:02}:00", minutes / 60, minutes % 60);
+        }
+        crate::studio_ui::group(ui, "In this save", |ui| {
             egui::Grid::new("world-controls")
                 .num_columns(2)
                 .spacing([20.0, 12.0])
@@ -251,6 +223,12 @@ impl WorldPanel {
                     ui.label(format!("{current:.1} / {maximum:.1}"));
                     ui.end_row();
                 });
+            let health = self.health.trim().parse::<f64>().unwrap_or(w.health);
+            let armour: (f64, f64) = w.armour.iter().fold((0., 0.), |t, p| (t.0 + if self.refill { p.maximum } else { p.current }, t.1 + p.maximum));
+            crate::studio_ui::meter(ui, "world-health", "Health", (health / *HEALTH_RANGE.end()) as f32, &format!("{health:.0}"));
+            if armour.1 > 0. {
+                crate::studio_ui::meter(ui, "world-armour", "Armour", (armour.0 / armour.1) as f32, &format!("{:.0}%", 100. * armour.0 / armour.1));
+            }
             if !w.clocks_agree {
                 ui.weak("Time editing is unavailable because the saved clocks disagree.");
             }
@@ -332,5 +310,59 @@ mod tests {
         assert_eq!(draft.bytes(), FIXTURE);
         assert!(w.apply(&mut draft, NaiveTime::MIN, f64::NAN, true).is_err());
         assert_eq!(draft.bytes(), FIXTURE);
+    }
+
+    fn edited(section: u32, path: &str, value: Value) -> Save {
+        let mut save = Save::load(FIXTURE).unwrap();
+        save.patch_section(section, &[(path, value)]).unwrap();
+        save
+    }
+
+    #[test]
+    fn months_count_from_zero_and_the_spawn_time_is_the_same_moment() {
+        // December is 11. A thirteenth month is refused.
+        let month = clock_path(SIMPLE, "$0xbb64a995");
+        let december = edited(SIMPLE, &month, json!(11));
+        assert_eq!(chrono::Datelike::month(&clock(&december, SIMPLE).unwrap()), 12);
+        assert!(!World::read(&december).unwrap().clocks_agree);
+        assert!(World::read(&edited(SIMPLE, &month, json!(12))).is_err());
+        let mut draft = Save::load(FIXTURE).unwrap();
+        let world = World::read(&draft).unwrap();
+        let time = NaiveTime::from_hms_opt(6, 7, 8).unwrap();
+        world.apply(&mut draft, time, world.health, false).unwrap();
+        let last = whole(&draft.section_json(SPAWN).unwrap(), LAST_TIME).unwrap();
+        assert_eq!(last, world.clock.date().and_time(time).and_utc().timestamp());
+        for id in [PED, LOOKS] {
+            assert_eq!(draft.section_bytes(id), Save::load(FIXTURE).unwrap().section_bytes(id));
+        }
+    }
+
+    #[test]
+    fn disagreeing_clocks_block_time_but_not_health() {
+        let mut draft = edited(SPAWN, LAST_TIME, json!(1));
+        let world = World::read(&draft).unwrap();
+        assert!(!world.clocks_agree);
+        let before = draft.bytes();
+        let time = NaiveTime::from_hms_opt(1, 2, 3).unwrap();
+        assert!(world.apply(&mut draft, time, world.health, false).is_err());
+        assert_eq!(draft.bytes(), before);
+        world.apply(&mut draft, world.clock.time(), 77.5, false).unwrap();
+        assert_eq!(World::read(&draft).unwrap().health, 77.5);
+    }
+
+    #[test]
+    fn health_limits_are_atomic() {
+        let mut draft = Save::load(FIXTURE).unwrap();
+        let world = World::read(&draft).unwrap();
+        let time = NaiveTime::from_hms_opt(1, 2, 3).unwrap();
+        for health in [0.0, 0.99, -5.0, 250.01, f64::INFINITY, f64::NAN] {
+            assert!(world.apply(&mut draft, time, health, true).is_err());
+            assert_eq!(draft.bytes(), FIXTURE);
+        }
+        for health in [1.0, 250.0] {
+            let mut draft = Save::load(FIXTURE).unwrap();
+            world.apply(&mut draft, world.clock.time(), health, false).unwrap();
+            assert_eq!(World::read(&draft).unwrap().health, health);
+        }
     }
 }

@@ -92,7 +92,7 @@ pub(crate) struct Panel {
 
 impl Panel {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, save: &Save) {
-        ui.collapsing("Export progress checklist", |ui| {
+        ui.scope(|ui| {
             ui.weak("Stunts, basketball and collectibles from your current draft. Unknown progress stays marked separately.");
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.remaining,"Only unfinished items");

@@ -22,10 +22,19 @@ pub(super) fn index(
         egui::StrokeKind::Inside,
     );
     let bar = Rect::from_min_size(bounds.min, vec2(bounds.width(), 38.));
+    if rows < manuals.len() && ui.rect_contains_pointer(bounds) {
+        let delta = ui.input(|i| i.raw_scroll_delta.y);
+        if delta.abs() > 0.5 {
+            *start = if delta < 0. { (*start + 1).min(manuals.len() - rows) } else { start.saturating_sub(1) };
+        }
+    }
+    let range = if rows == 0 { "No manual saves".to_string() }
+        else if bar.width() < 305. { format!("{}–{} / {}", *start + 1, *start + rows, manuals.len()) }
+        else { format!("Manual saves   {}–{} / {}", *start + 1, *start + rows, manuals.len()) };
     p.text(
         bar.left_center() + vec2(15., 0.),
         egui::Align2::LEFT_CENTER,
-        format!("Save library   ·   {} manual", manuals.len()),
+        range,
         display(14.5),
         WHITE,
     );

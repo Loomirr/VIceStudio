@@ -279,6 +279,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn tint_recipe_export_preserves_sibling_inventory_and_undo() {
         use crate::session::{Draft, Source};

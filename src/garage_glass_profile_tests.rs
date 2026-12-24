@@ -21,6 +21,7 @@ fn film_request(car: &Vehicle, starter: Option<film::Starter>, id: u32) -> Reque
     req
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn glass_completion_additions_and_guards() {
     let mut counts = [0; 5];
@@ -116,6 +117,6 @@ fn glass_completion_additions_and_guards() {
     println!(
         "Glass completion layouts compact/missing/panes/full/add {counts:?}, shop writes {checked}"
     );
-    assert_eq!(counts,[4,23,7,9,25]);
-    assert_eq!(checked,754);
+    assert_eq!(counts, [4, 35, 8, 20, 27]);
+    assert_eq!(checked, 1956);
 }

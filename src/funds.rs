@@ -542,6 +542,12 @@ impl Panel {
         }
     }
 
+    /// Whether this save has any shared money to show.
+    pub(crate) fn any(&mut self, save: &Save) -> bool {
+        self.refresh(save);
+        !self.forms.is_empty() || !self.problems.is_empty()
+    }
+
     pub(crate) fn summary(&mut self,ui:&mut egui::Ui,save:&Save,height:f32) {
         self.refresh(save);
         studio_ui::surface(20).show(ui,|ui|{
@@ -582,8 +588,7 @@ impl Panel {
         }
         let mut result = None;
         let pending_form = self.forms.iter().any(|f| f.balance.kind == Kind::Pending);
-        studio_ui::accent_card(ui, studio_ui::ICE, |ui| {
-            ui.heading("Shared balances");
+        studio_ui::group(ui, "Shared money", |ui| {
             let mut show_form = |ui: &mut egui::Ui, form: &mut Form| {
                 let a = &form.balance;
                 ui.horizontal_wrapped(|ui| {

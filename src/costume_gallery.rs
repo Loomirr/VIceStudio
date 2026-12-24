@@ -37,9 +37,9 @@ fn caption(item: &crate::catalog::Item) -> &str {
 // A display title can refer to multiple game keys. Keep every eligible
 // key on the same native profile and let the wearer choose before staging.
 pub(super) fn options(id: &str) -> Option<Vec<Preset>> {
-    let item = crate::catalog::items()
+    let item = crate::catalog::with_id(id)
         .iter()
-        .find(|item| item.group == "Outfits" && item.id == id)?;
+        .find(|item| item.group == "Outfits")?;
     let who = owner(item)?;
     let garments = garment_ids(item)?;
     let matches = super::costume_picker::matches_gallery(who, &garments, caption(item));
@@ -55,14 +55,20 @@ pub(super) fn resolve(id: &str) -> Option<Preset> {
     options(id)?.into_iter().next()
 }
 
-/// Return the current catalog row for the uniquely native Jason Mascot kit.
+/// Return the catalog row for the full Jason Mascot kit. Partial kits share its name.
 /// This avoids pinning the article's mutable catalog ID in code.
 pub(super) fn mascot_gallery_id() -> Option<&'static str> {
+    static MASCOT: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *MASCOT.get_or_init(find_mascot)
+}
+
+fn find_mascot() -> Option<&'static str> {
     let mut found = crate::catalog::items().iter().filter(|item| {
         item.group == "Outfits"
             && owner(item) == Some(Owner::Jason)
+            && caption(item).eq_ignore_ascii_case("Mascot")
             && resolve(&item.id).is_some_and(|preset| {
-                preset.owner == Owner::Jason && preset.name.eq_ignore_ascii_case("Mascot")
+                super::mascot::preset().is_some_and(|full| full.outfit == preset.outfit)
             })
     });
     let id = found.next()?.id.as_str();
@@ -83,9 +89,7 @@ mod tests {
             .iter()
             .filter(|item| resolve(&item.id).is_some())
             .count();
-        assert_eq!(outfits.len(), 52);
-        assert_eq!(linked, 49);
-        assert_eq!(outfits.len() - linked, 3);
+        assert_eq!((outfits.len(), linked), (2650, 2623));
     }
 
     #[test]

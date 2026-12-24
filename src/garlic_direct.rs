@@ -19,14 +19,14 @@ const UNAVAILABLE: &str = "GarlicSaves did not respond. Check your jobs before s
 const INVALID: &str = "Unexpected response from GarlicSaves. Check your jobs before retrying.";
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Access {
+pub(crate) struct Access {
     worker_key: String,
     installation_id: String,
 }
-fn safe(s: &str) -> bool {
+pub(crate) fn safe(s: &str) -> bool {
     !s.is_empty() && s.len() <= 1024 && s.bytes().all(|c| c.is_ascii_graphic())
 }
-fn slug(s: &str) -> bool {
+pub(crate) fn slug(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.bytes()
@@ -39,7 +39,7 @@ impl Access {
             .filter(|a| safe(&a.worker_key) && safe(&a.installation_id))
             .ok_or_else(|| "Invalid device approval. Reconnect VIce.".into())
     }
-    fn load() -> Option<Self> {
+    pub(crate) fn load() -> Option<Self> {
         let mut ptr = std::ptr::null_mut();
         // Only VIce's own dedicated current-user credential is ever read.
         unsafe {
@@ -61,7 +61,7 @@ impl Access {
             result
         }
     }
-    fn remember(&self) -> bool {
+    pub(crate) fn remember(&self) -> bool {
         let Ok(mut v) = serde_json::to_vec(self) else {
             return false;
         };
@@ -79,7 +79,7 @@ impl Access {
         };
         unsafe { CredWriteW(&c, 0) != 0 }
     }
-    fn forget() -> bool {
+    pub(crate) fn forget() -> bool {
         unsafe {
             CredDeleteW(VAULT, CRED_TYPE_GENERIC, 0) != 0
                 || windows_sys::Win32::Foundation::GetLastError() == 1168
@@ -105,7 +105,7 @@ fn handle(raw: *mut std::ffi::c_void) -> Res<Handle> {
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-fn request(
+pub(crate) fn request(
     path: &str,
     auth: Option<(&Access, &str)>,
     data: Option<(&str, &[u8])>,
@@ -202,9 +202,8 @@ fn request(
         {
             return Err(UNAVAILABLE.into());
         }
-        if !(200..=299).contains(&code) {
-            return Ok((code, vec![]));
-        }
+        // Keep a short error answer too: it says why (for example the daily limit).
+        let max = if (200..=299).contains(&code) { max } else { 4096 };
         let mut result = Vec::new();
         let mut buf = [0u8; 16384];
         let start = Instant::now();
@@ -216,6 +215,9 @@ fn request(
                 return Ok((code, result));
             }
             if n as usize > max - result.len() {
+                if !(200..=299).contains(&code) {
+                    return Ok((code, vec![]));
+                }
                 return Err(INVALID.into());
             }
             result.extend_from_slice(&buf[..n as usize]);
@@ -223,7 +225,7 @@ fn request(
         Err(UNAVAILABLE.into())
     }
 }
-fn http(code: u32) -> String {
+pub(crate) fn http(code: u32) -> String {
     match code {
         401 | 403 => {
             "Access denied. Check device approval and save-job permissions on GarlicSaves.".into()
@@ -233,7 +235,7 @@ fn http(code: u32) -> String {
         _ => format!("GarlicSaves returned HTTP {code}. Check your jobs before retrying."),
     }
 }
-fn parse(b: &[u8]) -> Res<Value> {
+pub(crate) fn parse(b: &[u8]) -> Res<Value> {
     serde_json::from_slice(b).map_err(|_| INVALID.into())
 }
 fn post_json(path: &str, v: Value) -> Res<(u32, Vec<u8>)> {
@@ -312,7 +314,36 @@ impl Worker {
     }
 }
 
-fn workspace(bytes: &[u8], slot: &str) -> Res<Vec<u8>> {
+/// Browser approval on this thread. `on_url` receives the approval page once.
+pub(crate) fn connect(stop: Arc<AtomicBool>, on_url: &dyn Fn(String)) -> Res<Access> {
+    let (tx, rx) = mpsc::channel();
+    let worker = Worker { tx, stop };
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| worker.authorize());
+        let mut access = None;
+        let mut error = None;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(Event::Approve(url)) => on_url(url),
+                Ok(Event::Connected(a)) => access = Some(a),
+                Ok(Event::Error(e)) => error = Some(e),
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) if !job.is_finished() => {}
+                Err(_) => break,
+            }
+            if job.is_finished() && access.is_some() {
+                break;
+            }
+        }
+        match job.join() {
+            Ok(Ok(())) => access.ok_or_else(|| INVALID.to_owned()),
+            Ok(Err(e)) => Err(error.unwrap_or(e)),
+            Err(_) => Err(INVALID.to_owned()),
+        }
+    })
+}
+
+pub(crate) fn workspace(bytes: &[u8], slot: &str) -> Res<Vec<u8>> {
     use std::io::Cursor;
     let mut z = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| INVALID)?;
     let only =
@@ -373,7 +404,7 @@ fn workspace(bytes: &[u8], slot: &str) -> Res<Vec<u8>> {
     }
     Ok(out.finish().map_err(|_| only)?.into_inner())
 }
-fn multipart(account: &str, zip: &[u8]) -> Res<(String, Vec<u8>)> {
+pub(crate) fn multipart(account: &str, zip: &[u8]) -> Res<(String, Vec<u8>)> {
     if account.len() != 16 || !account.bytes().all(|x| x.is_ascii_hexdigit()) {
         return Err("Missing PS5 account.".into());
     }

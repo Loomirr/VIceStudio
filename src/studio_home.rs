@@ -12,6 +12,8 @@ mod home_signs;
 mod motel_neon;
 #[path="home_library.rs"]
 mod home_library;
+#[path="home_stage.rs"]
+mod home_stage;
 
 #[derive(Clone,Copy,Default,PartialEq)]
 enum LibraryView {
@@ -79,6 +81,7 @@ struct Art {
     imports: Imports,
     crops: std::collections::BTreeMap<String,Framing>,
     photos: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    missions: std::collections::HashMap<&'static str, Option<egui::TextureHandle>>,
     scenes: Vec<(&'static str, egui::TextureHandle)>,
     current: usize,
     cards: [Option<egui::TextureHandle>; 2],
@@ -640,6 +643,7 @@ impl Art {
         let mut scenes = vec![];
         for (title, image) in [
             ("Cover", custom("Home.jpg").or_else(|| custom("Home.png"))),
+            ("Cortez", catalog::texture(ctx, "intro-cortez", include_bytes!("../assets/art/cortez-night.png"))),
             (
                 "After hours",
                 catalog::texture(ctx, "studio-vice-city-night", SCREENSHOT),
@@ -722,6 +726,7 @@ impl Art {
             steady_neon: prefs.as_ref().is_some_and(|p| p.steady_neon),
             crops:prefs.map(|p|p.crops).unwrap_or_default(),
             photos: Default::default(),
+            missions: Default::default(),
             scenes,
             current,
             logo,
@@ -787,27 +792,34 @@ impl Studio {
         art.lettering
             .paint(ui, rect, art.logo.as_ref(), art.steady_neon);
     }
-    pub(super) fn home_banner(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn home_banner(&mut self, ui: &mut egui::Ui, empty: bool) {
         let w = ui.available_width();
         // Keep the save entry point compact while retaining the customizable Home artwork.
         let compact = w < 760.;
-        let h = if compact { 126. } else { 128. };
+        let h = if empty { (ui.clip_rect().height() - 46.).max(365.) } else { 128. };
         let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let art = self.header_art(ui);
         let p = ui.painter_at(r);
-        let pad = 14.;
-        art.backdrop(ui, r);
-        p.rect_filled(r, 10, C::from_black_alpha(162));
-        p.rect_stroke(r, 10, Stroke::new(1., EDGE), egui::StrokeKind::Inside);
-        let title = Rect::from_min_size(r.min + vec2(pad, 8.), vec2((w * 0.48).max(1.), 44.));
+        let pad = if empty { w * 0.055 } else { 14. };
+        let title = if empty {
+            let width = (w * 0.68).min(480.);
+            Rect::from_min_size(r.min + vec2(pad, ((h - 270.) * 0.42).max(46.)), vec2(width, width * 0.23))
+        } else {
+            Rect::from_min_size(r.min + vec2(pad, 8.), vec2((w * 0.48).max(1.), 44.))
+        };
+        if empty {
+            let full = r.expand2(vec2(26., 23.));
+            art.backdrop(ui, full);
+            studio_ui::fade_down(ui.painter(), full, 0, 210);
+        } else {
+            art.backdrop(ui, r);
+            p.rect_filled(r, 10, C::from_black_alpha(162));
+        }
         art.lettering.paint(ui, title, art.logo.as_ref(), art.steady_neon);
-        p.text(
-            pos2(r.left() + pad, r.top() + 60.),
-            egui::Align2::LEFT_TOP,
-            if compact { "Open a save or choose one below." } else { "Open a save or choose one below. Your original stays unchanged." },
-            FontId::proportional(13.),
-            WHITE,
-        );
+        if !empty {
+            p.text(pos2(title.left(), r.top()+60.), egui::Align2::LEFT_TOP,
+                "Open a save or choose one below.", FontId::proportional(13.), WHITE);
+        }
 
         // Scene controls remain available in the banner on wide screens, while the
         // full artwork and framing controls remain in Customize Home at every size.
@@ -832,18 +844,43 @@ impl Studio {
         let mut customize = false;
         let mut open = false;
         let mut scan = false;
-        let action_rect = if compact {
-            Rect::from_min_max(pos2(r.left() + pad, r.bottom() - 42.), r.right_bottom() - vec2(pad, 8.))
-        } else {
-            Rect::from_min_max(pos2(r.right() - 292., r.bottom() - 43.), r.right_bottom() - vec2(pad, 8.))
-        };
-        ui.scope_builder(egui::UiBuilder::new().max_rect(action_rect), |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Customize").clicked() { customize = true; }
-                if ui.button("Scan folder…").clicked() { scan = true; }
-                if ui.add(studio_ui::primary("Open save…")).clicked() { open = true; }
+        if empty {
+            let content = Rect::from_min_max(pos2(title.left(), title.bottom()+8.), r.right_bottom()-vec2(pad, 0.));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+                ui.label(RichText::new("Drop a save or decrypted ZIP anywhere to start.").size(if compact { 15. } else { 18. }).color(WHITE));
+                ui.add_space(14.);
+                ui.horizontal_wrapped(|ui| {
+                    let size = vec2(if compact { 128. } else { 172. }, 44.);
+                    open = ui.add_sized(size, studio_ui::primary("Open save…")).clicked();
+                    scan = ui.add_sized(size, egui::Button::new("Scan folder…").fill(PANEL)).clicked();
+                });
+                ui.add_space(12.);
+                self.practice_links(ui);
+                ui.horizontal_wrapped(|ui| {
+                    customize = ui.small_button("Customize").clicked();
+                    if ui.link("Save folder").clicked() { self.go_to(Page::Settings); }
+                    if ui.link("Refresh").clicked() { self.transfer.refresh_archives(); }
+                });
             });
-        });
+        } else {
+            let action_rect = if compact {
+                Rect::from_min_max(pos2(r.left() + pad, r.bottom() - 42.), r.right_bottom() - vec2(pad, 8.))
+            } else {
+                Rect::from_min_max(pos2(r.right() - 292., r.bottom() - 43.), r.right_bottom() - vec2(pad, 8.))
+            };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(action_rect), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Customize").clicked() { customize = true; }
+                    if ui.button("Scan folder…").clicked() { scan = true; }
+                    if ui.add(studio_ui::primary("Open save…")).clicked() { open = true; }
+                });
+            });
+        }
+        self.home_actions(ui, open, scan, customize, r, title);
+    }
+
+    /// File buttons and Customize, shared by every Home layout.
+    fn home_actions(&mut self, ui: &egui::Ui, open: bool, scan: bool, customize: bool, banner: Rect, title: Rect) {
         if open { self.open_dialog(); }
         if scan && let Some(folder) = rfd::FileDialog::new().pick_folder() {
             self.imports = Some(Picker::start(vec![folder]));
@@ -855,27 +892,20 @@ impl Studio {
         }
         if customize { self.home.customizing = true; }
         if self.home.customizing {
-            self.art_dialog(ui.ctx(), r, title);
+            self.art_dialog(ui.ctx(), banner, title);
         }
     }
 
     fn art_dialog(&mut self, ctx: &egui::Context, banner:Rect, title:Rect) {
         let aspect=banner.aspect_ratio();
         let mut done = false;
-        let dialog=egui::Modal::new("home-art-dialog".into()).show(ctx, |ui|{
-            ui.set_width((ctx.screen_rect().width()-86.).clamp(285.,575.));
-            ui.set_max_height((ctx.screen_rect().height()-68.).clamp(300.,780.));
+        let head=studio_ui::Head{glyph:Icon::Gear,accent:PINK,title:"Customize Home",line:"Backdrop, title and save photos."};
+        let dialog=studio_ui::dialog(ctx,"home-art-dialog",600.,head,|ui|{
             ui.horizontal(|ui|{
-                ui.label(RichText::new("Customize Home").font(display(23.)).color(WHITE));
+                studio_ui::segmented(ui,"home-art-tabs",&mut self.home.art_tab,&[(0,"Style"),(1,"Save cards"),(2,"Shot guide")]);
                 ui.with_layout(Layout::right_to_left(Align::Center),|ui|{done=primary(ui,"Done");});
             });
-            ui.add_space(4.);
-            ui.horizontal(|ui|{
-                ui.selectable_value(&mut self.home.art_tab, 0, "Style");
-                ui.selectable_value(&mut self.home.art_tab, 1, "Save cards");
-                ui.selectable_value(&mut self.home.art_tab, 2, "Shot guide");
-            });
-            egui::ScrollArea::vertical().id_salt(("home-art",self.home.art_tab)).max_height((ui.available_height()-56.).max(150.)).show(ui,|ui|{
+            egui::ScrollArea::vertical().id_salt(("home-art",self.home.art_tab)).max_height((ctx.screen_rect().height()-232.).clamp(150.,640.)).show(ui,|ui|{
                 if let Some(art)=&mut self.home.art {
                     if self.home.art_tab==1 {
                         ui.checkbox(&mut self.home.prefer_slot_photo,"Use Timeline photos on Latest");
@@ -884,7 +914,7 @@ impl Studio {
                         art.card_controls(ui,self.home.card_aspect);
                         return;
                     }
-                    let width=ui.available_width();
+                    let width=ui.available_width().min(aspect * 118.);
                     let (preview,drag)=ui.allocate_exact_size(vec2(width,width/aspect),Sense::drag());
                     let (name,tex)=&art.scenes[art.current];
                     let ratio=aspect/tex.aspect_ratio();
@@ -1046,27 +1076,10 @@ impl Studio {
             return;
         }
         self.home.selected = self.home.selected.min(files.len() - 1);
-        let label = |i: usize| if crate::privacy::enabled() {
-            format!("Archive {}{}", i+1, if i==0 {" · newest"} else {""})
-        } else { crate::privacy::file(&files[i]) };
-        if files.len() > 1 {
-            egui::ComboBox::from_id_salt("home-archive")
-                .width(ui.available_width().min(460.) - 26.)
-                .truncate()
-                .selected_text(label(self.home.selected))
-                .show_ui(ui, |ui| {
-                    for i in 0..files.len() {
-                        ui.selectable_value(&mut self.home.selected, i, label(i));
-                    }
-                });
-        }
-        let path = &files[self.home.selected];
-        if self.home.scan.as_ref().is_none_or(|(p, _)| p != path) {
-            self.home.manual_start = 0;
-            self.home.manual_index = None;
-            self.home.filter.clear();
-            self.home.scan = Some((path.clone(), Picker::start(vec![path.clone()])));
-        }
+        let width = ui.available_width().min(460.) - 26.;
+        self.archive_picker(ui, width);
+        self.start_home_scan();
+        let path = self.transfer.home_archives()[self.home.selected].clone();
         let (_, scan) = self.home.scan.as_mut().unwrap();
         #[cfg(feature = "ui-capture")]
         match std::env::var("VICE_STUDIO_PREVIEW_PAGE").as_deref() {
@@ -1100,13 +1113,11 @@ impl Studio {
         ui.horizontal(|ui| {
             let wide = ui.available_width() >= 585.;
             if wide {
-                ui.label(RichText::new("PS5 library").font(display(22.)).color(WHITE))
+                ui.label(RichText::new("Your saves").font(display(22.)).color(WHITE))
                     .on_hover_text(crate::privacy::path(&path));
             }
             if count > 0 {
-                ui.selectable_value(&mut self.home.view, LibraryView::Latest, "Latest");
-                ui.selectable_value(&mut self.home.view, LibraryView::Gallery, "Gallery");
-                ui.selectable_value(&mut self.home.view, LibraryView::Timeline, "Timeline");
+                studio_ui::segmented(ui, "home-view", &mut self.home.view, &[(LibraryView::Latest, "Latest"), (LibraryView::Gallery, "Gallery"), (LibraryView::Timeline, "Timeline")]);
             }
             if !separate {ui.with_layout(Layout::right_to_left(Align::Center), &mut actions);}
         });
@@ -1179,7 +1190,8 @@ impl Studio {
             let index = usize::from(!slot.manual);
             let fallback_crop = art.card_crop(index);
             let local = art.slot_photo(ui.ctx(),slot.fingerprint);
-            let shot = local.as_ref().filter(|_|prefer_slot_photo);
+            let mission = art.mission(ui.ctx(), slot.title);
+            let shot = local.as_ref().filter(|_|prefer_slot_photo).or(mission.as_ref());
             let crop = if shot.is_some() { Framing {zoom:1.,x:0.5,y:0.5} } else { fallback_crop };
             let portrait = shot.or(art.cards[index].as_ref());
             let (open, add_photo) = slot_card(ui, slot, portrait, crop, shot.is_some(),local.is_none(),gallery,interval.as_deref(),preview.map(|r|r.height()));
@@ -1191,7 +1203,7 @@ impl Studio {
         };
         if view==LibraryView::Timeline {
             for slot in &slots {
-                let photo = art.slot_photo(ui.ctx(),slot.fingerprint);
+                let photo = art.slot_photo(ui.ctx(),slot.fingerprint).or_else(|| art.mission(ui.ctx(), slot.title));
                 let (open, add_photo) = timeline_row(ui, slot, photo.as_ref());
                 if open {
                     picked = Some((slot.index, Page::Overview));
@@ -1224,16 +1236,48 @@ impl Studio {
                 render(ui, slot);
             }
         }
-        if let Some(key) = photo_target {
+        self.finish_home(ui.ctx(), photo_target, refresh, browse, picked);
+    }
+
+    /// Which archive Home reads, when there is more than one.
+    fn archive_picker(&mut self, ui: &mut egui::Ui, width: f32) {
+        let files = self.transfer.home_archives();
+        if files.len() < 2 {
+            return;
+        }
+        let label = |i: usize| if crate::privacy::enabled() {
+            format!("Archive {}{}", i + 1, if i == 0 { " · newest" } else { "" })
+        } else {
+            crate::privacy::file(&files[i])
+        };
+        egui::ComboBox::from_id_salt("home-archive").width(width).truncate().selected_text(label(self.home.selected)).show_ui(ui, |ui| {
+            for i in 0..files.len() {
+                ui.selectable_value(&mut self.home.selected, i, label(i));
+            }
+        });
+    }
+
+    fn start_home_scan(&mut self) {
+        let path = &self.transfer.home_archives()[self.home.selected];
+        if self.home.scan.as_ref().is_none_or(|(p, _)| p != path) {
+            self.home.manual_start = 0;
+            self.home.manual_index = None;
+            self.home.filter.clear();
+            self.home.scan = Some((path.clone(), Picker::start(vec![path.clone()])));
+        }
+    }
+
+    fn finish_home(&mut self, ctx: &egui::Context, photo: Option<String>, refresh: bool, browse: bool, picked: Option<(usize, Page)>) {
+        if let Some(key) = photo {
             if let Some(input) = rfd::FileDialog::new()
                 .add_filter("Screenshot", &["jpg", "jpeg", "png"])
                 .pick_file()
             {
                 match slot_photo_path(&key).and_then(|dest|save_slot_photo(&input,&dest)) {
                     Ok(bytes) => {
-                        let photo=catalog::local_art(ui.ctx(), &key, &bytes);
-                        art.photos.insert(key,photo);
-                        if view == LibraryView::Latest {
+                        let cover=catalog::local_art(ctx, &key, &bytes);
+                        if let Some(art) = self.home.art.as_mut() { art.photos.insert(key, cover); }
+                        if self.home.view == LibraryView::Latest {
                             self.home.prefer_slot_photo = true;
                         }
                     }

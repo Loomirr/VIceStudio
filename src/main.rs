@@ -12,6 +12,7 @@ mod compendium;
 mod completion;
 mod completion_progress;
 mod contacts;
+mod crash_note;
 mod discovery_compendium;
 mod fencing;
 mod fitness;
@@ -34,9 +35,13 @@ mod respray_catalog;
 mod return_check;
 mod robberies;
 mod save;
+mod seen_in_game;
 mod save_browser;
+#[cfg(test)]
+mod rehearsal_tests;
 mod session;
 mod stats;
+mod story_tracker;
 mod studio_ui;
 mod stunts;
 mod tattoos;
@@ -48,6 +53,14 @@ mod wardrobe;
 mod world;
 mod xbox_asav;
 mod xbox_backup;
+#[cfg(windows)]
+mod xbox_cloud;
+#[cfg(windows)]
+mod xbox_cloud_bridge;
+#[cfg(windows)]
+mod xbox_link;
+#[cfg(windows)]
+mod xbox_upload;
 mod xbox_backup_ui;
 #[cfg(windows)]
 mod xbox_conversion;
@@ -64,6 +77,7 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    crash_note::install();
     let icon = image::load_from_memory(include_bytes!("../assets/art/app-icon.png"))
         .expect("bundled window icon")
         .into_rgba8();
@@ -108,4 +122,8 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(app::Studio::new(cc)))),
     )
+    .inspect_err(|e| crash_note::window_failed(&e.to_string()))
 }
+
+#[path = "draft_composer.rs"]
+mod draft_composer;

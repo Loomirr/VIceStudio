@@ -1,6 +1,7 @@
 use super::*;
 use crate::garage::{self as editor, Change};
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn performance_shortcuts_replace_fitted_tiers() {
     let mut checked = [0; 3];
@@ -83,13 +84,14 @@ fn car(s: &Save, guid: u64) -> editor::Car {
         .unwrap()
 }
 
+#[cfg_attr(not(feature = "private-comparison-tests"), ignore = "requires external comparison data")]
 #[test]
 fn compact_trial_custom_parts() {
     let mut tested = 0;
     let mut layouts = 0;
     let mut missing = Vec::new();
     let mut labels = BTreeSet::new();
-    for (title, source, guid) in stock::glass_examples(|m, w| trial::basis(m, w).is_some()) {
+    for (title, source, guid) in exact_original_compact_inputs() {
         layouts += 1;
         let c = car(&source, guid);
         let mut count = 0;
@@ -116,7 +118,7 @@ fn compact_trial_custom_parts() {
                 }
                 labels.insert(def.label());
                 let Ok(fitted) = plan(&mounted, c.model, &[], Choice::Trial(DARK[0])) else {
-                    missing.push((title, def.label(), part.word, opt));
+                    missing.push((title.clone(), def.label(), part.word, opt));
                     continue;
                 };
                 assert_eq!(
@@ -127,11 +129,11 @@ fn compact_trial_custom_parts() {
                 );
                 let mut bad = mounted.clone();
                 bad.push(0xdeadbeef);
-                assert!(trial::basis(c.model, &bad).is_none());
+                assert!(trial::reviewed_basis(c.model, &bad).is_none());
                 if let Some(w) = opt {
                     let mut duplicate = mounted.clone();
                     duplicate.push(w);
-                    assert!(trial::basis(c.model, &duplicate).is_none());
+                    assert!(trial::reviewed_basis(c.model, &duplicate).is_none());
                 }
                 if count == 0 {
                     let mut before = source.clone();
@@ -165,17 +167,18 @@ fn compact_trial_custom_parts() {
     assert!(tested >= 864 && missing.is_empty());
 }
 
+#[cfg_attr(not(feature = "private-comparison-tests"), ignore = "requires external comparison data")]
 #[test]
 fn compact_trial_upgrade_order() {
     let mut checked = 0;
-    for (title, source, guid) in stock::glass_examples(|m, w| trial::basis(m, w).is_some()) {
+    for (title, source, guid) in exact_original_compact_inputs() {
         let base = car(&source, guid);
         for (i, (_, _, _, part)) in UPGRADES.iter().enumerate() {
             let mut upgraded = source.clone();
             if matches!(base.parts[i], editor::Part::Replace(_, _)) {
                 let mut duplicate = base.record.words();
                 duplicate.push(*part);
-                assert!(trial::basis(base.model, &duplicate).is_none());
+                assert!(trial::reviewed_basis(base.model, &duplicate).is_none());
             }
             if editor::apply(&mut upgraded, &base, Change::Upgrade(i)) != Ok(true) {
                 continue;
@@ -197,7 +200,7 @@ fn compact_trial_upgrade_order() {
             let mut clean = v.words.clone();
             clean.remove(film);
             assert!(
-                trial::basis(base.model, &clean).is_some(),
+                trial::reviewed_basis(base.model, &clean).is_some(),
                 "{title} {i} eligibility"
             );
             assert!(

@@ -1,5 +1,4 @@
-//! Follow the selected weapon's GUID subtree, as in Save Garage 1.52.0's
-//! guns.held_weapons. A part flagged on an inactive kit remains selected on
+//! Follow the selected weapon's GUID subtree. A part flagged on an inactive kit remains selected on
 //! that kit. Weapon holster state is independent of its configured loadout.
 //! Unresolved labels, item kinds and slot captions retain their existing provenance.
 //! Verified English item captions are packaged separately from those rules.
@@ -12,7 +11,7 @@ mod switch;
 #[path = "armory_copy_build.rs"]
 mod copy_build;
 pub(super) use copy_build::{CopyParts, apply_copy};
-pub(super) use materials::{MaterialChange, Materials, apply_material};
+pub(super) use materials::{Fitted, MaterialChange, Materials, Opens, apply_material, swatch};
 pub(super) use switch::{Switch, apply_switch};
 
 #[derive(Deserialize)]
@@ -57,7 +56,7 @@ fn with_slot_captions(mut catalog: Labels, captions: HashMap<u32, String>) -> La
 pub(super) fn independent_slot_captions() -> &'static HashMap<u32, String> {
     static CAPTIONS: OnceLock<HashMap<u32, String>> = OnceLock::new();
     CAPTIONS.get_or_init(|| {
-        serde_json::from_str(include_str!("../assets/armory-slot-captions.json"))
+        serde_json::from_str(include_str!("../assets/native-slot-names.json"))
             .expect("packaged independent slot captions")
     })
 }
@@ -97,10 +96,7 @@ fn labels() -> &'static Labels {
         }
         let mut stock = with_stock_captions(named, &stock_ids);
         materials::add_fitted_names(&mut stock);
-        let slots: HashMap<u32, String> =
-            serde_json::from_str(include_str!("../assets/native-slot-names.json"))
-                .expect("native slot names");
-        assert!(independent_slot_captions().iter().all(|(key, value)| slots.get(key) == Some(value)));
+        let slots = independent_slot_captions().clone();
         stock.slots.extend(slots.keys().map(|&id| (id, None)));
         with_slot_captions(stock, slots)
     })
@@ -162,6 +158,7 @@ pub(crate) struct WeaponInstance {
     pub(super) guid: u64,
     pub(super) equipped: bool,
     pub(super) components: Vec<Component>,
+    pub(super) weathering: Option<u8>,
 }
 impl WeaponInstance {
     pub(super) fn base(&self, id: u32) -> Option<&Component> {
@@ -256,6 +253,9 @@ pub(crate) fn instances(inv: &Value, root: u64) -> Result<Vec<WeaponInstance>, S
             guid: g.guid,
             equipped: g.equipped,
             components,
+            weathering: weathering_column(&inv[LISTS[2]], guns.len())
+                .and_then(|(values, _)| values.get(g.index).and_then(weathering_byte))
+                .filter(|_| g.quantity == 1 && !throwables::contains(g.item)),
         });
     }
     Ok(result)
@@ -270,7 +270,7 @@ pub(crate) struct LockerState {
     pub(super) value: u8,
 }
 pub(crate) fn locker_states(save: &Save) -> Result<BTreeMap<u32, LockerState>, String> {
-    // Save Garage 1.52.0 weaponunlocks._lists: each item has exactly one shared unlock state.
+    // Each item has one shared unlock state: 15 when held, 0 when not, in game-written saves.
     let mut found = BTreeMap::new();
     let ids_key = format!("\"{IDS}\"");
     let states_key = format!("\"{STATES}\"");
@@ -442,20 +442,20 @@ pub(super) fn show(
     let mut action = None;
     let filter = &mut browser.filter;
     ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(
-            filter,
-            Filter::Installed,
-            format!("Active loadout · {installed}"),
-        );
-        ui.selectable_value(
-            filter,
-            Filter::Stored,
-            format!("Other owned · {}", weapon.components.len() - installed),
-        );
-        ui.selectable_value(filter, Filter::All, "All components");
-        ui.selectable_value(filter, Filter::Customize, "Parts & attachments");
-        ui.selectable_value(filter, Filter::Appearance, "Finishes");
+        ui.spacing_mut().item_spacing = egui::vec2(6., 6.);
+        for (value, label, count) in [
+            (Filter::Installed, "Active loadout", installed.to_string()),
+            (Filter::Stored, "Other owned", (weapon.components.len() - installed).to_string()),
+            (Filter::All, "All components", String::new()),
+            (Filter::Customize, "Parts & attachments", String::new()),
+            (Filter::Appearance, "Finishes", String::new()),
+        ] {
+            if crate::studio_ui::pill(ui, *filter == value, label, &count).clicked() {
+                *filter = value;
+            }
+        }
     });
+    ui.add_space(6.);
     if *filter == Filter::Appearance {
         return appearance.show(ui, weapon, view, pending);
     }
@@ -536,7 +536,7 @@ pub(super) fn show(
                     });
                 }
             }
-            let columns = if ui.available_width() >= 470. { 2 } else { 1 };
+            let columns = if ui.available_width() >= 330. { 2 } else { 1 };
             for row in parts.chunks(columns) {
                 ui.columns(columns, |cols| {
                     for (ui, part) in cols.iter_mut().zip(row) {
@@ -744,7 +744,10 @@ mod tests {
         for (id, name) in before {
             assert_eq!(catalog.items[&id].1.as_ref(), Some(&name));
         }
-        assert_eq!(independent_slot_captions().len(), 99);
+        assert_eq!(independent_slot_captions().len(), 931);
+        for (&slot, name) in independent_slot_captions() {
+            assert_eq!(catalog.slots[&slot].as_ref(), Some(name));
+        }
         assert_eq!(catalog.slots.len(), 931);
         assert_eq!(catalog.slots[&0x63959F4D].as_deref(), Some("Light"));
         assert_eq!(catalog.slots[&0x6C8CDBA4].as_deref(), Some("Kit"));

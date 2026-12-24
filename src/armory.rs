@@ -1,5 +1,5 @@
-//! Native story inventory reader and ammunition writer. Field identities, standard
-//! loads and row structure are from Save Garage 1.52.0, engine/{guns,ammo,items,savedit}.py.
+//! Native story inventory reader and ammunition writer. Registry entries are row << 4 | list + 1,
+//! list 2 holds weapons and list 3 clothing, as observed in game-written story saves.
 use crate::{
     catalog,
     save::{Save, game_hash},
@@ -163,58 +163,79 @@ fn give_unique_main_items(
 struct Ammo {
     key: &'static str,
     name: &'static str,
-    full: u32,
+    pack: u32,
 }
+impl Ammo {
+    // Ten shop packs per edit range. The game decides carry capacity.
+    fn batch_limit(&self) -> u32 {
+        self.pack * 10
+    }
+
+    fn next_pack(&self, rounds: u32) -> Option<u32> {
+        rounds.checked_add(self.pack).filter(|n| *n <= self.batch_limit())
+    }
+}
+
+#[test]
+fn shop_packs_respect_editor_limits() {
+    for (item, size) in AMMO.iter().zip([50, 50, 50, 30, 10, 20, 30, 100, 100, 50]) {
+        assert_eq!(item.next_pack(0), Some(size));
+        assert_eq!(item.next_pack(item.batch_limit() - size), Some(item.batch_limit()));
+        assert_eq!(item.next_pack(item.batch_limit() - size + 1), None);
+        assert_eq!(item.next_pack(u32::MAX), None);
+    }
+}
+
 const AMMO: [Ammo; 10] = [
     Ammo {
         key: "ammo_pistol",
         name: "Pistol",
-        full: 100,
+        pack: 50,
     },
     Ammo {
         key: "ammo_revolver",
         name: "Revolver",
-        full: 100,
+        pack: 50,
     },
     Ammo {
         key: "ammo_smg",
         name: "SMG",
-        full: 300,
+        pack: 50,
     },
     Ammo {
         key: "ammo_rifle",
         name: "Assault rifle",
-        full: 300,
+        pack: 30,
     },
     Ammo {
         key: "ammo_shotgun",
         name: "Shotgun",
-        full: 100,
+        pack: 10,
     },
     Ammo {
         key: "ammo_sniper",
         name: "Sniper rifle",
-        full: 80,
+        pack: 20,
     },
     Ammo {
         key: "ammo_marksman",
         name: "Tactical rifle",
-        full: 120,
+        pack: 30,
     },
     Ammo {
         key: "ammo_mg",
         name: "Machine gun",
-        full: 200,
+        pack: 100,
     },
     Ammo {
         key: "ammo_minigun",
         name: "Minigun",
-        full: 300,
+        pack: 100,
     },
     Ammo {
         key: "ammo_sporting",
         name: "Small game rifle",
-        full: 200,
+        pack: 50,
     },
 ];
 
@@ -243,6 +264,7 @@ pub struct ArmoryPanel {
     quantity: u32,
     initial: u32,
     stage_new: bool,
+    reviewed_rounds: Option<u32>,
     weapons: weapons::WeaponPicker,
     throwables: weapons::throwables::Panel,
     cached: Option<(u64, Result<Armory, String>)>,
@@ -250,6 +272,12 @@ pub struct ArmoryPanel {
 }
 
 impl ArmoryPanel {
+    pub(crate) fn open_view(&mut self, view: usize) {
+        self.view = view;
+    }
+    pub(crate) fn note(&self) -> String {
+        format!("{} · {}", if self.owner == 1 { "Jason" } else { "Lucia" }, ["Weapons", "Ammunition", "Throwables"][self.view.min(2)])
+    }
     #[cfg(feature = "ui-capture")]
     pub(crate) fn preview_loadout(&mut self, save: &mut Save) {
         self.owner = 1;
@@ -277,35 +305,70 @@ impl ArmoryPanel {
             .as_ref()
             .and_then(|(_, v)| v.as_ref().ok())
             .and_then(|v| v.rounds.get(&game_hash(AMMO[self.kind].key)));
-        self.quantity = old.map_or(AMMO[self.kind].full, |r| r.quantity);
+        self.quantity = old.map_or(AMMO[self.kind].pack, |r| r.quantity);
         self.initial = self.quantity;
+        self.reviewed_rounds = None;
         self.stage_new = false;
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+    /// The full-window layout: a strip on top, then the bench or the ammunition pages.
+    pub fn ocean(&mut self, ui: &mut egui::Ui, save: &mut Save, help: impl FnOnce(&mut egui::Ui)) -> bool {
+        use crate::studio_ui::{self as skin, WHITE, display};
+        let area = ui.max_rect();
+        weapons::bench::room(ui, area);
+        let margin = (area.width() * 0.024).clamp(14., 40.);
+        let bar = egui::Rect::from_min_size(area.min + egui::vec2(margin, 12.), egui::vec2(area.width() - margin * 2., 34.));
+        let mut strip = ui.new_child(egui::UiBuilder::new().id_salt("bench-strip").max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
         let pending = self.has_pending();
         let previous = self.owner;
-        crate::studio_ui::surface(10).show(ui, |ui| {
-            ui.add_enabled_ui(!pending, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    crate::studio_ui::tabs(ui, &mut self.owner, [(0, "Lucia"), (1, "Jason")]);
-                    if ui.available_width() < 370. { ui.end_row(); } else { ui.separator(); }
-                    crate::studio_ui::tabs(
-                        ui,
-                        &mut self.view,
-                        [(0, "Weapon loadout"), (1, "Ammunition"), (2, "Throwables")],
-                    );
-                });
-            });
+        if bar.width() >= 940. {
+            strip.label(egui::RichText::new("Weaponsmith").font(display(24.)).color(WHITE));
+            strip.add_space(14.);
+        }
+        strip.add_enabled_ui(!pending, |ui| {
+            ui.spacing_mut().item_spacing.x = 14.;
+            skin::segmented(ui, "bench-owner", &mut self.owner, &[(0, OWNER[0]), (1, OWNER[1])]);
+            skin::segmented(ui, "bench-view", &mut self.view, &[(0, "Weapon loadout"), (1, "Ammunition"), (2, "Throwables")]);
         });
-        if self.owner != previous {
-            self.cached = None;
-            self.notice.clear();
-            self.weapons = Default::default();
+        strip.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            help(ui);
+            if self.view == 0 && !self.notice.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(&self.notice).color(skin::ICE)).truncate()).on_hover_text(&self.notice);
+            }
+        });
+        self.owner_changed(previous);
+        let body = egui::Rect::from_min_max(egui::pos2(area.left(), bar.bottom() + 12.), area.max);
+        if self.view == 0 {
+            self.refresh(save);
+            let mut bench = ui.new_child(egui::UiBuilder::new().id_salt("bench").max_rect(body));
+            bench.set_clip_rect(body);
+            let action = match &self.cached.as_ref().unwrap().1 {
+                Ok(view) => self.weapons.bench(&mut bench, body, view, self.stage_new || self.quantity != self.initial),
+                Err(e) => {
+                    bench.add_space(20.);
+                    bench.label(e.as_str());
+                    None
+                }
+            };
+            return self.finish(ui.ctx(), save, action);
         }
-        if self.view == 2 {
-            ui.add_space(8.0);
-            return self.throwables.show(ui, save, self.owner);
-        }
+        let page = egui::Rect::from_min_max(body.min + egui::vec2(margin, 0.), body.max - egui::vec2(margin, 10.));
+        let mut page = ui.new_child(egui::UiBuilder::new().id_salt(("bench-page", self.view)).max_rect(page));
+        page.set_clip_rect(body);
+        skin::vice_scroll(&mut page, egui::ScrollArea::vertical().id_salt(("bench-page", self.view)).auto_shrink([false, false]), |ui| {
+            ui.set_width(ui.available_width().min(1500.));
+            if self.view == 2 {
+                return self.throwables.show(ui, save, self.owner);
+            }
+            self.refresh(save);
+            if let Err(e) = &self.cached.as_ref().unwrap().1 {
+                ui.label(e.as_str());
+                return false;
+            }
+            self.ammunition(ui, save)
+        }).inner
+    }
+
+    fn refresh(&mut self, save: &Save) {
         if self.cached.as_ref().map(|c| c.0) != Some(save.revision()) {
             self.cached = Some((
                 save.revision(),
@@ -325,6 +388,36 @@ impl ArmoryPanel {
             ));
             self.reset_quantity();
         }
+    }
+
+    fn owner_changed(&mut self, previous: usize) {
+        if self.owner != previous {
+            self.cached = None;
+            self.notice.clear();
+            self.weapons = Default::default();
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        let pending = self.has_pending();
+        let previous = self.owner;
+        ui.add_enabled_ui(!pending, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (n, name) in OWNER.iter().enumerate() {
+                    if crate::studio_ui::pill(ui, self.owner == n, name, "").clicked() {
+                        self.owner = n;
+                    }
+                }
+            });
+            ui.add_space(4.);
+            crate::ocean::tabs(ui, &mut self.view, [(0, "Weapon loadout"), (1, "Ammunition"), (2, "Throwables")]);
+        });
+        self.owner_changed(previous);
+        if self.view == 2 {
+            ui.add_space(8.0);
+            return self.throwables.show(ui, save, self.owner);
+        }
+        self.refresh(save);
         let view = match &self.cached.as_ref().unwrap().1 {
             Ok(v) => v,
             Err(e) => {
@@ -335,9 +428,20 @@ impl ArmoryPanel {
         ui.add_space(8.0);
         if self.view == 0 {
             let action = self.weapons.show(ui, view, self.stage_new || self.quantity != self.initial);
+            let changed = self.finish(ui.ctx(), save, action);
+            if !changed && !self.notice.is_empty() {
+                ui.label(&self.notice);
+            }
+            return changed;
+        }
+        self.ammunition(ui, save)
+    }
+
+    /// Apply what the weapon page asked for.
+    fn finish(&mut self, ctx: &egui::Context, save: &mut Save, action: Option<weapons::Action>) -> bool {
             if self.weapons.take_ammo_request() {
                 self.view = 1;
-                ui.ctx().request_repaint();
+                ctx.request_repaint();
             }
             if let Some(action) = action {
                 match weapons::apply(save, self.owner, action) {
@@ -359,40 +463,35 @@ impl ArmoryPanel {
                     Err(e) => self.notice = e,
                 }
             }
-            if !self.notice.is_empty() {
-                ui.label(&self.notice);
-            }
-            return false;
-        }
+            false
+    }
+
+    fn ammunition(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        let pending = self.has_pending();
+        let Some((_, Ok(view))) = &self.cached else { return false };
         ui.heading("Rounds by weapon type");
+        ui.add_space(4.);
         let mut choice = self.kind;
         ui.add_enabled_ui(!pending, |ui| {
-            let columns = if ui.available_width() >= 700. { 3 } else { 2 };
+            let columns = ((ui.available_width() / 210.).floor() as usize).clamp(2, 5);
+            let gap = 10.;
+            let width = (ui.available_width() - 4. - gap * (columns - 1) as f32) / columns as f32;
             for (row, ammo_types) in AMMO.chunks(columns).enumerate() {
-                ui.columns(columns, |cols| {
-                    for (column, (ui, ammo)) in cols.iter_mut().zip(ammo_types).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.add_space(2.);
+                    for (column, ammo) in ammo_types.iter().enumerate() {
                         let index = row * columns + column;
-                        let count = view
-                            .rounds
-                            .get(&game_hash(ammo.key))
-                            .map_or("Not carried".into(), |saved| {
-                                format!("{} in save · {} capacity", saved.quantity, ammo.full)
-                            });
-                        if crate::studio_ui::record_row(
-                            ui,
-                            ammo.name,
-                            &count,
-                            crate::studio_ui::Icon::Target,
-                            choice == index,
-                        )
-                        .clicked()
-                        {
+                        let saved = view.rounds.get(&game_hash(ammo.key)).map(|saved| saved.quantity);
+                        if ammo_tile(ui, width, ammo, saved, choice == index).clicked() {
                             choice = index;
                         }
                     }
                 });
+                ui.add_space(3.);
             }
         });
+        ui.add_space(8.);
         if self.kind != choice {
             self.kind = choice;
             self.reset_quantity();
@@ -407,9 +506,9 @@ impl ArmoryPanel {
             ui.set_min_width(ui.available_width());
             ui.heading(format!("{} ammunition", ammo.name));
             ui.weak(format!(
-                "{} in save · up to {} rounds",
+                "{} saved · {} rounds per pack",
                 if existing { self.initial } else { 0 },
-                ammo.full
+                ammo.pack
             ));
             if !existing {
                 ui.checkbox(
@@ -423,17 +522,38 @@ impl ArmoryPanel {
             ui.add_enabled_ui(existing || self.stage_new, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Rounds");
-                    ui.add(egui::DragValue::new(&mut self.quantity).range(1..=ammo.full));
-                    if ui.small_button("Full load").clicked() {
-                        self.quantity = ammo.full;
+                    ui.add(egui::DragValue::new(&mut self.quantity).range(1..=ammo.batch_limit()).clamp_existing_to_range(false));
+                    if ui.small_button("1 pack").on_hover_text(format!("Set to {} rounds", ammo.pack)).clicked() {
+                        self.quantity = ammo.pack;
+                    }
+                    let pack = ammo.next_pack(self.quantity);
+                    if ui.add_enabled(pack.is_some(), egui::Button::new(format!("+{} rounds", ammo.pack)))
+                        .on_hover_text("Add one shop pack").clicked()
+                    {
+                        self.quantity = pack.unwrap_or(self.quantity);
+                    }
+                    if ui.small_button("10 packs").clicked() {
+                        self.quantity = ammo.batch_limit();
                     }
                 });
             });
             let pending = self.stage_new || self.quantity != self.initial;
+            let saved = if existing { self.initial } else { 0 };
+            if self.reviewed_rounds != Some(self.quantity) || !pending {
+                self.reviewed_rounds = None;
+            }
+            let increase = pending && self.quantity > saved;
+            if increase && (existing || self.stage_new) {
+                let mut reviewed = self.reviewed_rounds.is_some();
+                ui.checkbox(&mut reviewed, format!(
+                    "Set {} to {} rounds. The game may cap this amount.", ammo.name, self.quantity
+                ));
+                self.reviewed_rounds = reviewed.then_some(self.quantity);
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
-                        pending && (existing || self.stage_new),
+                        pending && (existing || self.stage_new) && (!increase || self.reviewed_rounds.is_some()),
                         crate::studio_ui::primary("Apply ammunition to draft"),
                     )
                     .clicked()
@@ -466,7 +586,8 @@ impl ArmoryPanel {
         }
         if applied {
             self.initial = self.quantity;
-            self.stage_new = false;
+            self.reviewed_rounds = None;
+        self.stage_new = false;
             self.cached = None;
         }
         if !self.notice.is_empty() {
@@ -475,6 +596,35 @@ impl ArmoryPanel {
         applied
     }
 }
+/// An ammunition type: what's saved, against the ten packs the shop sells at most.
+fn ammo_tile(ui: &mut egui::Ui, width: f32, ammo: &Ammo, saved: Option<u32>, on: bool) -> egui::Response {
+    use crate::studio_ui::{self as skin, EDGE, ICE, MUTED, WHITE, display};
+    use egui::{Align2, Color32 as C, FontId, Rect, Stroke, StrokeKind, vec2};
+    let (r, response) = ui.allocate_exact_size(vec2(width, 96.), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, ammo.name));
+    let lit = skin::glow(ui.ctx(), response.id.with("lit"), response.hovered() || response.has_focus());
+    let p = ui.painter();
+    if on {
+        p.add(skin::gradient_box(r.expand(1.5), 11.5));
+    }
+    p.rect_filled(r, 10, C::from_rgb(18, 25, 40).lerp_to_gamma(skin::ACTIVE, if on { 0.6 } else { lit }));
+    if !on {
+        p.rect_stroke(r, 10, Stroke::new(1., EDGE.lerp_to_gamma(ICE, lit)), StrokeKind::Inside);
+    }
+    p.text(r.min + vec2(14., 11.), Align2::LEFT_TOP, ammo.name, display(14.5), WHITE);
+    let count = skin::counted(ui.ctx(), response.id.with("count"), f64::from(saved.unwrap_or(0)));
+    let (text, color) = if saved.is_some() { (format!("{count:.0}"), WHITE) } else { ("Not carried".into(), MUTED) };
+    p.text(r.min + vec2(14., 32.), Align2::LEFT_TOP, text, if saved.is_some() { display(27.) } else { FontId::proportional(14.) }, color);
+    p.text(r.right_top() + vec2(-14., 13.), Align2::RIGHT_TOP, format!("Pack of {}", ammo.pack), FontId::proportional(12.), MUTED);
+    let track = Rect::from_min_max(r.left_bottom() + vec2(14., -17.), r.right_bottom() + vec2(-14., -12.));
+    p.rect_filled(track, 2.5, EDGE);
+    let share = saved.map_or(0., |n| (n as f32 / ammo.batch_limit().max(1) as f32).min(1.));
+    if share > 0. {
+        p.add(skin::gradient_box(Rect::from_min_size(track.min, vec2((track.width() * share).max(5.), 5.)), 2.5));
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn word(v: &Value) -> Result<u32, String> {
     let n = v.as_i64().ok_or(LAYOUT)?;
     if !(i32::MIN as i64..=u32::MAX as i64).contains(&n) {
@@ -762,8 +912,8 @@ impl Armory {
         let ammo = AMMO
             .get(kind)
             .ok_or("Choose a supported ammunition type.")?;
-        if !(1..=ammo.full).contains(&quantity) {
-            return Err(format!("Choose between 1 and {} rounds.", ammo.full));
+        if !(1..=ammo.batch_limit()).contains(&quantity) {
+            return Err(format!("Choose between 1 and {} rounds.", ammo.batch_limit()));
         }
         let data = save.section_json(INV)?;
         let latest = Self::read(&data, self.owner)?;
@@ -843,11 +993,24 @@ mod tests {
         assert_eq!(initial.bytes(), SAMPLE);
     }
     #[test]
+    fn shop_batches_round_trip_for_each_reserve() {
+        for (kind, ammo) in AMMO.iter().enumerate() {
+            let mut save = Save::load(SAMPLE).unwrap();
+            let before = view(&save, 1);
+            assert!(before.apply(&mut save, kind, ammo.batch_limit() + 1).is_err());
+            assert_eq!(save.bytes(), SAMPLE);
+            before.apply(&mut save, kind, ammo.batch_limit()).unwrap();
+            let reopened = Save::load(&save.bytes()).unwrap();
+            assert_eq!(view(&reopened, 1).rounds[&game_hash(ammo.key)].quantity, ammo.batch_limit());
+        }
+    }
+
+    #[test]
     fn stale_out_of_range_duplicate_and_cross_character_ammo_guids() {
         let mut save = Save::load(SAMPLE).unwrap();
         let fresh = view(&save, 0);
         assert!(fresh.apply(&mut save, 0, 0).is_err());
-        assert!(fresh.apply(&mut save, 0, 101).is_err());
+        assert!(fresh.apply(&mut save, 0, AMMO[0].batch_limit() + 1).is_err());
         assert_eq!(save.bytes(), SAMPLE);
         fresh.apply(&mut save, 0, 100).unwrap();
         let bytes = save.bytes();
@@ -901,3 +1064,5 @@ mod tests {
         );
     }
 }
+#[cfg(test)]
+pub(crate) use weapons::{rehearse_clean, rehearse_worn};

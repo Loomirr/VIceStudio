@@ -89,6 +89,10 @@ pub struct Built {
 }
 
 impl Built {
+    pub(crate) fn original_folder(&self) -> &Path {
+        &self.original_folder
+    }
+
     pub fn install_selected(&self, backup: &Path) -> std::result::Result<String, String> {
         self.install(backup).map_err(|err| err.to_string())
     }
@@ -154,45 +158,90 @@ impl Built {
         verify_bundle(&mut bundle, &self.expected)?;
         bundle.rewind()?;
 
-        let target = slot_image(&self.slot)?;
-        let (size, hash) = self
+        let targets: Vec<&String> = self
             .expected
-            .get(&target)
-            .ok_or("The upload ZIP is missing the edited slot.")?;
+            .iter()
+            .filter(|(name, value)| self.original.get(*name) != Some(*value))
+            .map(|(name, _)| name)
+            .collect();
+        if targets.is_empty() {
+            return Err("The upload ZIP changes no image.".into());
+        }
         let mut archive = ZipArchive::new(bundle)?;
-        let mut entry = archive.by_name(&format!("payload/{target}"))?;
-        // The account directory is on the title’s volume and keeps partial files out of the title.
-        let mut staged = NamedTempFile::new_in(account_dir)?;
-        let limit = size
-            .checked_add(1)
-            .ok_or("The selected image has an invalid size.")?;
-        if std::io::copy(&mut entry.by_ref().take(limit), staged.as_file_mut())? != *size {
-            return Err("The selected image changed while staging it.".into());
+        // Stage every replacement and a copy of each original first, on the title's
+        // volume, so a failure part way can put the originals back.
+        let mut staged = Vec::new();
+        for target in &targets {
+            let (size, hash) = self.expected[*target];
+            let mut entry = archive.by_name(&format!("payload/{target}"))?;
+            let mut file = NamedTempFile::new_in(account_dir)?;
+            let limit = size.checked_add(1).ok_or("The selected image has an invalid size.")?;
+            if std::io::copy(&mut entry.by_ref().take(limit), file.as_file_mut())? != size {
+                return Err("The selected image changed while staging it.".into());
+            }
+            file.as_file_mut().rewind()?;
+            if scan(file.as_file_mut(), size)? != hash {
+                return Err("The staged image failed verification.".into());
+            }
+            file.as_file().sync_all()?;
+            let (old_size, old_hash) = self.original[*target];
+            let mut keep = NamedTempFile::new_in(account_dir)?;
+            let mut source = File::open(self.original_folder.join(target))?;
+            if std::io::copy(&mut (&mut source).take(old_size + 1), keep.as_file_mut())? != old_size {
+                return Err("An original image changed while staging it.".into());
+            }
+            keep.as_file_mut().rewind()?;
+            if scan(keep.as_file_mut(), old_size)? != old_hash {
+                return Err("The protected library changed. Build a new upload from the current verified backup.".into());
+            }
+            keep.as_file().sync_all()?;
+            staged.push((*target, file, keep));
         }
-        staged.as_file_mut().rewind()?;
-        if scan(staged.as_file_mut(), *size)? != *hash {
-            return Err("The staged image failed verification.".into());
-        }
-        staged.as_file().sync_all()?;
 
         check_library()?;
         if fingerprints(&self.original_folder)? != self.original {
             return Err("The protected library changed. Build a new upload from the current verified backup.".into());
         }
-        staged
-            .persist(self.original_folder.join(&target))
-            .map_err(|err| err.error)?;
-        if !check_library()
-            .and_then(|()| Ok(fingerprints(&self.original_folder)?))
-            .is_ok_and(|installed| installed == self.expected)
-        {
-            return Err("The selected image was replaced, but the library failed its final verification. Keep the original backup and inspect the library before using it.".into());
+        let mut originals = Vec::new();
+        let mut failure = None;
+        for (target, file, keep) in staged {
+            match file.persist(self.original_folder.join(target)) {
+                Ok(_) => originals.push((target, keep)),
+                Err(err) => {
+                    failure = Some(err.error.to_string());
+                    break;
+                }
+            }
         }
-        Ok(format!(
-            "Copied {} into the local GarlicTransfer library. All {} companion files still match the original backup.",
-            self.slot,
-            self.count - 1
-        ))
+        let installed = failure.is_none()
+            && check_library()
+                .and_then(|()| Ok(fingerprints(&self.original_folder)?))
+                .is_ok_and(|installed| installed == self.expected);
+        if !installed {
+            let mut restored = true;
+            for (target, keep) in originals {
+                restored &= keep.persist(self.original_folder.join(target)).is_ok();
+            }
+            restored &= fingerprints(&self.original_folder).is_ok_and(|f| f == self.original);
+            return Err(if restored {
+                "Copying into the library failed, so every original image was put back. Nothing changed.".into()
+            } else {
+                "Copying into the library failed and the originals could not all be put back. Restore the original backup from VIce before using the library.".into()
+            });
+        }
+        Ok(if targets.len() == 1 {
+            format!(
+                "Copied {} into the local GarlicTransfer library. All {} companion files still match the original backup.",
+                self.slot,
+                self.count - 1
+            )
+        } else {
+            format!(
+                "Copied {} edited slots into the local GarlicTransfer library. All {} other files still match the original backup.",
+                targets.len(),
+                self.count - targets.len()
+            )
+        })
     }
 
     pub fn check_provider_selection(&self) -> std::result::Result<String, String> {
@@ -214,14 +263,17 @@ impl Built {
             let Ok(meta) = plain_metadata(&path) else {
                 continue;
             };
-            if !meta.is_file() || !meta.modified().is_ok_and(|time| time >= self.created) {
+            let Ok(time) = meta.modified() else { continue };
+            if !meta.is_file() || time < self.created {
                 continue;
             }
-            if found.replace(path).is_some() {
-                return Err("Several recent upload sessions were found. Finish older sessions before checking again.".into());
+            // GarlicTransfer runs one upload at a time and removes its folder at the
+            // end. A leftover from a crash is older, so the newest is the live one.
+            if found.as_ref().is_none_or(|(t, _)| time > *t) {
+                found = Some((time, path));
             }
         }
-        let path=found.ok_or("No upload selection has been prepared since this ZIP was built. Choose it in GarlicTransfer and start hosting, then check again before confirming on PS5.")?;
+        let path=found.map(|(_, path)| path).ok_or("No upload selection has been prepared since this ZIP was built. Choose it in GarlicTransfer and start hosting, then check again before confirming on PS5.")?;
         let file = File::open(&path).map_err(|e| e.to_string())?;
         if file.metadata().map_err(|e| e.to_string())?.len() > 8 << 20 {
             return Err("The provider manifest is too large.".into());
@@ -517,6 +569,110 @@ fn build_selected(
         destination_user,
         None,
     )
+}
+
+/// A complete upload ZIP with several encrypted images replaced at once. Each
+/// replacement must be a one-image ZIP or bare image of the original size and
+/// header that differs from the library copy. Every other file is copied as is.
+pub(crate) fn pack_set(
+    library: &Path,
+    account: &str,
+    reference: &Path,
+    replacements: &std::collections::BTreeMap<String, PathBuf>,
+    output: &Path,
+) -> std::result::Result<Built, String> {
+    (|| -> Result<Built> {
+        let folder = library.join("Saves").join(account).join(TITLE);
+        let original = fingerprints(&folder)?;
+        crate::upload_inventory::verify(reference, &original)?;
+        if replacements.is_empty() {
+            return Err("Choose at least one edited slot.".into());
+        }
+        if output.exists() {
+            return Err("Choose a new filename for the complete upload ZIP.".into());
+        }
+        let parent = output.parent().ok_or("Choose an output folder.")?.canonicalize()?;
+        let resolved_folder = folder.canonicalize()?;
+        if parent.starts_with(&resolved_folder) {
+            return Err("Save the upload ZIP outside your protected title folder.".into());
+        }
+        let mut expected = original.clone();
+        let mut inputs = std::collections::BTreeMap::new();
+        for (target, path) in replacements {
+            let (size, old) = *original
+                .get(target)
+                .ok_or_else(|| format!("{target} is missing from the original library."))?;
+            let mut input = ProtectedInput::open(path, target, size)?;
+            let mut header = [0; 4];
+            input.reader()?.read_exact(&mut header)?;
+            let mut original_header = [0; 4];
+            File::open(folder.join(target))?.read_exact(&mut original_header)?;
+            if header.starts_with(b"PK") || header == *b"JSAV" || header != original_header {
+                return Err(format!("The encrypted result for {target} is not in the protected format.").into());
+            }
+            let hash = scan(&mut input.reader()?, size)?;
+            if hash == old {
+                return Err(format!("The result for {target} is identical to the library copy.").into());
+            }
+            if expected.iter().any(|(name, (_, h))| name != target && *h == hash) {
+                return Err(format!("The result for {target} duplicates another image.").into());
+            }
+            expected.insert(target.clone(), (size, hash));
+            inputs.insert(target.clone(), input);
+        }
+        let mut temp = NamedTempFile::new_in(&parent)?;
+        {
+            let mut out = ZipWriter::new(temp.as_file_mut());
+            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            out.start_file(MARKER, options)?;
+            out.write_all(&serde_json::to_vec(
+                &serde_json::json!({"title_id":TITLE,"file_count":expected.len()}),
+            )?)?;
+            for (name, (length, _)) in &expected {
+                let mut raw = File::open(folder.join(name))?;
+                let timestamp = inputs
+                    .get_mut(name)
+                    .and_then(|i| i.timestamp())
+                    .or_else(|| file_time(&raw));
+                let dated = timestamp.map_or(options, |d| options.last_modified_time(d));
+                out.start_file(format!("payload/{name}"), dated)?;
+                let source: Box<dyn Read + '_> = match inputs.get_mut(name) {
+                    Some(input) => input.reader()?,
+                    None => Box::new(&mut raw),
+                };
+                let copied = std::io::copy(
+                    &mut source.take(length.checked_add(1).ok_or("Invalid protected size.")?),
+                    &mut out,
+                )?;
+                if copied != *length {
+                    return Err(format!("The input size changed for {name}.").into());
+                }
+            }
+            out.finish()?;
+        }
+        temp.as_file().sync_all()?;
+        verify_bundle(temp.as_file_mut(), &expected)?;
+        if fingerprints(&folder)? != original {
+            return Err("The original library changed during packaging. Retry using a completed download.".into());
+        }
+        temp.persist_noclobber(output).map_err(|e| e.error)?;
+        let slots: Vec<_> = replacements
+            .keys()
+            .map(|t| t.strip_prefix("sdimg_SAVEDATA").unwrap_or(t).to_owned())
+            .collect();
+        Ok(Built {
+            path: output.to_owned(),
+            slot: slots.join(" + "),
+            count: expected.len(),
+            expected,
+            original,
+            original_folder: folder.clone(),
+            resolved_folder,
+            destination_user: original_profile(library, account),
+            created: std::time::SystemTime::now(),
+        })
+    })()
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn matches_library(

@@ -1,12 +1,13 @@
 use super::*;
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn rolling_catalogue_and_seat_pairs() {
     let data = catalogue();
     let mut counts = [0; 4];
     let mut families = [0; 4];
     let mut incomplete = 0;
-    for (m, _, words) in stock::glass_sources() {
+    for (m, _, words) in stock::legacy_appearance_sources() {
         let defs = definitions(m);
         let mut found = 0;
         for (i, d) in defs.iter().filter(|d| d.fitting()).enumerate() {
@@ -20,7 +21,6 @@ fn rolling_catalogue_and_seat_pairs() {
             families[i] = d.options.len();
             if let [part] = parts.as_slice() {
                 counts[i] += 1;
-                assert!(d.is_factory(*part));
                 assert_eq!(game_hash(word_name(*part).unwrap()), *part);
                 assert!(
                     defs.iter()
@@ -41,6 +41,13 @@ fn rolling_catalogue_and_seat_pairs() {
     assert_eq!(families, [9, 41, 34, 19]);
     assert_eq!(incomplete, 1);
     assert_eq!(data.fitting_labels.len(), 103);
+    for (model, _, words) in stock::glass_sources() {
+        for def in definitions(model).iter().filter(|d| d.fitting()) {
+            for &word in words.iter().filter(|w| def.options.contains(w)) {
+                assert!(def.is_factory(word));
+            }
+        }
+    }
     let seats = data
         .models
         .values()

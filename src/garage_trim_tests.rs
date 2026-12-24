@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn numbered_components_are_observed_highlights_only() {
     let factory: BTreeSet<_> = stock::glass_sources().flat_map(|(_,_,words)|words.iter().copied()).collect();
@@ -34,7 +35,7 @@ fn numbered_components_are_observed_highlights_only() {
             if ids.contains(&word) {occurrences[usize::from(lookup(word).is_some())]+=1;}
         }
     }
-    assert_eq!(counts,[20,39]);
+    assert_eq!(counts,[47,43]);
     assert_eq!(occurrences,[23,864]);
     assert_eq!(pretty("silver02"),"Silver 02");
     assert_eq!(pretty("white03"),"White 03");
@@ -57,21 +58,24 @@ fn trim_sample_rare_finishes_and_conflicts() {
     let rsx = game_hash("italirsx");
     let record = stock::standard_parts(rsx).unwrap();
     let dest = Sample::read(record);
-    for (title, site, word, other) in [
-        ("Class Act Comet", 2, 0x2b860506, 0x630f4da7),
-        ("Chrome Street Blazer", 5, 0x630f4da7, 0x2b860506),
+    // Class Act's native configuration still supplies the exact rim-1 finish.
+    for (model, title, site, word, other, parallel_site, parallel_word) in [
+        (0xC189E231, "'88 Comet · Configuration 24A93B08", 2, 0x2b860506, 0x630f4da7, 5, 0xdd2b41e1),
+        (0xE5BA6858, "Chrome Street Blazer", 5, 0x630f4da7, 0x2b860506, 8, 0xaf82767e),
     ] {
         let src = stock::glass_sources()
-            .find(|(_, n, _)| *n == title)
+            .find(|(id, n, _)| *id == model && *n == title)
             .unwrap()
             .2;
         let p = lookup(word).unwrap();
         assert_eq!(p.evidence, Evidence::Recorded);
         assert_eq!(p.site, site);
         assert!(src.contains(&word));
-        let alt = if site == 2 { 5 } else { 2 };
-        let inferred = game_hash(&format!("{}{}", prefix(alt), p.key));
-        assert_eq!(lookup(inferred).unwrap().evidence, Evidence::Parallel);
+        let inferred = game_hash(&format!("{}{}", prefix(parallel_site), p.key));
+        assert_eq!(inferred, parallel_word);
+        let parallel = lookup(inferred).unwrap();
+        assert_eq!(parallel.site, parallel_site);
+        assert_eq!(parallel.evidence, Evidence::Parallel);
         for skipped in [vec![word, word], vec![inferred], vec![]] {
             assert_eq!(dest.borrow(Sample::read(&skipped), Area::Both).count(), 0);
         }
@@ -91,6 +95,25 @@ fn trim_sample_rare_finishes_and_conflicts() {
             word
         );
     }
+
+    // The rim-1 counterpart to the Blazer's rim-2 IOR 01 now has its own
+    // native witnesses. Rim 3 above remains an unsupported parallel target.
+    let recorded = 0x93e655bd;
+    assert_eq!(part(2, "ior_01").unwrap().evidence, Evidence::Recorded);
+    assert_eq!(game_hash(&format!("{}ior_01", prefix(2))), recorded);
+    for (model, title) in [
+        (0x6882FA73, "'72 Enduro · Configuration 833D3488"),
+        (0xA91F52D1, "Nimbe"),
+    ] {
+        let src = stock::glass_sources()
+            .find(|(id, name, _)| *id == model && *name == title)
+            .unwrap()
+            .2;
+        assert_eq!(Sample::read(src).0[2], Some(recorded));
+    }
+    let proved = dest.borrow(Sample::read(&[recorded]), Area::Finishes);
+    assert_eq!(proved.count(), 1);
+    assert_eq!(proved.0[2], Some((dest.0[2].unwrap(), recorded)));
 }
 
 #[test]
@@ -139,8 +162,9 @@ fn trim_sample_all_factory_combinations() {
         "Trim sample {} builds, pairs with changes {counts:?}",
         builds.len()
     );
-    assert_eq!(builds.len(), 525);
-    assert!(counts.iter().all(|&n| n > 0));
+    // Independently counted from the native menu, factory rows and same-site matches.
+    assert_eq!(builds.len(), 3791);
+    assert_eq!(counts, [13_526_882, 10_289_050, 9_770_400, 8_038_116, 7_099_844, 12_247_202]);
 }
 
 pub(in crate::garage::paint) fn sample(record: &Record) -> (Plan, Vec<u8>, [usize; N]) {
@@ -176,6 +200,7 @@ pub(in crate::garage::paint) fn sample(record: &Record) -> (Plan, Vec<u8>, [usiz
     }
     (plan, expected, counts)
 }
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn trim_factory() {
     let mut count = 0;
@@ -194,11 +219,19 @@ fn trim_factory() {
         assert!(plan.apply(&mut rec).is_err());
         assert!(rec.raw == expected);
     }
-    let options = index()
-        .map
-        .values()
-        .filter(|p| p.evidence == Evidence::Recorded)
-        .count();
+    let mut evidence = [0; 3];
+    let mut recorded_sites = [0; N];
+    for part in index().map.values() {
+        match part.evidence {
+            Evidence::Recorded => {
+                evidence[0] += 1;
+                recorded_sites[part.site] += 1;
+            }
+            Evidence::Parallel => evidence[1] += 1,
+            Evidence::ShopOnly => evidence[2] += 1,
+        }
+    }
+    let options = evidence[0];
     println!(
         "Trim factory {count} records, {} fields {fields:?}, {options} recorded choices",
         fields.iter().sum::<usize>()
@@ -210,8 +243,15 @@ fn trim_factory() {
             506, 491, 503, 501, 482, 500, 502, 484, 501, 507, 506, 507, 507
         ]
     );
-    assert_eq!(options, 921);
+    // Recorded words appear in factory rows only; the retired observation list no longer
+    // promotes any word. Matches the separate Python recount (trim_audit.catalogue).
+    assert_eq!(evidence, [1473, 440, 698]);
+    assert_eq!(
+        recorded_sites,
+        [135, 122, 13, 128, 119, 11, 129, 115, 9, 166, 195, 173, 158]
+    );
 }
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn trim_guard() {
     let (_, mut rec) = stock::paint_samples().next().unwrap();

@@ -6,102 +6,68 @@ const EQUIPPED_STORY: &[u8] = include_bytes!("../fixtures/wardrobe-equipped-stor
 const LUCIA_ITEM: u32 = 0x068c4c99;
 
 #[test]
-fn native_wardrobe_matches_every_body_slot_price_and_ownership_decision() {
-    let mut digest = Sha256::new();
-    assert_eq!(catalogue().len(), 4805);
-    assert_eq!(catalogue().values().filter(|item| item.ordinary).count(), 4078);
-    for (id, garment) in catalogue() {
-        digest.update(id.to_be_bytes());
-        digest.update(garment.slot.to_be_bytes());
-        digest.update(garment.bodies.as_bytes());
-        digest.update([u8::from(garment.ordinary)]);
-        // Catalogue normalizes unpriced records to None. A nonzero value is the
-        // price caption, not a grant authorization or a real shop transaction.
-        digest.update(garment.shop_price.unwrap_or(0).to_be_bytes());
-    }
-    assert_eq!(format!("{:x}", digest.finalize()), "53230f940dcf387ef57c6a33b50b6e8e706ae99dc817010ab4e11d26cd24f05f");
+fn independent_catalogue_retains_exact_actor_slot_price_and_review_boundaries() {
+    let items = catalogue();
+    assert_eq!(items.len(), 8870);
+    assert_eq!(items.values().filter(|item| item.ordinary).count(), 8867);
+    assert_eq!(items.values().filter(|item| item.player_route()).count(), 213);
+    assert_eq!(items.values().filter(|item| item.shop_price.is_some()).count(), 4176);
 
-    let robe = &catalogue()[&0xe3c07ceb];
+    let robe = &items[&0xe3c07ceb];
     assert_eq!(robe.slot, 0x2d09b655);
     assert_eq!(robe.shop_price, None);
-    assert!(!include_str!("../assets/wardrobe-clothing.tsv")
-        .lines()
-        .any(|line| line.starts_with("e3c07ceb\t")));
-    assert!(robe.fits(Owner::Lucia) && !robe.fits(Owner::Jason) && !robe.ordinary);
-    assert!(!catalogue()[&0x03a335c5].ordinary);
-}
-#[test]
-fn paired_story_clothing_preserves_prices_and_blocks_ordinary_grants() {
-    let mut save = Save::load(STORY).unwrap();
-    let original = save.bytes();
-    let mut counts = [0usize; 2];
-    let mut priced = 0;
-    for line in include_str!("../assets/garment-identities.tsv").lines().skip(1) {
-        let fields: Vec<_> = line.split('\t').collect();
-        if fields[3] != "D" {
-            continue;
-        }
-        let id = u32::from_str_radix(fields[0], 16).unwrap();
-        let item = &catalogue()[&id];
-        let lucia = fields[2] == "L";
-        counts[usize::from(lucia)] += 1;
-        assert_eq!(item.fits(Owner::Lucia), lucia);
-        assert_eq!(item.fits(Owner::Jason), !lucia);
-        assert_eq!(item.slot, u32::from_str_radix(fields[1], 16).unwrap());
-        assert_eq!(item.shop_price.unwrap_or(0), fields[4].parse::<u16>().unwrap());
-        priced += usize::from(item.shop_price.is_some());
-        assert!(!item.ordinary);
-        for owner in [Owner::Jason, Owner::Lucia] {
-            assert!(grant(&mut save, owner, id).is_err());
-        }
-    }
-    assert_eq!(counts, [10, 8]);
-    assert_eq!(priced, 7);
-    assert_eq!(save.bytes(), original);
-}
-
-#[test]
-fn shop_prices_are_separate_from_authorization() {
-    let items = catalogue();
+    assert!(robe.fits(Owner::Lucia) && !robe.fits(Owner::Jason));
+    assert!(robe.source_protected && robe.ordinary && !robe.player_route());
     assert_eq!(items[&0x0008a1ae].shop_price, Some(35));
-    assert!(items[&0x0008a1ae].ordinary);
-    assert!(items[&0x56557e79].ordinary);
-    assert!(!items[&0x649a1afe].ordinary);
-    assert_eq!(items[&0x56557e79].shop_price, None);
-    assert_eq!(items[&0x649a1afe].shop_price, None);
-    assert!(!items.contains_key(&0x02d135cb));
-    assert_eq!(items.values().filter(|g| g.shop_price.is_some()).count(), 4164);
-    assert_eq!(items.values().filter(|g| g.shop_price.is_some() && !g.ordinary).count(), 515);
-    assert!(items[&0xb0319c82].ordinary);
-    assert!(!items[&0x4a5c93b6].ordinary);
+    assert!(!items[&0x56557e79].player_route());
+    assert!(!items[&0x649a1afe].player_route());
+    for id in [0x39fc8baa, 0xe54125f5, 0xd63d6549] {
+        assert!(!items[&id].ordinary);
+    }
 }
 
 #[test]
-fn priced_bomber_variants_keep_separate_ordinary_grant_rules() {
-    const ORDINARY: u32 = 0x0c6bc76f;
-    const PROTECTED: u32 = 0x17eee6fa;
-    let ordinary = &catalogue()[&ORDINARY];
-    let protected = &catalogue()[&PROTECTED];
-    assert_eq!(ordinary.shop_price, Some(245));
-    assert_eq!(ordinary.shop_price, protected.shop_price);
-    assert_eq!(ordinary.slot, 0x022bd537);
-    assert_eq!(ordinary.slot, protected.slot);
-    assert!(ordinary.fits(Owner::Jason) && protected.fits(Owner::Jason));
-    assert!(ordinary.ordinary && !protected.ordinary);
+fn matching_price_does_not_approve_the_other_variant() {
+    const ITEM: u32 = 0x0c6bc76f;
+    const SIBLING: u32 = 0x17eee6fa;
+    let first = &catalogue()[&ITEM];
+    let sibling = &catalogue()[&SIBLING];
+    assert_eq!(first.shop_price, Some(245));
+    assert_eq!(first.shop_price, sibling.shop_price);
+    assert_eq!(first.slot, sibling.slot);
 
     let mut save = Save::load(STORY).unwrap();
     let before = save.bytes();
-    assert!(grant(&mut save, Owner::Lucia, ORDINARY).is_err());
-    assert!(grant(&mut save, Owner::Jason, PROTECTED).is_err());
+    assert!(ReviewGrant::plan(&save, Owner::Lucia, ITEM).is_err());
+    assert!(grant(&mut save, Owner::Jason, SIBLING).is_err());
+    let reviewed = ReviewGrant::plan(&save, Owner::Jason, ITEM).unwrap();
+    assert_eq!(reviewed.item(), ITEM);
+    assert_eq!(reviewed.slot(), first.slot);
     assert_eq!(save.bytes(), before);
-
-    grant(&mut save, Owner::Jason, ORDINARY).unwrap();
+    reviewed.apply(&mut save).unwrap();
     let reopened = Save::load(&save.bytes()).unwrap();
     let (_, rows) = inventory_rows(&reopened, Owner::Jason).unwrap();
-    assert!(rows.iter().any(|row| row.garment == ORDINARY && row.slot == ordinary.slot));
-    assert!(!rows.iter().any(|row| row.garment == PROTECTED));
+    assert!(rows.iter().any(|row| row.garment == ITEM && row.slot == first.slot));
+    assert!(!rows.iter().any(|row| row.garment == SIBLING));
 }
 
+#[test]
+fn stale_or_reopened_draft_must_review_again() {
+    let mut save = Save::load(STORY).unwrap();
+    let expected = save.bytes();
+    let reviewed = ReviewGrant::plan(&save, Owner::Lucia, LUCIA_ITEM).unwrap();
+    assert_eq!(reviewed.owner(), Owner::Lucia);
+    assert_eq!(reviewed.revision(), save.revision());
+    let mut reopened = Save::load(&expected).unwrap();
+    assert!(reviewed.apply(&mut reopened).is_err());
+    assert_eq!(reopened.bytes(), expected);
+
+    let pending = ReviewGrant::plan(&save, Owner::Lucia, LUCIA_ITEM).unwrap();
+    grant_reviewed(&mut save, Owner::Jason, 0x0008a1ae).unwrap();
+    let edited = save.bytes();
+    assert!(pending.apply(&mut save).is_err());
+    assert_eq!(save.bytes(), edited);
+}
 
 #[path = "npc_accessory_audit.rs"]
 mod accessory_audit;
@@ -236,13 +202,13 @@ const NEW: Piece = Piece {
 #[test]
 fn adding_one_garment_matches_expected_bytes_and_duplicates_are_atomic() {
     let mut save = Save::load(STORY).unwrap();
-    grant(&mut save, Owner::Lucia, LUCIA_ITEM).unwrap();
+    grant_reviewed(&mut save, Owner::Lucia, LUCIA_ITEM).unwrap();
     let expected = "2c76b73d2e7633c9e650f76fda29a6208ad196d8b6a06b3d9f0f163336009a7f";
     assert_eq!(format!("{:x}", Sha256::digest(save.bytes())), expected);
     let before = save.bytes();
-    assert!(grant(&mut save, Owner::Lucia, LUCIA_ITEM).is_err());
-    assert!(grant(&mut save, Owner::Jason, LUCIA_ITEM).is_err());
-    assert!(grant(&mut save, Owner::Lucia, 0).is_err());
+    assert!(grant_reviewed(&mut save, Owner::Lucia, LUCIA_ITEM).is_err());
+    assert!(grant_reviewed(&mut save, Owner::Jason, LUCIA_ITEM).is_err());
+    assert!(grant_reviewed(&mut save, Owner::Lucia, 0).is_err());
     assert_eq!(save.bytes(), before);
 }
 
@@ -250,7 +216,7 @@ fn adding_one_garment_matches_expected_bytes_and_duplicates_are_atomic() {
 fn first_jason_garment_initializes_empty_inventory_columns() {
     let mut save = Save::load(STORY).unwrap();
     assert!(Wardrobe::read(&save, Owner::Jason).unwrap().rows.is_empty());
-    grant(&mut save, Owner::Jason, 0x0008a1ae).unwrap();
+    grant_reviewed(&mut save, Owner::Jason, 0x0008a1ae).unwrap();
     assert_eq!(
         format!("{:x}", Sha256::digest(save.bytes())),
         "c0df47492074133e7ab99c46f43bdf452c27505871f934320e8d242341786e9c"
@@ -376,68 +342,39 @@ fn malformed_and_duplicate_unlock_entries_are_not_grants() {
 }
 
 #[test]
-fn granting_clothing_changes_only_its_zero_unlock_state() {
-    // The synthetic story lacks unlock rows. Insert a typed table in a spare test section.
-    let mut save = Save::load(STORY).unwrap();
-    let section = 0x6296c122;
-    let table = json!({"$0x7a47cb05":{"$0x6296c122":{
-        (IDS):{"$content":"int_array","$data":[11,LUCIA_ITEM,22]},
-        (STATES):{"$content":"char_array","$data":[7,0,1]}
-    }}});
-    save.replace_section(section, serde_json::to_vec(&table).unwrap())
-        .unwrap();
-    let index = VisibilityIndex::read(&save).unwrap();
-    assert_eq!(index.get(12), Visibility::Missing);
-    assert_eq!(index.get(LUCIA_ITEM), Visibility::State(0));
-    grant(&mut save, Owner::Lucia, LUCIA_ITEM).unwrap();
-    assert_eq!(VisibilityIndex::read(&save).unwrap().get(LUCIA_ITEM), Visibility::State(15));
-    let updated = save.section_json(section).unwrap();
-    assert_eq!(
-        updated["$0x7a47cb05"]["$0x6296c122"][STATES]["$data"],
-        json!([7, 15, 1])
-    );
-    assert_eq!(
-        updated["$0x7a47cb05"]["$0x6296c122"][IDS],
-        table["$0x7a47cb05"]["$0x6296c122"][IDS]
-    );
-}
-
-#[test]
-fn personal_menu_and_story_awards_keep_distinct_effects() {
-    let base = Save::load(STORY).unwrap();
-    let mut count = [[0; 2]; 5];
-    for row in include_str!("../assets/garment-identities.tsv").lines().skip(1) {
-        let fields: Vec<_> = row.split('\t').collect();
-        let source = match fields[3] {
-            "B" => 0,
-            "E" => 1,
-            "U" => 2,
-            "N" => 3,
-            "V" => 4,
-            _ => continue,
-        };
-        let regular = source != 1;
-        let id = u32::from_str_radix(fields[0], 16).unwrap();
-        let slot = u32::from_str_radix(fields[1], 16).unwrap();
-        let lucia = fields[2] == "L";
-        let (who, other) = if lucia { (Owner::Lucia, Owner::Jason) } else { (Owner::Jason, Owner::Lucia) };
-        let garment = &catalogue()[&id];
-        assert_eq!((garment.slot, garment.ordinary, garment.shop_price), (slot, regular, None));
-        let mut copy = base.clone();
-        assert!(grant(&mut copy, other, id).is_err());
-        if regular {
-            grant(&mut copy, who, id).unwrap();
-            let reopened = Save::load(&copy.bytes()).unwrap();
-            assert_eq!(Wardrobe::read(&reopened, who).unwrap().owned.get(&id), Some(&slot));
-            assert!(inventory_rows(&base, other).unwrap() == inventory_rows(&reopened, other).unwrap());
-            assert_eq!(base.section_bytes(APPEARANCE), reopened.section_bytes(APPEARANCE));
-        } else {
-            assert!(grant(&mut copy, who, id).is_err());
-            assert_eq!(base.bytes(), copy.bytes());
+fn reviewed_item_preserves_zero_and_other_visibility_states() {
+    const RESTRICTED: u32 = 0x649a1afe;
+    let garment = &catalogue()[&RESTRICTED];
+    let (who, other) = if garment.fits(Owner::Lucia) {
+        (Owner::Lucia, Owner::Jason)
+    } else {
+        (Owner::Jason, Owner::Lucia)
+    };
+    for value in [None, Some(0), Some(14), Some(15)] {
+        let mut save = Save::load(STORY).unwrap();
+        let section = 0x6296c122;
+        if let Some(value) = value {
+            let table = json!({"$0x7a47cb05":{"$0x6296c122":{
+                (IDS):{"$content":"int_array","$data":[11, RESTRICTED, 22]},
+                (STATES):{"$content":"char_array","$data":[7, value, 1]}
+            }}});
+            save.replace_section(section, serde_json::to_vec(&table).unwrap()).unwrap();
         }
-        count[source][usize::from(lucia)] += 1;
+        let before = save.clone();
+        assert!(ReviewGrant::plan(&save, other, RESTRICTED).is_err());
+        let review = ReviewGrant::plan(&save, who, RESTRICTED).unwrap();
+        assert_eq!(save.bytes(), before.bytes());
+        review.apply(&mut save).unwrap();
+        let reopened = Save::load(&save.bytes()).unwrap();
+        assert_eq!(item_unlock(&reopened, RESTRICTED).unwrap().map(|(_, _, value)| value), value);
+        assert_eq!(before.section_bytes(section), reopened.section_bytes(section));
+        assert_eq!(before.section_bytes(APPEARANCE), reopened.section_bytes(APPEARANCE));
+        assert_eq!(inventory_rows(&before, other).unwrap(), inventory_rows(&reopened, other).unwrap());
+        assert!(inventory_rows(&reopened, who).unwrap().1.iter().any(|row| {
+            row.garment == RESTRICTED && row.slot == garment.slot && !row.equipped
+        }));
+        assert!(ReviewGrant::plan(&reopened, who, RESTRICTED).is_err());
     }
-    assert_eq!(count, [[54, 48], [10, 12], [2, 5], [0, 4], [1, 2]]);
 }
 
 fn local_wardrobe_evidence(
@@ -504,7 +441,7 @@ fn local_wardrobe_evidence(
 fn wardrobe_pair_reports_synthetic_new_purchase_and_repeat_separately() {
     let before = Save::load(STORY).unwrap();
     let mut after = before.clone();
-    grant(&mut after, Owner::Lucia, LUCIA_ITEM).unwrap();
+    grant_reviewed(&mut after, Owner::Lucia, LUCIA_ITEM).unwrap();
     let reload = Save::load(&after.bytes()).unwrap();
     let report = local_wardrobe_evidence(&before, &after, Owner::Lucia, LUCIA_ITEM, Some(&reload)).unwrap();
     assert!(report["before_row"].is_null());

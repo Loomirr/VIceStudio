@@ -9,6 +9,7 @@ pub(in crate::garage) struct TrimBrowser {
     source: Option<String>,
     origin: Origin,
     donor: Donor,
+    manual: ManualDonor,
     area: Area,
     query: String,
     same: bool,
@@ -128,6 +129,7 @@ impl TrimBrowser {
                 (Origin::Factory, "Factory builds"),
                 (Origin::Current, "This save"),
                 (Origin::Archive, "Another save"),
+                (Origin::Manual, "Local builds"),
             ] {
                 if ui.selectable_value(&mut self.origin, o, text).changed() {
                     self.page = 0;
@@ -160,6 +162,7 @@ impl TrimBrowser {
                 local.as_slice()
             }
             Origin::Archive => self.donor.show(ui, &mut self.page)?,
+            Origin::Manual => self.manual.show(ui, &mut self.page)?,
         };
         ui.horizontal_wrapped(|ui| {
             if ui

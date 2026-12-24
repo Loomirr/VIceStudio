@@ -35,6 +35,7 @@ fn plan(record: &Record) -> (Layers, Vec<u8>, [usize; 5]) {
     (staged, wanted, counts)
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn channels_exact_fields_across_factory_cars() {
     let mut total = 0;
@@ -66,6 +67,7 @@ fn channels_exact_fields_across_factory_cars() {
     assert_eq!(fields, 5850);
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn channels_copy_uses_target_ids_and_refuses_ambiguous_writes() {
     let (_, mut record) = stock::paint_samples().into_iter().next().unwrap();
@@ -83,12 +85,12 @@ fn channels_copy_uses_target_ids_and_refuses_ambiguous_writes() {
     let mut picks = Layers::default();
     picks.0[1][0] = Some("tanker_pewter");
     let observed = picks.copy_from(&words, 1, 2, false);
-    assert_eq!(observed[0], None);
+    assert_eq!(observed[0], Some("tanker_pewter"));
     assert_eq!(observed[2], Some("gloss"));
     picks.0[2] = picks.copy_from(&words, 1, 2, true);
     picks.0[4] = picks.copy_from(&words, 1, 4, true);
     assert_eq!(picks.0[4], [None, None, Some("gloss")]);
-    assert!(picks.derived());
+    assert!(!picks.derived());
     let mut changed = record.clone();
     assert!(Operation::Layers(picks).apply(&mut changed).unwrap());
     let updated = changed.words();
@@ -97,6 +99,21 @@ fn channels_copy_uses_target_ids_and_refuses_ambiguous_writes() {
     assert_eq!(updated[3], game_hash("cmn_paint2_specular_pure_black"));
     assert_eq!(updated[5], game_hash("cmn_paint2_type_gloss"));
     assert_eq!(updated[6], game_hash("cmn_paint4_type_gloss"));
+    let mut violet = Layers::default();
+    violet.0[1][0] = Some("pure_violet");
+    violet.0[2][0] = Some("tanker_pewter");
+    let restricted = violet.copy_from(&words, 1, 2, false);
+    assert_eq!(restricted[0], Some("tanker_pewter"));
+    let reviewed = violet.copy_from(&words, 1, 2, true);
+    assert_eq!(reviewed[0], Some("pure_violet"));
+    let mut violet_destination = Layers::default();
+    violet_destination.0[2][0] = reviewed[0];
+    assert!(violet_destination.derived());
+    let mut changed = record.clone();
+    assert!(Operation::Layers(violet_destination).apply(&mut changed).unwrap());
+    let mut exact = words;
+    exact[1] = 0xF22BC299;
+    assert_eq!(changed.words(), exact);
     for invalid in [words[..6].to_vec(), [&words[..], &words[6..]].concat()] {
         record.set_words(&invalid).unwrap();
         let before = record.raw.clone();
@@ -152,6 +169,7 @@ fn matched_plan(record: &Record, extras: bool, masks: Option<[u8; 3]>) -> (Layer
     (coverage.expand(picks,true).unwrap(),wanted,counts)
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn matched_respray_factory_and_sparse_layouts() {
     let mut runs=[0;2];
@@ -207,6 +225,7 @@ fn matched_respray_refuses_ambiguity_and_unverified_components() {
 
 const SPLIT: [u8;3] = [0b10101, 0b01010, 0b10011];
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn custom_paint_independent_selections() {
     let mut checks=0usize;

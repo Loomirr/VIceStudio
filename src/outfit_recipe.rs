@@ -1,4 +1,4 @@
-//! Local outfit recipes. The reader also accepts the format used by earlier VIce builds.
+//! Local outfit recipes. Version 1 recipes from earlier builds and other tools are recognized by their schema.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -8,7 +8,6 @@ use std::path::Path;
 use super::npc_wear::layers::{self, Hidden};
 
 const FORMAT: &str = "vice-studio-outfit";
-const LEGACY_FORMAT: &str = "save-garage-outfit";
 const MAX_BYTES: u64 = 64 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +29,18 @@ struct Document {
         skip_serializing_if = "Vec::is_empty"
     )]
     hidden: Vec<[String; 2]>,
+    #[serde(default, rename = "playerRepresentation", skip_serializing_if = "Vec::is_empty")]
+    player_representation: Vec<[String; 2]>,
+}
+
+/// Another tool's version 1 tag: a lowercase identifier ending in "-outfit". Hidden decorations,
+/// player representation and version 2 belong to VIce's own format.
+fn foreign_v1_tag(tag: &str) -> bool {
+    tag != FORMAT
+        && tag.len() <= 64
+        && tag.strip_suffix("-outfit").is_some_and(|stem| {
+            !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 fn parse_id(s: &str) -> Result<u32, String> {
@@ -44,15 +55,21 @@ fn read_json(raw: &[u8], who: Owner) -> Result<Outfit, String> {
     read_with_layers(raw, who).map(|pair| pair.0)
 }
 fn read_with_layers(raw: &[u8], who: Owner) -> Result<(Outfit, Hidden), String> {
+    read_with_player(raw, who).map(|(outfit, hidden, _)| (outfit, hidden))
+}
+
+fn read_with_player(raw: &[u8], who: Owner) -> Result<(Outfit, Hidden, BTreeSet<Piece>), String> {
     if raw.len() as u64 > MAX_BYTES {
         return Err("This outfit file exceeds 64 KiB.".into());
     }
     let doc: Document =
         serde_json::from_slice(raw).map_err(|_| "This file is not a recognized outfit recipe.")?;
-    if !matches!(doc.format.as_str(), FORMAT | LEGACY_FORMAT)
+    let own = doc.format == FORMAT;
+    if !(own || foreign_v1_tag(&doc.format))
         || !matches!((doc.version, doc.hidden.is_empty()), (1, true) | (2, false))
         || doc.hidden.len() > 240
-        || (doc.version == 2 && doc.format != FORMAT)
+        || doc.player_representation.len() > 60
+        || (!own && (doc.version != 1 || !doc.player_representation.is_empty()))
     {
         return Err("Unsupported outfit recipe format or version.".into());
     }
@@ -98,7 +115,20 @@ fn read_with_layers(raw: &[u8], who: Owner) -> Result<(Outfit, Hidden), String> 
         }
     }
     layers::validate(who, &edit, &hidden)?;
-    Ok((edit, hidden))
+    let mut player = BTreeSet::new();
+    for [garment, state] in doc.player_representation {
+        let piece = Piece { garment: parse_id(&garment)?, state: parse_id(&state)? };
+        if !edit.pieces.contains(&piece) || !verified_player_representation(who, piece)
+            || hidden.contains_key(&piece.garment) || !player.insert(piece)
+        {
+            return Err("The recipe contains an unverified or conflicting player representation.".into());
+        }
+    }
+    Ok((edit, hidden, player))
+}
+
+fn encode_player(player: &BTreeSet<Piece>) -> Vec<[String; 2]> {
+    player.iter().map(|piece| [format!("{:08x}", piece.garment), format!("{:08x}", piece.state)]).collect()
 }
 
 pub(super) fn encode(
@@ -121,6 +151,19 @@ pub(super) fn encode_layers(
     grants: &BTreeSet<u32>,
     hidden: &Hidden,
 ) -> Result<Vec<u8>, String> {
+    encode_layers_with_player(save, view, target, original, edit, grants, hidden, &BTreeSet::new())
+}
+
+pub(super) fn encode_layers_with_player(
+    save: &Save,
+    view: &Wardrobe,
+    target: u32,
+    original: &Outfit,
+    edit: &Outfit,
+    grants: &BTreeSet<u32>,
+    hidden: &Hidden,
+    player: &BTreeSet<Piece>,
+) -> Result<Vec<u8>, String> {
     layers::validate(view.owner, edit, hidden)?;
     let row = view
         .slots
@@ -134,6 +177,7 @@ pub(super) fn encode_layers(
     let doc = Document {
         format: FORMAT.into(),
         version: if hidden.is_empty() { 1 } else { 2 },
+        player_representation: encode_player(player),
         hidden: hidden
             .iter()
             .flat_map(|(&id, keys)| {
@@ -154,7 +198,7 @@ pub(super) fn encode_layers(
     };
     let mut raw = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
     raw.push(b'\n');
-    if read_with_layers(&raw, view.owner)? != (edit.clone(), hidden.clone()) {
+    if read_with_player(&raw, view.owner)? != (edit.clone(), hidden.clone(), player.clone()) {
         return Err("Outfit recipe failed its export check.".into());
     }
     Ok(raw)
@@ -167,7 +211,7 @@ pub(super) fn preview(
     original: &Outfit,
     raw: &[u8],
 ) -> Result<(Outfit, BTreeSet<u32>), String> {
-    let edit = read_json(raw, view.owner)?;
+    let (edit, _, player) = read_with_player(raw, view.owner)?;
     let preset = view.preset_for(&edit);
     let exact = preset.is_some()
         || view.slots.iter().any(|s| s.record == edit)
@@ -184,6 +228,7 @@ pub(super) fn preview(
             // costume browser, even if a story look has identical pieces.
             // The story browser offers missing ordinary items explicitly.
             (!exact
+                && !recipe_npc(view.owner, *p, &player)
                 && !view.owned.contains_key(&p.garment)
                 && clothing::catalogue()
                     .get(&p.garment)
@@ -238,15 +283,31 @@ pub(super) fn npc(owner: Owner, p: Piece) -> bool {
     npc_clothing::contains(owner, p) && !npc_clothing::player_item(owner, p.garment)
 }
 
+// Older compact codes carry the sender's exact player representation. The
+// native item and fit establish that role without conferring ownership.
+fn verified_player_representation(owner: Owner, p: Piece) -> bool {
+    clothing::catalogue().get(&p.garment).is_some_and(|entry| {
+        entry.ordinary && !entry.source_protected && entry.fits(owner)
+    }) && npc_clothing::contains(owner, p) && !npc_wear::fixed_npc_representation(owner, p)
+}
+
+pub(super) fn recipe_npc(owner: Owner, p: Piece, player: &BTreeSet<Piece>) -> bool {
+    npc(owner, p) && !player.contains(&p)
+}
+
 // A game costume can share IDs with the NPC catalogue. Ask exactly the
 // same question here and in the builder before writing additional visuals.
 pub(super) fn prepare_visuals(save: &Save, view: &Wardrobe, edit: &Outfit, count: usize) -> bool {
+    prepare_recipe_visuals(save, view, edit, count, &BTreeSet::new())
+}
+
+pub(super) fn prepare_recipe_visuals(save: &Save, view: &Wardrobe, edit: &Outfit, count: usize, player: &BTreeSet<Piece>) -> bool {
     count > 0
         && npc_wear::has_visual_cache(save, view)
         && edit
             .pieces
             .iter()
-            .filter(|&&p| npc(view.owner, p))
+            .filter(|&&p| recipe_npc(view.owner, p, player))
             .all(|&p| npc_wear::named_visual(view.owner, p))
 }
 
@@ -256,8 +317,13 @@ fn checksum(s: &str) -> String {
 }
 
 pub(super) fn share_code(raw: &[u8], who: Owner) -> Result<String, String> {
+    share_code_with_player(raw, who, &BTreeSet::new())
+}
+
+pub(super) fn share_code_with_player(raw: &[u8], who: Owner, player: &BTreeSet<Piece>) -> Result<String, String> {
     use std::fmt::Write;
-    let (edit, hidden) = read_with_layers(raw, who)?;
+    let (edit, hidden, file_player) = read_with_player(raw, who)?;
+    let player: BTreeSet<_> = file_player.union(player).copied().collect();
     let actor = match who {
         Owner::Jason => 'J',
         Owner::Lucia => 'L',
@@ -265,7 +331,7 @@ pub(super) fn share_code(raw: &[u8], who: Owner) -> Result<String, String> {
     let version = if hidden.is_empty() { 1 } else { 2 };
     let mut s = format!("VSO{version}-{actor}-{:08x}{:04x}-", edit.label, edit.flag);
     for &p in &edit.pieces {
-        let kind = if npc(who, p) { 'N' } else { 'P' };
+        let kind = if recipe_npc(who, p, &player) { 'N' } else { 'P' };
         write!(s, "{kind}{:08x}{:08x}", p.garment, p.state).unwrap();
     }
     if !hidden.is_empty() {
@@ -279,7 +345,12 @@ pub(super) fn share_code(raw: &[u8], who: Owner) -> Result<String, String> {
     Ok(format!("{s}-{}", checksum(&s)))
 }
 
-fn decode_code(input: &str, who: Owner, target: u32) -> Result<Vec<u8>, String> {
+struct DecodedCode {
+    raw: Vec<u8>,
+    player: BTreeSet<Piece>,
+}
+
+fn decode_code(input: &str, who: Owner, target: u32) -> Result<DecodedCode, String> {
     const BAD: &str = "Check the outfit code. Copy the entire outfit code.";
     if input.len() > 5000 || !input.is_ascii() {
         return Err(BAD.into());
@@ -322,6 +393,7 @@ fn decode_code(input: &str, who: Owner, target: u32) -> Result<Vec<u8>, String> 
         return Err(BAD.into());
     }
     let mut kits = Vec::new();
+    let mut player = BTreeSet::new();
     for i in (0..parts.len()).step_by(17) {
         let block = &parts[i..i + 17];
         let garment = &block[1..9];
@@ -331,7 +403,9 @@ fn decode_code(input: &str, who: Owner, target: u32) -> Result<Vec<u8>, String> 
             state: parse_id(state)?,
         };
         let marker = if npc(who, p) { "N" } else { "P" };
-        if &block[..1] != marker {
+        if &block[..1] == "P" && marker == "N" && verified_player_representation(who, p) {
+            player.insert(p);
+        } else if &block[..1] != marker {
             return Err(format!(
                 "This build can't match clothing item {garment} to the sender's wardrobe data. No pieces were skipped."
             ));
@@ -341,6 +415,7 @@ fn decode_code(input: &str, who: Owner, target: u32) -> Result<Vec<u8>, String> 
     let doc = Document {
         format: FORMAT.into(),
         version: if marks.is_empty() { 1 } else { 2 },
+        player_representation: encode_player(&player),
         hidden: (0..marks.len())
             .step_by(16)
             .map(|i| [marks[i..i + 8].to_owned(), marks[i + 8..i + 16].to_owned()])
@@ -352,7 +427,29 @@ fn decode_code(input: &str, who: Owner, target: u32) -> Result<Vec<u8>, String> 
         flag: u64::from_str_radix(&meta[8..], 16).map_err(|_| BAD)?,
         kits,
     };
-    serde_json::to_vec(&doc).map_err(|_| BAD.into())
+    let raw = serde_json::to_vec(&doc).map_err(|_| BAD.to_owned())?;
+    Ok(DecodedCode { raw, player })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecipeEffect {
+    AddToWardrobe,
+    RecordUnownedPiece,
+    NpcInventoryRecord,
+    NpcVisualOverride,
+    NpcEntryOnly,
+}
+
+impl RecipeEffect {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AddToWardrobe => "Add to wardrobe inventory",
+            Self::RecordUnownedPiece => "Use in this outfit without adding to wardrobe inventory",
+            Self::NpcInventoryRecord => "Add an NPC inventory record (wardrobe visibility stays the same)",
+            Self::NpcVisualOverride => "Apply NPC visual for this outfit",
+            Self::NpcEntryOnly => "Add NPC entry for editing",
+        }
+    }
 }
 
 pub(super) struct Review {
@@ -366,10 +463,28 @@ pub(super) struct Review {
     pub costume: bool,
     pub visual_error: Option<String>,
     pub revision: u64,
+    pub player: BTreeSet<Piece>,
+    effects: Vec<Vec<RecipeEffect>>,
+    confirmed: bool,
 }
 
 impl Review {
-    // Confirm with the same transactional writer used for preview.
+    pub fn reviewed_pieces(&self) -> impl Iterator<Item = (Piece, &[RecipeEffect])> + '_ {
+        self.outfit.pieces.iter().copied().zip(self.effects.iter().map(Vec::as_slice))
+    }
+
+    pub fn requires_confirmation(&self) -> bool {
+        self.effects.iter().any(|effects| !effects.is_empty())
+    }
+
+    pub fn confirm_effects(&mut self, confirmed: bool) {
+        self.confirmed = confirmed;
+    }
+
+    pub fn effects_confirmed(&self) -> bool {
+        self.confirmed || !self.requires_confirmation()
+    }
+
     pub fn apply(&self, save: &mut Save) -> Result<(), String> {
         if let Some(message) = &self.visual_error {
             return Err(message.clone());
@@ -377,8 +492,15 @@ impl Review {
         if self.revision != save.revision() {
             return Err("The save changed. Preview the recipe again.".into());
         }
+        if !self.effects_confirmed() {
+            return Err("Review and approve the listed piece changes first.".into());
+        }
+        self.apply_reviewed(save)
+    }
+
+    fn apply_reviewed(&self, save: &mut Save) -> Result<(), String> {
         if self.visuals > 0 {
-            layers::apply(
+            layers::apply_with_player(
                 save,
                 self.owner,
                 self.key,
@@ -386,6 +508,7 @@ impl Review {
                 &self.outfit,
                 &self.grants,
                 &self.hidden,
+                &self.player,
             )
         } else {
             Wardrobe::apply_composition(
@@ -416,22 +539,21 @@ pub(super) fn review(
         .ok_or("Choose an unworn outfit slot first.")?
         .record;
     let text = std::str::from_utf8(input).map_err(|_| "Use an outfit code or recipe JSON.")?;
-    let decoded;
     let json_file = text.trim_start().starts_with('{');
-    let raw = if json_file {
-        input
-    } else {
-        decoded = decode_code(text, view.owner, target)?;
-        decoded.as_slice()
-    };
+    let decoded = if json_file { None } else { Some(decode_code(text, view.owner, target)?) };
+    let raw = decoded.as_ref().map_or(input, |code| code.raw.as_slice());
     let (outfit, grants) = preview(save, view, target, original, raw)?;
-    let (_, hidden) = read_with_layers(raw, view.owner)?;
+    let (_, hidden, player) = read_with_player(raw, view.owner)?;
+    debug_assert!(decoded.as_ref().is_none_or(|code| code.player == player));
+    if player.iter().any(|piece| hidden.contains_key(&piece.garment)) {
+        return Err("Choose an NPC representation before importing decoration changes for this garment.".into());
+    }
     let visuals = outfit
         .pieces
         .iter()
-        .filter(|&&p| npc(view.owner, p))
+        .filter(|&&p| recipe_npc(view.owner, p, &player))
         .count();
-    let visual_ready = prepare_visuals(save, view, &outfit, visuals);
+    let visual_ready = prepare_recipe_visuals(save, view, &outfit, visuals, &player);
     // Entry-only imports can never change a known suppressed cache row.
     let entries_only =
         !visual_ready && hidden.is_empty() && layers::read(save, view, &outfit).is_empty();
@@ -448,10 +570,15 @@ pub(super) fn review(
         costume,
         visual_error: None,
         revision: save.revision(),
+        player,
+        effects: Vec::new(),
+        confirmed: false,
     };
+    let mut added = BTreeSet::new();
     if review.visuals > 0 {
+        let mut staged = save.clone();
         let check = if npc_wear::has_visual_cache(save, view) {
-            review.apply(&mut save.clone())
+            review.apply_reviewed(&mut staged)
         } else {
             Err("This save has no NPC visual cache. No outfit was changed.".into())
         };
@@ -462,8 +589,40 @@ pub(super) fn review(
                 return Err(message);
             }
             review.visual_error = Some(message);
+        } else {
+            let after = Wardrobe::read(&staged, view.owner)?;
+            for row in after.rows.iter().skip(view.rows.len()) {
+                if !review.outfit.pieces.iter().any(|p| p.garment == row.garment) {
+                    return Err("Inventory change outside the selected outfit.".into());
+                }
+                added.insert(row.garment);
+            }
         }
     }
+    review.effects = review
+        .outfit
+        .pieces
+        .iter()
+        .map(|&piece| {
+            let mut effects = Vec::new();
+            if review.grants.contains(&piece.garment) {
+                effects.push(RecipeEffect::AddToWardrobe);
+            } else if added.contains(&piece.garment) {
+                effects.push(RecipeEffect::NpcInventoryRecord);
+            }
+            if review.visuals > 0 && recipe_npc(review.owner, piece, &review.player) {
+                effects.push(if review.visual_error.is_some() {
+                    RecipeEffect::NpcEntryOnly
+                } else {
+                    RecipeEffect::NpcVisualOverride
+                });
+            }
+            if effects.is_empty() && !view.owned.contains_key(&piece.garment) {
+                effects.push(RecipeEffect::RecordUnownedPiece);
+            }
+            effects
+        })
+        .collect();
     Ok(review)
 }
 
@@ -474,8 +633,31 @@ mod tests {
     const EXISTING: u32 = 0xe251a9c6;
     const EMPTY: u32 = 0x563e915a;
     const EXTRA: u32 = 0x03ca8ee1;
-    // The object shape and values of outfiteditor.export for the original fixture outfit.
-    const GARAGE_JSON:&[u8]=br#"{"format":"save-garage-outfit","version":1,"character":"lucia","slot":"e251a9c6","label":"cbe62f7c","labelName":"Outfit","flag":0,"kits":[["49b92d9f","44e21c90"],["ae5dbc02","44e21c90"]]}"#;
+    // A version 1 recipe for the original fixture outfit, written by another tool.
+    const V1_JSON:&[u8]=br#"{"format":"earlier-outfit","version":1,"character":"lucia","slot":"e251a9c6","label":"cbe62f7c","labelName":"Outfit","flag":0,"kits":[["49b92d9f","44e21c90"],["ae5dbc02","44e21c90"]]}"#;
+
+    #[test]
+    fn version_one_recipes_are_recognized_by_schema_not_by_tag() {
+        let file: Value = serde_json::from_slice(V1_JSON).unwrap();
+        let with = |name: &str, value: Value| {
+            let mut doc = file.clone();
+            doc[name] = value;
+            read_json(&serde_json::to_vec(&doc).unwrap(), Owner::Lucia)
+        };
+        for tag in ["earlier-outfit", "another-tool-outfit", "tool2-outfit", FORMAT] {
+            assert!(with("format", json!(tag)).is_ok(), "{tag}");
+        }
+        for tag in ["", "outfit", "-outfit", "earlier", "EARLIER-OUTFIT", "earlier_outfit", "earlier-outfit "] {
+            assert!(with("format", json!(tag)).is_err(), "{tag}");
+        }
+        let mut doc = file.clone();
+        doc["version"] = json!(2);
+        doc["hiddenDecorations"] = json!([["49b92d9f", "00000001"]]);
+        assert!(read_json(&serde_json::to_vec(&doc).unwrap(), Owner::Lucia).is_err());
+        let mut doc = file.clone();
+        doc["playerRepresentation"] = json!([["49b92d9f", "44e21c90"]]);
+        assert!(read_json(&serde_json::to_vec(&doc).unwrap(), Owner::Lucia).is_err());
+    }
 
     #[test]
     fn native_export_and_legacy_import_preserve_the_selected_target() {
@@ -490,10 +672,10 @@ mod tests {
         let target = &view.slots.iter().find(|s| s.key == EMPTY).unwrap().record;
         let raw = encode(&save, &view, EXISTING, source, source, &BTreeSet::new()).unwrap();
         let exported: Value = serde_json::from_slice(&raw).unwrap();
-        let mut expected: Value = serde_json::from_slice(GARAGE_JSON).unwrap();
+        let mut expected: Value = serde_json::from_slice(V1_JSON).unwrap();
         expected["format"] = json!(FORMAT);
         assert_eq!(exported, expected);
-        let (draft, grants) = preview(&save, &view, EMPTY, target, GARAGE_JSON).unwrap();
+        let (draft, grants) = preview(&save, &view, EMPTY, target, V1_JSON).unwrap();
         assert_eq!(save.bytes(), FIXTURE);
         assert_eq!(&draft, source);
         assert!(grants.is_empty());
@@ -547,12 +729,40 @@ mod tests {
             )
             .is_err()
         );
+        let code = share_code(&bytes, view.owner).unwrap();
+        for input in [bytes.as_slice(), code.as_bytes()] {
+            let mut received = Save::load(FIXTURE).unwrap();
+            let mut reviewed = review(&received, &view, EMPTY, input).unwrap();
+            assert!(reviewed.requires_confirmation());
+            assert_eq!(
+                reviewed.reviewed_pieces()
+                    .filter_map(|(piece, effect)| (piece.garment == EXTRA).then_some(effect))
+                    .collect::<Vec<_>>(),
+                vec![&[RecipeEffect::AddToWardrobe][..]]
+            );
+            assert!(reviewed.apply(&mut received).unwrap_err().contains("approve"));
+            assert_eq!(received.bytes(), FIXTURE);
+            reviewed.confirm_effects(true);
+            reviewed.confirm_effects(false);
+            assert!(reviewed.apply(&mut received).is_err());
+            assert_eq!(received.bytes(), FIXTURE);
+            reviewed.confirm_effects(true);
+            reviewed.apply(&mut received).unwrap();
+            let reopened = Save::load(&received.bytes()).unwrap();
+            let after = Wardrobe::read(&reopened, view.owner).unwrap();
+            assert!(after.owned.contains_key(&EXTRA));
+            assert_eq!(after.active_record, view.active_record);
+            assert!(view.slots.iter().zip(&after.slots).all(|(before, after)| {
+                if before.key == EMPTY { after.record == reviewed.outfit }
+                else { before.record == after.record }
+            }));
+        }
         assert_eq!(save.bytes(), FIXTURE);
     }
 
     #[test]
     fn recipe_size_version_shape_and_existing_files_are_protected() {
-        let file: Value = serde_json::from_slice(GARAGE_JSON).unwrap();
+        let file: Value = serde_json::from_slice(V1_JSON).unwrap();
         for (name, value) in [
             ("version", json!(2)),
             ("character", json!("jason")),
@@ -568,10 +778,10 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("look.json");
-        write_new(&path, GARAGE_JSON).unwrap();
+        write_new(&path, V1_JSON).unwrap();
         assert!(write_new(&path, b"another recipe").is_err());
-        assert_eq!(read_file(&path).unwrap(), GARAGE_JSON);
-        assert!(write_new(&dir.path().join("story.sav"), GARAGE_JSON).is_err());
+        assert_eq!(read_file(&path).unwrap(), V1_JSON);
+        assert!(write_new(&dir.path().join("story.sav"), V1_JSON).is_err());
         let big = dir.path().join("too-big.json");
         std::fs::write(&big, vec![0; MAX_BYTES as usize + 1]).unwrap();
         assert!(read_file(&big).is_err());
@@ -593,7 +803,7 @@ mod tests {
         .unwrap();
         let code = share_code(&raw, view.owner).unwrap();
         assert!(code.starts_with("VSO1-L-") && !code.contains("e251a9c6"));
-        let recipe = review(&save, &view, EMPTY, code.as_bytes()).unwrap();
+        let mut recipe = review(&save, &view, EMPTY, code.as_bytes()).unwrap();
         assert_eq!(save.bytes(), FIXTURE);
         assert_eq!(recipe.key, EMPTY);
         assert_eq!(recipe.outfit, from.record);
@@ -602,6 +812,7 @@ mod tests {
         let jason = Wardrobe::read(&save, Owner::Jason).unwrap();
         assert!(review(&save, &jason, EMPTY, code.as_bytes()).is_err());
         assert!(review(&save, &view, EMPTY, &code.as_bytes()[..code.len() - 1]).is_err());
+        recipe.confirm_effects(true);
         recipe.apply(&mut save).unwrap();
         let bytes = save.bytes();
         assert_ne!(bytes, FIXTURE);
@@ -636,7 +847,7 @@ mod tests {
 
     #[test]
     fn code_roundtrip_preserves_all_sixty_ordered_states_and_rejects_damage() {
-        let mut doc: Document = serde_json::from_slice(GARAGE_JSON).unwrap();
+        let mut doc: Document = serde_json::from_slice(V1_JSON).unwrap();
         doc.flag = 1;
         doc.kits = (1..=60)
             .map(|i| [format!("{i:08x}"), format!("{:08x}", 0x1000 + i)])
@@ -646,7 +857,7 @@ mod tests {
         assert!(code.len() < 1100);
         let decoded = decode_code(&code, Owner::Lucia, EMPTY).unwrap();
         assert_eq!(
-            read_json(&decoded, Owner::Lucia).unwrap(),
+            read_json(&decoded.raw, Owner::Lucia).unwrap(),
             read_json(&raw, Owner::Lucia).unwrap()
         );
         let damaged = code.replacen("P00000001", "P000000ff", 1);
@@ -734,24 +945,25 @@ mod tests {
                 )
                 .unwrap();
                 let code = share_code(&raw, owner).unwrap();
-                let verified = review(&save, &view, target.key, code.as_bytes()).expect(row.id);
+                let mut verified = review(&save, &view, target.key, code.as_bytes()).expect(row.id);
                 assert_eq!(verified.outfit, row.outfit);
                 assert!(verified.grants.is_empty());
                 let mut received = save.clone();
+                verified.confirm_effects(true);
                 verified.apply(&mut received).unwrap();
                 assert!(received.bytes() == expected.bytes(), "{}", row.id);
                 shared += 1;
                 overlapping += usize::from(verified.costume);
             }
         }
-        assert_eq!(shared, 23);
+        assert_eq!(shared, 243);
         assert!(overlapping > 0);
         assert_eq!(save.bytes(), FIXTURE);
     }
 
     #[test]
     fn npc_recipe_keeps_patch_state_and_pendant_even_when_preview_cannot_fit() {
-        let mut doc: Document = serde_json::from_slice(GARAGE_JSON).unwrap();
+        let mut doc: Document = serde_json::from_slice(V1_JSON).unwrap();
         doc.character = "jason".into();
         doc.kits = npc_wear::MALL_RATS
             .iter()
@@ -761,7 +973,7 @@ mod tests {
         let code = share_code(&raw, Owner::Jason).unwrap();
         let decoded = decode_code(&code, Owner::Jason, EMPTY).unwrap();
         assert_eq!(
-            read_json(&decoded, Owner::Jason).unwrap().pieces,
+            read_json(&decoded.raw, Owner::Jason).unwrap().pieces,
             npc_wear::MALL_RATS
         );
         let mut save = Save::load(FIXTURE).unwrap();
@@ -857,11 +1069,14 @@ mod visible_recipe_conflict_regressions {
         )
         .unwrap();
         let hidden = share_code(&raw, OWNER).unwrap();
-        let reviewed = review(&save, &view, target, hidden.as_bytes()).unwrap();
+        let mut reviewed = review(&save, &view, target, hidden.as_bytes()).unwrap();
         let cache = format!("{PLAYERS}/{}/$0xcabbe057", view.player_index);
         let appearance = save.section_json(APPEARANCE).unwrap();
         let shared_cache = appearance.pointer(&cache).unwrap();
         let mut shared = save.clone();
+        assert!(reviewed.apply(&mut shared).is_err());
+        assert_eq!(shared.bytes(), save.bytes());
+        reviewed.confirm_effects(true);
         reviewed.apply(&mut shared).unwrap();
         assert_eq!(
             shared.section_json(APPEARANCE).unwrap().pointer(&cache),
@@ -977,6 +1192,87 @@ mod visible_recipe_conflict_regressions {
                 "{error}"
             );
             assert_eq!(save.bytes(), before);
+        }
+    }
+}
+
+#[cfg(test)]
+mod code_representation_tests {
+    use super::*;
+
+    #[test]
+    fn shared_player_representations_remain_valid_without_reclassifying_npc_overlays() {
+        let cases = [
+            (Owner::Jason, Piece { garment: 0x020ebcbf, state: 0x44e21c90 }),
+            (Owner::Jason, Piece { garment: 0x19755ec5, state: 0x44e21c90 }),
+            (Owner::Lucia, Piece { garment: 0xad9d1171, state: 0x44e21c90 }),
+        ];
+        for (owner, piece) in cases {
+            assert!(npc(owner, piece));
+            assert!(verified_player_representation(owner, piece));
+            let actor = if owner == Owner::Jason { "J" } else { "L" };
+            let base = format!("VSO1-{actor}-000000010000-P{:08x}{:08x}", piece.garment, piece.state);
+            let code = format!("{base}-{}", checksum(&base));
+            let target = OUTFIT_SLOTS[0];
+            let decoded = decode_code(&code, owner, target).unwrap();
+            assert_eq!(decoded.player, BTreeSet::from([piece]));
+            assert!(!recipe_npc(owner, piece, &decoded.player));
+            assert_eq!(share_code_with_player(&decoded.raw, owner, &decoded.player).unwrap(), code);
+            let other = if owner == Owner::Jason { Owner::Lucia } else { Owner::Jason };
+            assert!(!verified_player_representation(other, piece));
+        }
+
+        for piece in npc_wear::MALL_RATS {
+            let base = format!("VSO1-J-000000010000-N{:08x}{:08x}", piece.garment, piece.state);
+            let code = format!("{base}-{}", checksum(&base));
+            let decoded = decode_code(&code, Owner::Jason, OUTFIT_SLOTS[0]).unwrap();
+            assert!(decoded.player.is_empty());
+            assert!(recipe_npc(Owner::Jason, piece, &decoded.player));
+            assert!(!verified_player_representation(Owner::Jason, piece));
+        }
+    }
+}
+
+#[cfg(test)]
+mod json_representation_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_code_reexports_with_its_player_role_and_json_rejects_unrelated_roles() {
+        let item = 0x020ebcbf;
+        let state = 0x44e21c90;
+        let payload = format!("VSO1-J-{GENERIC:08x}0000-P{item:08x}{state:08x}");
+        let input = format!("{payload}-{}", checksum(&payload));
+        let decoded = decode_code(&input, Owner::Jason, OUTFIT_SLOTS[0]).unwrap();
+        let (edit, _, player) = read_with_player(&decoded.raw, Owner::Jason).unwrap();
+        assert_eq!(player, BTreeSet::from([Piece { garment: item, state }]));
+        assert_eq!(share_code(&decoded.raw, Owner::Jason).unwrap(), input);
+
+        let mut doc: Document = serde_json::from_slice(&decoded.raw).unwrap();
+        doc.player_representation.clear();
+        let earlier_json = serde_json::to_vec(&doc).unwrap();
+        assert_eq!(read_with_player(&earlier_json, Owner::Jason).unwrap(), (edit, Hidden::new(), BTreeSet::new()));
+
+        doc.player_representation = vec![["19755ec5".into(), "44e21c90".into()]];
+        let unrelated = serde_json::to_vec(&doc).unwrap();
+        assert!(read_with_player(&unrelated, Owner::Jason).is_err());
+    }
+
+    #[test]
+    fn visual_role_does_not_propose_an_ordinary_wardrobe_record() {
+        let save = Save::load(include_bytes!("../fixtures/wardrobe-story.jsav")).unwrap();
+        let view = Wardrobe::read(&save, Owner::Jason).unwrap();
+        let slot = view.slots.iter().find(|slot| slot.key != view.active && slot.record.empty()).unwrap();
+        let garment = 0x19755ec5;
+        assert!(!view.owned.contains_key(&garment));
+        let state = 0x44e21c90;
+        let base = format!("VSO1-J-{GENERIC:08x}0000-");
+        for marker in ['N', 'P'] {
+            let payload = format!("{base}{marker}{garment:08x}{state:08x}");
+            let input = format!("{payload}-{}", checksum(&payload));
+            let decoded = decode_code(&input, Owner::Jason, slot.key).unwrap();
+            let (_, grants) = preview(&save, &view, slot.key, &slot.record, &decoded.raw).unwrap();
+            assert_eq!(grants.contains(&garment), marker == 'P');
         }
     }
 }

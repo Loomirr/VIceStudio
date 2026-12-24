@@ -1,6 +1,5 @@
 //! Story and salon hair. Recorded kit names use native role and mesh data.
-//! Earlier appearance handling follows Save Garage
-//! 1.52.0, engine/storyhair.py and hairdata.py. See NOTICE and CREDITS.md.
+//! Story hairstyle IDs come from game assets, scripts and game-written saves.
 use crate::{catalog, save::Save, wardrobe::OUTFIT_SLOTS};
 use eframe::egui;
 use serde_json::{Value, json};
@@ -273,7 +272,30 @@ impl Hair {
     }
 }
 
-#[derive(Default, PartialEq, Eq)]
+/// Salon styles are stored like a haircut from the game. Story-only styles have no
+/// salon item, so they change the looks and release a conflicting purchase.
+fn apply_hair(
+    save: &mut Save,
+    body: Body,
+    sample: &Choices,
+    style: Option<u32>,
+    colour: Option<u32>,
+) -> Result<bool, String> {
+    let salon = |id: Option<u32>, style: bool| id.is_none_or(|id| barber::sells(body, id, style));
+    if salon(style, true) && salon(colour, false) {
+        let (looks, bought) = barber::wear(save, body, style, colour)?;
+        return Ok(looks != 0 || bought);
+    }
+    let mut next = save.clone();
+    let changed = Hair::apply(&mut next, body, sample, style, colour)?;
+    if changed && style.is_some() {
+        barber::clear_scalp_for_look(&mut next, body)?;
+    }
+    *save = next;
+    Ok(changed)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Tab {
     #[default]
     Hair,
@@ -329,9 +351,12 @@ impl AppearancePanel {
         } else {
             Body::Lucia
         };
-        if self.has_pending() || !self.barber.preview(body, id) {
+        if self.has_pending() || !barber::sells(body, id, true) {
             return false;
         }
+        self.style = Some(id);
+        self.colour = None;
+        self.query = barber::scalp_name(body, id).unwrap_or_default().to_owned();
         self.body = body;
         self.tab = Tab::Hair;
         self.hair = Some((
@@ -398,11 +423,11 @@ impl AppearancePanel {
             _ => None,
         }
     }
+    pub(crate) fn is_jason(&self) -> bool {
+        self.body == Body::Jason
+    }
     pub fn has_pending(&self) -> bool {
-        self.hair
-            .as_ref()
-            .and_then(|(_, h)| h.as_ref().ok())
-            .is_some_and(|h| !h.changes(self.style, self.colour).is_empty())
+        self.style.is_some() || self.colour.is_some()
     }
     pub fn show(&mut self, ui: &mut egui::Ui, save: &mut Save, original:&[u8]) -> bool {
         if self.hair.as_ref().map(|(v, _)| *v) != Some(save.revision()) {
@@ -415,15 +440,8 @@ impl AppearancePanel {
             self.colour = None;
         }
         ui.add_enabled_ui(!self.has_pending(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Hair, "Hair");
-                ui.selectable_value(&mut self.tab, Tab::Tattoos, "Tattoos");
-                ui.selectable_value(&mut self.tab, Tab::Cosmetics, "Salon cosmetics");
-                ui.selectable_value(&mut self.tab, Tab::Looks, "Character looks");
-                if let Some(name) = self.protagonist {
-                    ui.weak(format!("In story · {name}"));
-                }
-            })
+            crate::ocean::tabs(ui, &mut self.tab, [(Tab::Hair, "Hair"), (Tab::Looks, "Character looks"), (Tab::Tattoos, "Tattoos"), (Tab::Cosmetics, "Salon cosmetics")]);
+            ui.add_space(6.);
         });
         if self.tab == Tab::Tattoos {
             return match self.tattoos.show(ui, save) {
@@ -438,7 +456,10 @@ impl AppearancePanel {
         ui.add_enabled_ui(!self.has_pending(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for who in [Body::Lucia, Body::Jason] {
-                    ui.selectable_value(&mut self.body, who, who.name());
+                    let playing = if self.protagonist == Some(who.name()) { "playing now" } else { "" };
+                    if crate::studio_ui::pill(ui, self.body == who, who.name(), playing).clicked() {
+                        self.body = who;
+                    }
                 }
             });
         });
@@ -458,185 +479,161 @@ impl AppearancePanel {
         if self.tab == Tab::Looks {
             return self.looks.show(ui, save, self.body,original);
         }
-        let can_apply_face = !self.has_pending();
-        if ui
-            .add_enabled_ui(can_apply_face, |ui| {
-                self.barber.show_scalp(ui, save, self.body)
-            })
-            .inner
-        {
-            return true;
-        }
-        if self.body == Body::Jason
-            && ui
-                .add_enabled_ui(can_apply_face, |ui| self.barber.show(ui, save))
-                .inner
-        {
-            return true;
-        }
-        if ui
-            .add_enabled_ui(can_apply_face, |ui| self.faces.show(ui, save, self.body))
-            .inner
-        {
-            return true;
-        }
-        if ui.small_button("Read barber choices from another save…")
-            .on_hover_text("Read this character’s scalp slots from a single readable story file or ZIP. Choices stay available while this save is open.")
-            .clicked()
-            && let Some(path) = rfd::FileDialog::new().set_title("Choose a reference story slot or ZIP").pick_file() {
-                match options::sample_file(&path,self.body) {
-                    Ok(extra) => {
-                        let total = extra.len();
-                        let samples = self.samples.entry(self.body).or_default();
-                        samples.extend(extra);
-                        self.hair=Some((save.revision(),Hair::read(save,self.body,samples)));
-                        self.notice = format!("Read {total} scalp items from {}’s reference inventory.",self.body.name());
-                    }
-                    Err(e) => self.notice=e,
-                }
-        }
-        let hair = match &self.hair.as_ref().unwrap().1 {
-            Ok(v) => v,
-            Err(e) => {
-                ui.label(e);
-                if !self.notice.is_empty() {
-                    ui.label(&self.notice);
-                }
-                return false;
-            }
-        };
-        let current = hair.current();
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(&hair.choices[&current.style.id].name);
-            if let Some(c) = &current.colour {
-                ui.label(&hair.choices[&c.id].name);
-            }
+        self.hair_page(ui, save)
+    }
+
+    /// One place for hair: every salon style and every style the story uses, with
+    /// photos, then colours. Jason's beard and story faces follow below.
+    fn hair_page(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
+        use crate::studio_ui::{self as skin, MUTED, PINK, WHITE};
+        let body = self.body;
+        let hair = self.hair.as_ref().and_then(|(_, h)| h.as_ref().ok());
+        let (worn, dyed) = hair.map_or((None, None), |h| {
+            let look = h.current();
+            (Some(look.style.id), look.colour.as_ref().map(|c| c.id))
         });
-        if hair.skipped > 0 {
-            ui.small(format!("{} unavailable looks", hair.skipped))
-                .on_hover_text(format!("{} looks recognized. Some records could not be matched safely.",hair.looks.len()));
+        let mut list: Vec<(u32, &str, bool, &str)> = barber::offers(body).collect();
+        for (&id, c) in hair.iter().flat_map(|h| &h.choices) {
+            if !list.iter().any(|row| row.0 == id) {
+                list.push((id, &c.name, c.style, if c.source == options::EXTRA_DYE { "palette" } else { "story" }));
+            }
         }
-        ui.separator();
+        list.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0)));
+        let name = |id: Option<u32>| id.and_then(|id| list.iter().find(|r| r.0 == id)).map(|r| r.1);
+        let query = self.query.trim().to_lowercase();
+        let matching = |style: bool| -> Vec<_> {
+            list.iter()
+                .filter(|r| r.2 == style && (query.is_empty() || r.1.to_lowercase().contains(&query) || format!("{:08x}", r.0).contains(&query)))
+                .collect()
+        };
         ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Filter hair choices")
-                    .desired_width(170.0),
-            );
-            if !self.query.is_empty() && ui.small_button("Clear filter").clicked() {
+            ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Find a style or colour").desired_width(220.));
+            if !self.query.is_empty() && ui.button("Clear").clicked() {
                 self.query.clear();
             }
+            let wearing = [name(worn), name(dyed)].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+            if !wearing.is_empty() {
+                ui.label(egui::RichText::new(format!("Wearing {wearing}")).color(MUTED));
+            }
         });
-        let query = self.query.trim().to_lowercase();
-        for (is_style, selection, label, keep) in [
-            (true, &mut self.style, "Hairstyle", "Keep current style"),
-            (
-                false,
-                &mut self.colour,
-                "Hair colour",
-                "Keep current colour",
-            ),
-        ] {
-            let mut choices: Vec<_> = hair
-                .choices
-                .iter()
-                .filter(|(id, c)| {
-                    c.style == is_style
-                        && (query.is_empty()
-                            || c.name.to_lowercase().contains(&query)
-                            || format!("{id:08x}").contains(&query))
-                })
-                .collect();
-            choices.sort_by_key(|(id, c)| {
-                (
-                    STYLES
-                        .iter()
-                        .position(|style| style == *id)
-                        .unwrap_or(usize::MAX),
-                    &c.name,
-                    **id,
-                )
-            });
-            egui::ComboBox::from_label(label)
-                .selected_text(
-                    selection
-                        .and_then(|id| hair.choices.get(&id))
-                        .map_or(keep, |c| c.name.as_str()),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(selection, None, keep);
-                    if choices.is_empty() {
-                        ui.weak("No matches for this filter.");
-                    }
-                    for (&id, c) in choices {
-                        let caption = if c.source == options::EXTRA_DYE {
-                            format!("{} (experimental)", c.name)
-                        } else { c.name.clone() };
-                        ui.selectable_value(selection, Some(id), caption)
-                            .on_hover_text(format!("{} · {:08x}", c.source, id));
+        let styles = matching(true);
+        skin::group(ui, &format!("Style  ·  {}", styles.len()), |ui| {
+            let gap = 8.;
+            let columns = ((ui.available_width() + gap) / 126.).floor().max(2.) as usize;
+            let width = (ui.available_width() - 14. + gap) / columns as f32 - gap;
+            let tile = egui::vec2(width, 118.);
+            ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+            let mut picked = None;
+            egui::ScrollArea::vertical()
+                .id_salt(("hair-styles", body.name(), &query))
+                .max_height((tile.y + gap) * if ui.ctx().screen_rect().height() >= 980. { 3. } else { 2. } - gap)
+                .auto_shrink([false, true])
+                .show_rows(ui, tile.y, styles.len().div_ceil(columns), |ui, rows| {
+                    for row in rows {
+                        ui.horizontal(|ui| {
+                            for (id, title, _, evidence) in styles.iter().skip(row * columns).take(columns) {
+                                let on = self.style == Some(*id) || (self.style.is_none() && worn == Some(*id));
+                                let note = match *evidence {
+                                    "story" => "Worn in the story, not sold at the salon",
+                                    "fit" => "Fits this character. No salon listing found",
+                                    _ => "Sold at the salon",
+                                };
+                                let seen = crate::seen_in_game::hair(*id);
+                                let mut hover = format!("{title}\n{note}");
+                                if let Some(s) = seen {
+                                    hover += &format!("\nPS5 \u{b7} {s}");
+                                }
+                                let r = skin::photo_tile(ui, tile, title, "Hair", &format!("{id:08x}"), body.name(), on);
+                                if seen.is_some() {
+                                    skin::Console::PlayStation.tick(ui.painter(), r.rect.right_top() + egui::vec2(-13., 13.));
+                                }
+                                if r.on_hover_text(hover).clicked() {
+                                    picked = Some(*id);
+                                }
+                            }
+                        });
                     }
                 });
-            if let Some(c) = selection.and_then(|id| hair.choices.get(&id)) {
-                let owned = if c.owned {
-                    " · in this character’s barber inventory"
-                } else {
-                    ""
-                };
-                if c.source == options::EXTRA_DYE {
-                    ui.colored_label(crate::studio_ui::AMBER, "Experimental dye. Color on this character is unverified.");
-                }
-                ui.weak(format!("{}{owned}", c.source));
+            if styles.is_empty() {
+                ui.label(egui::RichText::new("No styles by that name.").color(MUTED));
             }
-        }
-        let preview = self.style.unwrap_or(current.style.id);
-        catalog::item_art(
-            ui,
-            "Hair",
-            &format!("{preview:08x}"),
-            self.body.name(),
-            egui::vec2(194., 142.),
-        );
-        ui.weak("Colour applies to base-state hair. A subsequent salon visit can replace it.");
-        let edits = hair.changes(self.style, self.colour).len();
-        let mut applied = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(edits > 0, egui::Button::new("Apply hair to draft"))
-                .clicked()
-            {
-                match Hair::apply(
-                    save,
-                    self.body,
-                    self.samples.entry(self.body).or_default(),
-                    self.style,
-                    self.colour,
-                ) {
-                    Ok(changed) => {
-                        applied = changed;
-                        self.notice = format!(
-                            "Updated {edits} hair fields in {}’s character looks.",
-                            self.body.name()
-                        );
-                    }
-                    Err(e) => self.notice = e,
-                }
-            }
-            if ui
-                .add_enabled(
-                    self.style.is_some() || self.colour.is_some(),
-                    egui::Button::new("Reset selection"),
-                )
-                .clicked()
-            {
-                self.style = None;
-                self.colour = None;
+            if let Some(id) = picked {
+                self.style = (worn != Some(id)).then_some(id);
                 self.notice.clear();
             }
         });
-        if !self.notice.is_empty() {
-            ui.label(&self.notice);
+        let colours = matching(false);
+        skin::group(ui, &format!("Colour  ·  {}", colours.len()), |ui| {
+            egui::ScrollArea::vertical().id_salt(("hair-colours", body.name())).max_height(104.).auto_shrink([false, true]).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if skin::pill(ui, self.colour.is_none(), "Keep colour", "").clicked() {
+                        self.colour = None;
+                    }
+                    for (id, title, _, evidence) in colours {
+                        let extra = matches!(*evidence, "palette");
+                        if skin::pill(ui, self.colour == Some(*id), title, if extra { "extra" } else { "" })
+                            .on_hover_text(if extra { "Not sold to this character, so it's untested." } else { "Sold at the salon" })
+                            .clicked()
+                        {
+                            self.colour = Some(*id);
+                            self.notice.clear();
+                        }
+                    }
+                });
+            });
+        });
+        ui.add_space(8.);
+        let mut applied = false;
+        let staged = [name(self.style), name(self.colour)].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
+        if !staged.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(&staged).font(skin::display(16.)).color(WHITE));
+                if ui.add(skin::primary("Apply hair to draft")).clicked() {
+                    match apply_hair(save, body, self.samples.entry(body).or_default(), self.style, self.colour) {
+                        Ok(changed) => {
+                            applied = changed;
+                            self.notice = if changed { format!("{}'s hair is set: {staged}.", body.name()) } else { "That hair is already set.".into() };
+                            self.style = None;
+                            self.colour = None;
+                        }
+                        Err(e) => self.notice = e,
+                    }
+                }
+                if ui.button("Reset selection").clicked() {
+                    self.style = None;
+                    self.colour = None;
+                }
+            });
         }
-        applied
+        if !self.notice.is_empty() {
+            ui.colored_label(PINK, &self.notice);
+        }
+        if applied {
+            return true;
+        }
+        let free = !self.has_pending();
+        if body == Body::Jason && ui.add_enabled_ui(free, |ui| self.barber.show(ui, save)).inner {
+            return true;
+        }
+        if ui.add_enabled_ui(free, |ui| self.faces.show(ui, save, body)).inner {
+            return true;
+        }
+        if ui.button("Read hair from another save…")
+            .on_hover_text("Adds this character's hair from one story file or ZIP to the list while this save is open.")
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new().set_title("Choose a story slot or ZIP to read hair from").pick_file()
+        {
+            match options::sample_file(&path, body) {
+                Ok(extra) => {
+                    self.notice = format!("Read {} hair items for {}.", extra.len(), body.name());
+                    let samples = self.samples.entry(body).or_default();
+                    samples.extend(extra);
+                    self.hair = Some((save.revision(), Hair::read(save, body, samples)));
+                }
+                Err(e) => self.notice = e,
+            }
+        }
+        false
     }
 }
 
@@ -759,4 +756,13 @@ mod tests {
         assert!(!Hair::apply(&mut save, Body::Jason, &sample, Some(0x98834a42), None).unwrap());
     }
 
+}
+#[cfg(test)]
+pub(crate) fn rehearse_mandy(base: &Save) -> (u32, Save) {
+    character_looks::with_lucia_look(base, 0xda41b1ae)
+}
+/// The pink lob and its colour on Lucia, as the salon applies them.
+#[cfg(test)]
+pub(crate) fn rehearse_hair(save: &mut Save, colour: Option<u32>) -> Result<bool, String> {
+    barber::wear(save, Body::Lucia, Some(0x0099fbbc), colour).map(|(looks, bought)| looks > 0 || bought)
 }

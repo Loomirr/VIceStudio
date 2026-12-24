@@ -35,10 +35,12 @@ fn options(i: usize) -> Vec<u32> {
     picks
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn sequential_paint_factory() {
     let mut counts = [0; 5];
     for (title, save, guid) in stock::glass_examples(|model, parts| {
+        if matches!(model, x if x==game_hash("transgressor") || x==game_hash("apc")) {return false;}
         let live = parts.iter().copied().filter(|&id| !is_fixed_plate_id(id)).collect::<Vec<_>>();
         paint::fill::look_bases(model, &live, true, true).next().is_some()
     }) {

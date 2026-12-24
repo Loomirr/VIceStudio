@@ -60,6 +60,45 @@ fn main() {
         table,
     )
     .unwrap();
+    // Item renders made locally from the game files. The public checkout leaves
+    // them out, and those items show their category icon.
+    println!("cargo:rerun-if-changed=assets/garment-renders.tsv");
+    println!("cargo:rerun-if-changed=assets/art/renders");
+    let mut missing = 0;
+    let mut renders = String::from("&[\n");
+    let mut prev = String::new();
+    for line in fs::read_to_string("assets/garment-renders.tsv").unwrap().lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        let [id, owner] = fields.as_slice() else {
+            panic!("garment render index")
+        };
+        assert!(id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit()) && *id > prev.as_str());
+        prev = id.to_string();
+        assert!(matches!(*owner, "lucia" | "jason"));
+        if !PathBuf::from(format!("assets/art/renders/{id}.webp")).is_file() {
+            missing += 1;
+            continue;
+        }
+        renders.push_str(&format!(r#"("{id}","{owner}",include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),"/assets/art/renders/{id}.webp")).as_slice()),"#));
+    }
+    renders.push(']');
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("renders.rs"), renders).unwrap();
+    // Menu backgrounds, also left out of the public checkout.
+    println!("cargo:rerun-if-changed=assets/art/pages");
+    let mut pages = String::from("match file {\n");
+    for name in ["appearance", "character", "completion", "garage", "item-catalogue", "overview-jason", "overview-lucia", "pockets",
+        "ps5-transfer", "save-data", "stats", "wardrobe", "wardrobe-lucia", "weaponsmith", "world"] {
+        if PathBuf::from(format!("assets/art/pages/{name}.webp")).is_file() {
+            pages.push_str(&format!(r#""{name}" => Some(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),"/assets/art/pages/{name}.webp")).as_slice()),"#));
+        } else {
+            missing += 1;
+        }
+    }
+    pages.push_str("_ => None }");
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("pages.rs"), pages).unwrap();
+    if missing > 0 {
+        println!("cargo:warning={missing} optional pictures are not in this checkout. The app works without them.");
+    }
     println!("cargo:rerun-if-changed=assets/salon-photos.tsv");
     let mut photos = String::from("match (id, owner) {\n");
     for line in fs::read_to_string("assets/salon-photos.tsv")

@@ -23,6 +23,16 @@ impl Console {
         }
     }
 
+    /// Small tick for the corner of a tile.
+    pub(crate) fn tick(self, p: &egui::Painter, center: egui::Pos2) {
+        let (_, _, ink, bg) = self.style();
+        p.circle(center, 7.5, bg, Stroke::new(1., ink.gamma_multiply(0.6)));
+        let line = Stroke::new(1.6, ink);
+        let corner = center + vec2(-0.8, 2.6);
+        p.line_segment([center - vec2(3.4, 0.), corner], line);
+        p.line_segment([corner, center + vec2(3.4, -2.6)], line);
+    }
+
     pub(crate) fn confirmed(self, ui: &mut egui::Ui, detail: &str) {
         let (mark, platform, ink, bg) = self.style();
         let name = format!("{platform} · Confirmed in game\n{detail}");

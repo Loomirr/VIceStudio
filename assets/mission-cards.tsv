@@ -1,0 +1,98 @@
+# mission title, picture name
+Prologue	INT_PROLO
+Gone Fishing	INT_CHASE
+Gear Up	FT_AMUCO
+Just a Scratch	FT_KMODSHP
+Lab Fees	COM_KBOS_SHOP
+Unwanted Attention	COM_KBOS_COLAT
+Pipework	COM_KBOS_NEIGHB
+Hey Arnold!	COM_KBOS_RADR
+Island Dreams	CSC_TRH_CHART
+Feng Shui	COM_SFH_MVFN
+Coming Home	INT_PRISO
+Buck Me	INT_BANK
+Clean Up After Donnie	CTI_PIL_RD_SH
+Down to Earth	COM_KBOS_PLNDATE
+Clear Skies	INT_PLNSH
+Day Release	BIL_FUN
+Swamped	INT_AIR
+Don Gone	COM_KBOS_CLEAN
+Recalibration	HO_PAR_KEYCO
+Tourist Trap	BIL_PICK
+Home Sweet Home	BIL_HOUSE
+Discharge Time	BIL_WHEEL
+What's in the Bag?	MTL_WAKE
+Ambulance Chaser	MTL_AMBUL
+Just Moved In	FT_MOTEL_SHOP
+Girls' Trip	MTL_DRIVE
+Moses	COM_MECH_INTR
+Daily Driver	CTI_MECH_STFC
+Slam Dunk	MTL_PAIN
+Breakfast Run	MTL_MONT
+Coffee Break	HO_PAR_FRINT
+Afternoon Delight	MTL_CONT
+Thrillbillies	MTL_MUD
+Twist Wrist, Smash, Grab	CSC_DRT_CNVY
+Checking Out	BIL_MOTEL
+Welcome to Vice City	CLB_MEET
+Dealer's Choice	CLB_DEAL
+Meet the Heders	ROB_VEH
+Dubious Provenance	ANT_INTRO
+Mami Knows Best	CSC_MOM_FLIP
+South Leonida Real Estate	CSC_MOM_MSEVN
+Tyrone	COM_DEAL_INTR
+Here, Kitty Kitty	COM_DLR_MISS
+Kitty Litter Labs	AO_DEAL_T_SYNTH
+Spin on This	COM_DLR_COOK
+Car Service	COM_ROB_DRIVEPREP
+Top Billing	CLB_SCUFF
+Boobie Time	COM_CBO_CBINT
+First Impressions	ROB_DRIVE
+Caught Slipping	BIL_RED
+Crosstown Traffic	ROB_BOAT_J
+Credit Check	ROB_BANK
+Steal the Zorrusso for Randy	CTI_SHOW_HATH
+Sinfrontera National Bank	BAN_SETUP
+Security Expert	BAN_RESCU
+Ride or Die	CLB_STEAL
+Company Property	BAN_EXPLO
+The Missing Link	BAN_CARTE
+Safe Word	BAN_SAFE
+Cooties	CLB_VIDEO
+Bricked Up	CLB_TOWER
+Hidden Charges	BAN_PKBMB
+The Cartel Heist	BAN_FINAL
+Ocean Beach	MNY_HOTEL
+Another Life	SFH_TAXI
+Company Cars	MNY_CAR
+Lawyer Up	CSC_DIG_DATA
+Party Hard	MNY_PARTY
+Heavy Lifting	AIR_TAIL
+Photo/Shoot	CLB_HELI
+Randy's Wish List	AO_SHOW_L_EXP
+Delivery Day	COM_SHOW_TRAILER
+Making Gainz	AIR_TRAIN
+Watch It	CLB_PROMO
+Cash Injections	AIR_BEACH
+Amateur Hour	AIR_BUS
+Dirty Work	AIR_GANG
+Too Much Baggage	AIR_SCOPE
+Adventures in Babysitting	MNY_ESCRT
+Fresh Evidence	CLB_EVI
+Power Play	AIR_TRUCK
+Child's Play	MNY_KIDNP
+Headliners	CLB_PARTY
+Close Surveillance	AIR_DRONE
+Delivery Method	AIR_HACK
+Team Building	AIR_RECRU
+Fully Catered	AIR_CATER
+VCIA Takedown	AIR_FINAL
+Sunset	ROB_DEATH
+Starting From Zero	BIL_CONFR
+Bird in the Hand	COA_HELIS
+Taking Liberties	BIL_BOSS
+VC Baby	BIL_PREG
+Doggie Bag	COA_DOG
+Operation Savage Glory	BIL_LAW
+Protective Custody	BIL_PRECI
+The End of the Road	BIL_PENT

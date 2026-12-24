@@ -172,7 +172,7 @@ impl Wardrobe {
             .collect();
         let mut next = save.clone();
         for id in &required {
-            clothing::grant(&mut next, owner, *id)?;
+            clothing::grant_reviewed(&mut next, owner, *id)?;
         }
         let working = if required.is_empty() {
             before

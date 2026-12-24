@@ -80,6 +80,7 @@ fn evidence(before: &Save, after: &Save, model: u32, reload: Option<&Save>) -> R
     }))
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn tint_pair_evidence_distinguishes_synthetic_purchase_only() {
     let start = Save::load(&profile_sample()).unwrap();

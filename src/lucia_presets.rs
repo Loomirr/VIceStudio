@@ -178,11 +178,11 @@ fn assemble(base: &Look, style: &Style, keep_clothes: bool) -> Result<Look, Stri
 mod jason;
 #[path = "npc_picker.rs"]
 pub(super) mod npc;
-pub(super) use jason::{KB, check_kodak, show_jason};
+pub(super) use jason::{HAIR as DREADS, KB, check_kodak, check_kodak_look, show_jason};
 
 use crate::appearance::barber;
 // Keep the wardrobe and salon edits atomic. A purchased style can take precedence
-// over the NPC hair on load. See the research credit for Save Garage aa43232.
+// over the NPC hair on load; not yet confirmed after a reload in game.
 fn stage_lucia(save: &mut Save, next: &Look) -> Result<(), String> {
     let mut trial = save.clone();
     barber::clear_scalp_for_look(&mut trial, Body::Lucia)?;
@@ -208,6 +208,9 @@ fn check_preset(save: &Save, current: &Look) -> Result<(), String> {
     if current.owner != Body::Lucia || inspect(save, Body::Lucia)? != *current {
         return Err("Reopen the original slot and apply a fresh Lucia preset.".into());
     }
+    // A player hairstyle replaces the preset's own hair in every record, by design.
+    let base = &current.fields[&BASE_LOOK].1;
+    let swapped = |k: u32| npc::is_hair(k) && !base.contains(&format!("0x{k:08x}"));
     let cache: Vec<Value> =
         serde_json::from_str(&current.fields[&0].1).map_err(|e| e.to_string())?;
     let worn: Vec<Value> =
@@ -215,7 +218,7 @@ fn check_preset(save: &Save, current: &Look) -> Result<(), String> {
     for &i in &style.render {
         let expected = LIB.render[i].get();
         let k = id(expected)?;
-        if style.clothing.contains(&k) {
+        if style.clothing.contains(&k) || swapped(k) {
             continue;
         }
         let expected: Value = serde_json::from_str(expected).map_err(|e| e.to_string())?;
@@ -231,6 +234,7 @@ fn check_preset(save: &Save, current: &Look) -> Result<(), String> {
     }
     for &[k, state] in &style.worn {
         if !style.clothing.contains(&k)
+            && !swapped(k)
             && !worn
                 .iter()
                 .filter(|r| hash(&r[KIT]["$data"]) == Some(k))

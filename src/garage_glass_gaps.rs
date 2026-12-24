@@ -28,6 +28,7 @@ fn glass_gap_catalog() {
             planned += 1;
         }
     }
-    assert_eq!(layouts, 30);
+    assert_eq!(layouts, 253);
+    assert_eq!(planned, 5060);
     eprintln!("Gap catalog {layouts} layouts {planned} film plans");
 }

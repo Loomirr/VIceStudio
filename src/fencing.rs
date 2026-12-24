@@ -285,6 +285,7 @@ enum Mode {
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    vehicle_history: Option<(usize, usize)>,
     cache: Option<(u64, Result<[Line; 4], String>)>,
     edits: [DraftLine; 4],
     who: Character,
@@ -295,6 +296,14 @@ pub(crate) struct Panel {
 impl Panel {
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, save: &mut Save) -> bool {
         if self.cache.as_ref().map(|(revision, _)| *revision) != Some(save.revision()) {
+            self.vehicle_history = save.section_json(0xdd2f5bec).ok().and_then(|doc| {
+                let data = doc.pointer("/$0x24d043f2/$0xdd2f5bec/$0x45a134ec")?;
+                let records = |key: &str| {
+                    let rows = data.get(key)?.as_array()?;
+                    Some(rows.iter().filter(|row| row["$0xd2a6db1e"].as_u64().is_some_and(|v| v != 0)).count())
+                };
+                Some((records("$0x46223446")?, records("$0xc25cfb09")?))
+            });
             let view = Table::read(save).and_then(|stats| {
                 Ok([
                     Line::read(&stats, &CATEGORIES[0])?,
@@ -312,6 +321,10 @@ impl Panel {
                 }
             }
             self.cache = Some((save.revision(), view));
+        }
+        if let Some((sold, stored)) = self.vehicle_history {
+            ui.label(format!("Vehicle records · {sold} sold · {stored} in fence slots"))
+                .on_hover_text("Nonempty records in the save. Changing totals below leaves this history intact.");
         }
         let lines = match &self.cache.as_ref().unwrap().1 {
             Ok(lines) => lines,

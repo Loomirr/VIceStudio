@@ -68,7 +68,7 @@ fn pane_starter_survey() {
     println!(
         "Pane starters {missing} missing, {compact} compact, {count} options, {films_tested} film combinations"
     );
-    assert_eq!((missing, compact, count), (30, 7, 60));
+    assert_eq!((missing, compact, count), (253, 23, 999));
     assert_eq!(films_tested, count * 20);
 }
 
@@ -93,6 +93,7 @@ fn pane_starter_reject_conflicts() {
     assert!(choices(&raw, 0, &[]).is_empty());
 }
 
+#[cfg(feature = "private-comparison-tests")]
 #[test]
 fn pane_starter_factory_writes() {
     let mut counts = [0; 3];
@@ -143,5 +144,5 @@ fn pane_starter_factory_writes() {
         );
     }
     println!("Pane starters factory writes {counts:?}");
-    assert_eq!(counts, [30, 7, 60]);
+    assert_eq!(counts, [43, 7, 171]);
 }

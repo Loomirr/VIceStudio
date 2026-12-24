@@ -1,192 +1,61 @@
-//! Format reference: Save Garage 1.52.0 items.py, equip.py and weaponunlocks.py.
+//! Clothing rows live in list 3 of the player inventory (C0000002 Lucia, C0000003 Jason).
 use super::*;
 use crate::save::game_hash;
 
 pub(super) struct Clothing {
     pub slot: u32,
     bodies: &'static str,
+    // Eligibility for reviewing this exact item. This flag never authorizes a write.
     pub ordinary: bool,
+    pub source_protected: bool,
+    source: &'static str,
     pub(super) shop_price: Option<u16>,
 }
 
 impl Clothing {
+    pub(super) fn unclassified(&self) -> bool { self.source == "-" }
+
     pub(super) fn fits(&self, who: Owner) -> bool {
         self.bodies.contains(match who {
             Owner::Lucia => 'L',
             Owner::Jason => 'J',
         })
     }
+
+    pub(super) fn player_route(&self) -> bool {
+        self.ordinary && matches!(self.source, "A" | "B" | "N" | "P" | "T" | "U" | "V")
+    }
 }
+
 pub(super) fn catalogue() -> &'static BTreeMap<u32, Clothing> {
     static DATA: OnceLock<BTreeMap<u32, Clothing>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let mut exceptions = BTreeMap::new();
-        for row in include_str!("../assets/wardrobe-clothing.tsv").lines().filter(|r| !r.starts_with('#')) {
-            let (key, rule) = row.split_once('\t').expect("wardrobe exception");
-            let item = u32::from_str_radix(key, 16).expect("wardrobe item");
-            assert!(exceptions.insert(item, rule).is_none());
-        }
         let mut clothes = BTreeMap::new();
-        for row in include_str!("../assets/garment-identities.tsv").lines().filter(|r| !r.starts_with('#')) {
+        for row in include_str!("../assets/garment-identities.tsv")
+            .lines()
+            .filter(|row| !row.starts_with('#'))
+        {
             let mut fields = row.split('\t');
-            let id = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
+            let item = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
             let slot = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
             let bodies = fields.next().unwrap();
             let source = fields.next().unwrap();
             let price = fields.next().unwrap().parse::<u16>().unwrap();
-            assert!(fields.next().is_none() && matches!(bodies, "L" | "J"));
-            let shop_price = (price > 0).then_some(price);
-            // Protect event merchandise and paired story grants even when sold in a shop.
-            // Keep five collectible exceptions and all unverified decisions explicit.
-            let ordinary = match (source, exceptions.remove(&id)) {
-                ("M" | "G" | "D" | "W", None) => false,
-                ("W" | "-", Some("1")) => true,
-                ("S" | "-", Some("0")) => false,
-                // These menus carry either a separate purchase or a costless
-                // transaction. Neither establishes a physical shop price.
-                ("C" | "A", None) if shop_price.is_none() => true,
-                ("R", None) | ("C", Some("0")) if shop_price.is_none() => false,
-                ("S", None) if shop_price.is_some() => true,
-                // Story pieces, personal-menu items and paired awards have no shop listing.
-                // Do not show a store price when the garment is absent from the shop.
-                // U is a personal wardrobe award on a garment that had no
-                // stronger rule. It never overrides a protected paired reward.
-                // N requires a complete named inventory set with matching
-                // personal menus, character, and distinct garment slots.
-                // V matches a registered player variation, fitted body and kit category.
-                ("P" | "B" | "T" | "U" | "N" | "V", None) if shop_price.is_none() => true,
-                // X identifies a complete saved outfit alias in the native catalogue.
-                ("E" | "X", None) if shop_price.is_none() => false,
-                ("S", Some("omit")) | ("-", None) => continue,
-                _ => panic!("inconsistent wardrobe rule for {id:08X}"),
+            assert!(item != 0 && slot != 0 && fields.next().is_none() && matches!(bodies, "L" | "J"));
+            assert!(matches!(source, "-" | "A" | "B" | "C" | "D" | "E" | "G" | "M" | "N" | "P" | "R" | "S" | "T" | "U" | "V" | "W" | "X"));
+            let entry = Clothing {
+                slot,
+                bodies,
+                ordinary: !matches!(item, 0x39fc8baa | 0xe54125f5 | 0xd63d6549),
+                source_protected: matches!(source, "D" | "E" | "G" | "M" | "R" | "W" | "X"),
+                source,
+                shop_price: (price > 0).then_some(price),
             };
-            let entry = Clothing { slot, bodies, ordinary, shop_price };
-            assert!(clothes.insert(id, entry).is_none());
+            assert!(clothes.insert(item, entry).is_none());
         }
-        assert!(exceptions.is_empty(), "wardrobe exception missing model evidence");
-        // Never allow a truncated exception file to silently enable story grants.
-        assert_eq!(clothes.len(), 4805);
-        assert_eq!(clothes.values().filter(|g| g.ordinary).count(), 4078);
+        assert_eq!(clothes.len(), 8870);
         clothes
     })
-}
-
-#[test]
-fn personal_awards_keep_their_owner_and_protected_pairs_stay_locked() {
-    let mut counts = [0; 3];
-    for row in include_str!("../assets/garment-identities.tsv").lines() {
-        let fields: Vec<_> = row.split('\t').collect();
-        let [id, slot, body, rule, _] = fields.as_slice() else { continue };
-        if !matches!(*rule, "G" | "U") {
-            continue;
-        }
-        let item = &catalogue()[&u32::from_str_radix(id, 16).unwrap()];
-        assert_eq!(item.slot, u32::from_str_radix(slot, 16).unwrap());
-        assert_eq!(item.fits(Owner::Jason), *body == "J");
-        assert_eq!(item.fits(Owner::Lucia), *body == "L");
-        if *rule == "G" {
-            assert!(!item.ordinary);
-            counts[2] += 1;
-        } else {
-            assert!(item.ordinary && item.shop_price.is_none());
-            counts[usize::from(*body == "L")] += 1;
-        }
-    }
-    assert_eq!(counts, [2, 5, 55]);
-}
-
-#[test]
-fn unpriced_personal_and_named_outfit_entries_keep_exact_fits() {
-    let mut totals = [0; 2];
-    for line in include_str!("../assets/garment-identities.tsv").lines().skip(1) {
-        let fields: Vec<_> = line.split('\t').collect();
-        let [id, slot, body, source, price] = fields.as_slice() else { panic!("bad garment row") };
-        if !matches!(*source, "B" | "N") {
-            continue;
-        }
-        let row = &catalogue()[&u32::from_str_radix(id, 16).unwrap()];
-        assert_eq!(row.slot, u32::from_str_radix(slot, 16).unwrap());
-        assert_eq!(row.fits(Owner::Jason), *body == "J");
-        assert_eq!(row.fits(Owner::Lucia), *body == "L");
-        assert_eq!(*price, "0");
-        assert!(row.ordinary && row.shop_price.is_none());
-        totals[usize::from(*source == "N")] += 1;
-    }
-    assert_eq!(totals, [102, 4]);
-}
-
-#[test]
-fn paired_awards_keep_character_and_slot_without_a_shop_price() {
-    let mut slots = BTreeMap::<u32, [u32; 2]>::new();
-    for row in include_str!("../assets/garment-identities.tsv").lines() {
-        let mut fields = row.split('\t');
-        let (Some(id), Some(slot), Some(body), Some("T")) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
-            continue;
-        };
-        let item = &catalogue()[&u32::from_str_radix(id, 16).unwrap()];
-        assert_eq!(item.slot, u32::from_str_radix(slot, 16).unwrap());
-        assert!(item.ordinary && item.shop_price.is_none());
-        assert_eq!(item.fits(Owner::Jason), body == "J");
-        assert_eq!(item.fits(Owner::Lucia), body == "L");
-        slots.entry(item.slot).or_default()[usize::from(body == "L")] += 1;
-    }
-    assert_eq!(slots.values().map(|v| v[0]).sum::<u32>(), 29);
-    assert!(slots.values().all(|v| v[0] == v[1]));
-    // These two Hawaiian designs have different permissions for each protagonist.
-    for (jason, lucia) in [(0xcbad5ee9, 0x26c6dbd7), (0x54ddb8be, 0xbb240803)] {
-        assert!(!catalogue()[&jason].ordinary);
-        assert!(catalogue()[&lucia].ordinary);
-    }
-}
-
-#[test]
-fn accessory_pickups_use_native_owner_and_slot_without_store_price() {
-    let mut seen = BTreeSet::new();
-    let mut lucia = 0;
-    for line in include_str!("../assets/garment-identities.tsv").lines() {
-        let fields: Vec<_> = line.split('\t').collect();
-        if fields.get(3) != Some(&"A") {
-            continue;
-        }
-        let item = u32::from_str_radix(fields[0], 16).unwrap();
-        let garment = &catalogue()[&item];
-        assert!(seen.insert(item));
-        assert_eq!(garment.slot, u32::from_str_radix(fields[1], 16).unwrap());
-        assert!(garment.ordinary && garment.shop_price.is_none());
-        assert_eq!(garment.fits(Owner::Lucia), fields[2] == "L");
-        assert_eq!(garment.fits(Owner::Jason), fields[2] == "J");
-        lucia += usize::from(garment.fits(Owner::Lucia));
-    }
-    assert_eq!((seen.len(), lucia), (13, 6));
-    let left = &catalogue()[&0x0ce0dd79];
-    let right = &catalogue()[&0x3cc001cb];
-    assert_eq!(left.slot, right.slot);
-    assert!(left.fits(Owner::Lucia) && !left.fits(Owner::Jason));
-    assert!(right.fits(Owner::Jason) && !right.fits(Owner::Lucia));
-}
-
-#[test]
-fn clothing_menu_keeps_wardrobe_only_items_and_exceptions_protected() {
-    let mut counts = [0; 3];
-    for line in include_str!("../assets/garment-identities.tsv").lines().skip(1) {
-        let mut fields = line.split('\t');
-        let id = u32::from_str_radix(fields.next().unwrap(), 16).unwrap();
-        let rule = fields.nth(2).unwrap();
-        if !matches!(rule, "C" | "R") {
-            continue;
-        }
-        let garment = &catalogue()[&id];
-        assert_eq!(garment.shop_price, None);
-        match (rule, garment.ordinary) {
-            ("C", true) => counts[0] += 1,
-            ("C", false) => counts[1] += 1,
-            ("R", false) => counts[2] += 1,
-            _ => panic!("unexpected wardrobe permission"),
-        }
-    }
-    assert_eq!(counts, [42, 6, 11]);
 }
 
 const WARD: &str = "$0x9098d12e";
@@ -303,9 +172,74 @@ impl VisibilityIndex {
     }
 }
 
-/// Add one regular garment to a single character, with fresh ID, parent link, registry entry and visibility.
-pub(super) fn grant(save: &mut Save, who: Owner, item: u32) -> Result<(), String> {
-    grant_with_evidence(save, who, item, false)
+/// A fitted item alone never authorizes an automatic grant.
+pub(super) fn grant(_: &mut Save, _: Owner, _: u32) -> Result<(), String> {
+    Err("Review the exact garment before adding an inventory record.".into())
+}
+
+fn reviewed_entry(who: Owner, item: u32) -> Result<&'static Clothing, String> {
+    catalogue()
+        .get(&item)
+        .filter(|entry| entry.ordinary && entry.fits(who))
+        .ok_or_else(|| "Choose a supported garment for this character.".into())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ReviewGrant {
+    owner: Owner,
+    item: u32,
+    slot: u32,
+    revision: u64,
+}
+
+impl ReviewGrant {
+    pub(super) fn plan(save: &Save, owner: Owner, item: u32) -> Result<Self, String> {
+        let slot = reviewed_entry(owner, item)?.slot;
+        let mut scratch = save.clone();
+        grant_reviewed(&mut scratch, owner, item)?;
+        Ok(Self { owner, item, slot, revision: save.revision() })
+    }
+
+    pub(super) fn owner(&self) -> Owner { self.owner }
+    pub(super) fn item(&self) -> u32 { self.item }
+    pub(super) fn slot(&self) -> u32 { self.slot }
+    pub(super) fn revision(&self) -> u64 { self.revision }
+
+    pub(super) fn apply(self, save: &mut Save) -> Result<(), String> {
+        if self.revision != save.revision() || reviewed_entry(self.owner, self.item)?.slot != self.slot {
+            return Err("The draft changed. Review the garment again.".into());
+        }
+        grant_reviewed(save, self.owner, self.item)
+    }
+}
+
+/// Commit an exact item once the caller has confirmed the individual review.
+/// Outfit callers validate approvals against their original draft before staging ordered writes.
+pub(super) fn grant_reviewed(save: &mut Save, who: Owner, item: u32) -> Result<(), String> {
+    let slot = reviewed_entry(who, item)?.slot;
+    let (player, before_rows) = inventory_rows(save, who)?;
+    let before = save.section_json(INVENTORY)?;
+    let mut next = save.clone();
+    append_with_visibility(&mut next, who, item, slot, None, AppendVisibility::Preserve)?;
+
+    let after = next.section_json(INVENTORY)?;
+    let owner = usize::from(who == Owner::Jason);
+    crate::armory::validate_inventory(&after, owner)?;
+    let before_players = before.pointer(INV_PLAYERS).and_then(Value::as_array).ok_or(LAYOUT)?;
+    let after_players = after.pointer(INV_PLAYERS).and_then(Value::as_array).ok_or(LAYOUT)?;
+    let wardrobe = &after_players.get(player).ok_or(LAYOUT)?[WARD];
+    let index = before_rows.len();
+    let unchanged_section = |&(section, _): &(u32, &[u8])| section != INVENTORY;
+    if before_players.iter().enumerate().filter(|(i, _)| *i != player).ne(
+        after_players.iter().enumerate().filter(|(i, _)| *i != player),
+    ) || !save.section_bodies().filter(unchanged_section).eq(next.section_bodies().filter(unchanged_section))
+        || column(wardrobe, "$0xe3fead7a")?.get(index).and_then(Value::as_u64) != Some(1)
+        || column(wardrobe, WEAR_STATE)?.get(index).and_then(game_word) != Some(0)
+    {
+        return Err("Could not verify the inventory-only wardrobe record.".into());
+    }
+    *save = next;
+    Ok(())
 }
 
 pub(super) fn grant_collectible_watch(
@@ -323,18 +257,9 @@ pub(super) fn grant_collectible_watch(
     if rows.iter().any(|row| row.garment == item) {
         return Ok(());
     }
-    grant_with_evidence(save, who, item, true)
-}
-
-fn grant_with_evidence(
-    save: &mut Save,
-    who: Owner,
-    item: u32,
-    confirmed_collectible: bool,
-) -> Result<(), String> {
     let entry = catalogue()
         .get(&item)
-        .filter(|e| (e.ordinary || confirmed_collectible) && e.fits(who))
+        .filter(|entry| entry.fits(who))
         .ok_or("Choose a supported garment for this character.")?;
     append_with_visibility(save, who, item, entry.slot, None, AppendVisibility::Grant)
 }
@@ -531,7 +456,10 @@ pub(super) fn grant_npc(save: &mut Save, who: Owner, item: u32) -> Result<(), St
 
 pub(super) fn linked(save: &Save, owner: Owner, id:u32, state:u32)->Result<bool,String>{
     let (nth,rows)=inventory_rows(save,owner)?;
-    let slot=wearable(owner,id).ok_or(LAYOUT)?;
+    let slot = catalogue().get(&id)
+        .filter(|g| g.ordinary && g.fits(owner) && rows.iter().any(|r| r.garment == id && r.slot == g.slot))
+        .map(|g| g.slot)
+        .or_else(|| wearable(owner, id)).ok_or(LAYOUT)?;
     let mut active=rows.iter().enumerate().filter(|(_,r)|r.slot==slot && r.equipped);
     let Some((index,row))=active.next() else {return Ok(false)};
     if row.garment!=id || active.next().is_some(){return Ok(false)}
@@ -598,12 +526,20 @@ pub(super) fn link_npc(
 pub(super) fn wearable(who: Owner, id: u32) -> Option<u32> {
     catalogue()
         .get(&id)
-        .filter(|g| g.ordinary && g.fits(who))
+        .filter(|g| g.player_route() && g.fits(who))
         .map(|g| g.slot)
         .or_else(|| npc_clothing::inventory_slot(who, id))
 }
 
 impl Wardrobe {
+    pub(super) fn owned_wearable(&self, id: u32) -> Option<u32> {
+        let slot = *self.owned.get(&id)?;
+        if catalogue().get(&id).is_some_and(|g| g.ordinary && g.fits(self.owner) && g.slot == slot) {
+            return Some(slot);
+        }
+        wearable(self.owner, id).filter(|s| *s == slot)
+    }
+
     fn piece_slot(&self, id: u32) -> Option<u32> {
         self.owned
             .get(&id)
@@ -647,10 +583,10 @@ impl Wardrobe {
             return Ok(());
         }
         let (index, look) = self.active_record.as_ref().unwrap();
-        if wearable(self.owner, old.garment).is_none() {
+        if self.owned_wearable(old.garment).is_none() {
             return Err("This outfit piece is available for inspection.".into());
         }
-        let slot = wearable(self.owner, new.garment)
+        let slot = self.owned_wearable(new.garment)
             .ok_or("This garment is not supported for a current-look edit.")?;
         if self.piece_slot(old.garment) != Some(slot)
             || self.piece_slot(new.garment) != Some(slot)

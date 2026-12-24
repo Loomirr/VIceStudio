@@ -136,6 +136,10 @@ impl Sample {
             .find(|&&w| paint::body_site(w, false) == Some(2 * channel + usize::from(highlight)))
             .and_then(|&w| paint::paint_key(w))
     }
+    /// The first body color.
+    pub(super) fn rgb(self) -> Option<[u8; 3]> {
+        self.shade(0, false).and_then(crate::paint_palette::rgb)
+    }
     pub(super) fn colors(self, ui: &mut egui::Ui) {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.), egui::Sense::hover());
@@ -308,11 +312,40 @@ static FACTORY: LazyLock<Vec<Entry>> = LazyLock::new(|| {
                 model,
                 title.to_string(),
                 words,
-                stock::standard_parts(model).is_some_and(|p| std::ptr::eq(p, words)),
+                stock::standard_parts(model).is_some_and(|standard| standard == words),
             )
         })
         .collect()
 });
+
+fn manual_entries(rows: Vec<stock::LocalAppearance>) -> Vec<Entry> {
+    rows.into_iter().map(|row| Entry::new(row.model, row.title, &row.words, false)).collect()
+}
+
+#[derive(Default)]
+struct ManualDonor {
+    rows: Option<Result<Vec<Entry>, String>>,
+}
+
+impl ManualDonor {
+    fn show(&mut self, ui: &mut egui::Ui, page: &mut usize) -> Option<&[Entry]> {
+        if self.rows.is_none() || ui.button("Reload local builds").clicked() {
+            self.rows = Some(stock::local_appearance().map(manual_entries));
+            *page = 0;
+        }
+        match self.rows.as_ref()? {
+            Ok(rows) if rows.is_empty() => {
+                ui.weak("Save a named Manual Special build to use its appearance as a source.");
+                None
+            }
+            Ok(rows) => Some(rows),
+            Err(error) => {
+                ui.colored_label(ui_style::AMBER, error);
+                None
+            }
+        }
+    }
+}
 
 fn entries(overview: &Overview, exclude: Option<u64>) -> Vec<Entry> {
     overview
@@ -360,6 +393,7 @@ pub(super) enum Origin {
     Factory,
     Current,
     Archive,
+    Manual,
 }
 
 #[derive(Default)]
@@ -458,6 +492,7 @@ impl Donor {
 pub(super) struct Browser {
     pub(super) origin: Origin,
     donor: Donor,
+    manual: ManualDonor,
     staged_from: String,
     same: bool,
     query: String,
@@ -517,6 +552,7 @@ impl Browser {
                 (Origin::Factory, "Factory builds"),
                 (Origin::Current, "This save"),
                 (Origin::Archive, "Another save"),
+                (Origin::Manual, "Local builds"),
             ] {
                 if ui
                     .selectable_value(&mut self.origin, origin, title)
@@ -552,7 +588,7 @@ impl Browser {
                 return None;
             };
             ui.colored_label(ui_style::ICE, format!("Fitted   /   {}", now.label(0)));
-            if self.origin != Origin::Factory
+            if matches!(self.origin, Origin::Current | Origin::Archive)
                 && self.film == Film::All
                 && group(&car.words, 0).is_ok_and(|g| g.sites.len() == 5)
                 && match car.appearance.get(shop::TINT).map(Vec::as_slice) {
@@ -636,22 +672,13 @@ impl Browser {
             }
             Origin::Archive => self.donor.show(ui, &mut self.page)?,
             Origin::Factory => FACTORY.as_slice(),
+            Origin::Manual => self.manual.show(ui, &mut self.page)?,
         };
         let per = 4;
         let matches = ui
             .horizontal_wrapped(|ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.query)
-                            .hint_text(if glass_mode {
-                                "Car, plate or tint"
-                            } else {
-                                "Car, color or finish"
-                            })
-                            .desired_width(164.),
-                    )
-                    .changed()
-                {
+                let hint = if glass_mode { "Car, plate or tint" } else { "Car, color or finish" };
+                if ui_style::search_field(ui, &mut self.query, hint, 250.).changed() {
                     self.page = 0;
                 }
                 if !self.query.is_empty() && ui.small_button("Clear search").clicked() {
@@ -690,23 +717,8 @@ impl Browser {
                     .collect::<Vec<_>>();
                 matches.sort_by_key(|(r, _)| (r.model != model, !r.standard, &r.title));
                 let pages = matches.len().div_ceil(per).max(1);
-                self.page = self.page.min(pages - 1);
                 ui.colored_label(ui_style::ICE, format!("{} matches", matches.len()));
-                if pages > 1 {
-                    if ui
-                        .add_enabled(self.page > 0, egui::Button::new("Previous"))
-                        .clicked()
-                    {
-                        self.page -= 1;
-                    }
-                    ui.label(format!("{} / {pages}", self.page + 1));
-                    if ui
-                        .add_enabled(self.page + 1 < pages, egui::Button::new("Next"))
-                        .clicked()
-                    {
-                        self.page += 1;
-                    }
-                }
+                ui_style::pager(ui, &mut self.page, pages);
                 matches
             })
             .inner;
@@ -721,13 +733,11 @@ impl Browser {
                 for (ui, &(r, mut pick)) in columns.iter_mut().zip(row) {
                     let own = r.model == model && r.standard;
                     let unchanged = pick.iter().all(Option::is_none);
-                    let bg = egui::Color32::from_rgb(20, 20, 39);
-                    egui::Frame::new()
-                        .inner_margin(10)
-                        .corner_radius(8)
-                        .fill(bg)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                    ui_style::item_card(ui, |ui| {
+                            ui.horizontal_top(|ui| {
+                                ui_style::car_photo(ui, r.model, egui::vec2(76., 50.));
+                                ui.add(egui::Label::new(egui::RichText::new(&r.title).strong()).wrap());
+                            });
                             if glass_mode {
                                 if self.link_shop {
                                     r.glass.unwrap().draw_glass(ui);
@@ -751,22 +761,6 @@ impl Browser {
                             } else {
                                 "Sample"
                             };
-                            let text = format!("{action}  ·  {}", r.title);
-                            let button = egui::Button::new(
-                                egui::RichText::new(text).strong().color(if own {
-                                    ui_style::PINK
-                                } else {
-                                    ui_style::ICE
-                                }),
-                            )
-                            .wrap();
-                            if ui.add_enabled(!unchanged, button).clicked() {
-                                self.staged_from = r.title.clone();
-                                if !glass_mode {
-                                    pick[0] = plan[0];
-                                }
-                                result = Some(pick);
-                            }
                             if glass_mode {
                                 let s = if self.link_shop {
                                     r.glass.unwrap()
@@ -801,6 +795,14 @@ impl Browser {
                             }
                             if !glass_mode && matches!(self.mode, Mode::Complete | Mode::Finish) {
                                 ui.colored_label(ui_style::ICE, &r.labels[1]);
+                            }
+                            let button = egui::Button::new(egui::RichText::new(action).strong().color(if own { ui_style::PINK } else { ui_style::ICE }));
+                            if ui.add_enabled(!unchanged, button.min_size(egui::vec2(96., 30.))).clicked() {
+                                self.staged_from = r.title.clone();
+                                if !glass_mode {
+                                    pick[0] = plan[0];
+                                }
+                                result = Some(pick);
                             }
                         });
                 }
@@ -896,7 +898,9 @@ mod tests {
             }
         }
         println!("Paint library coverage {coverage:?}, to RSX {edits:?}, from RSX {returns:?}");
-        assert_eq!(coverage, [498, 498, 491, 491, 521]);
+        assert_eq!(coverage, [3591,3608,3538,3538,3740]);
+        assert_eq!(edits, [3584,3587,3517,3517,3532]);
+        assert_eq!(returns, edits);
         assert!(FACTORY.iter().any(|r| r.model == model && r.standard));
         let bad = [None, Some(Pick::Paint(Sample::Body([1; 6]))), None];
         assert!(replace(&target, model, bad, true).is_err());
@@ -1022,7 +1026,8 @@ mod tests {
             }
         }
         println!("Tint transfer eligible {count:?}, changed {edits:?}");
-        assert_eq!(count, [850, 836, 836, 836, 836, 804]);
+        assert_eq!(count, [5734,5688,5688,5688,5688,5544]);
+        assert_eq!(edits,[5720,5530,5158,5506,5596,5540]);
         let Sample::Panes([a, b, c]) = ref_row.glass.unwrap() else {
             panic!()
         };
@@ -1041,4 +1046,30 @@ mod tests {
     }
 
 
+}
+
+#[cfg(test)]
+#[path = "garage_library_route_tests.rs"]
+mod route_tests;
+
+#[cfg(test)]
+#[path = "garage_palette_donor_acceptance.rs"]
+mod palette_acceptance;
+
+#[cfg(test)]
+#[cfg(feature = "private-comparison-tests")]
+#[test]
+fn emergency_candidate_named_local_draft_retains_guarded_paint_and_glass_samples() {
+    let rows: Vec<_> = stock::legacy_appearance_sources()
+        .filter(|(_, name, _)| ["Police '19 Buffalo", "Police Lowline", "Police Tempesta", "Valiant Tempesta"].contains(name))
+        .collect();
+    assert_eq!(rows.len(), 4);
+    let actual = manual_entries(rows.iter().map(|&(model, title, words)|
+        stock::LocalAppearance::read(model, title.to_owned(), words.to_vec())).collect());
+    for (sample, (model, title, words)) in actual.iter().zip(rows) {
+        assert_eq!((sample.model, sample.title.as_str()), (model, title));
+        assert_eq!(sample.glass, Sample::read(words, 0));
+        assert_eq!(sample.paint, [Sample::read(words, 1), Sample::read(words, 2)]);
+        assert!(!sample.standard && sample.linked.is_none());
+    }
 }

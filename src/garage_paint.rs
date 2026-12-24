@@ -982,7 +982,32 @@ pub(super) struct Panel {
     create: bool,
 }
 
-pub(super) fn replacement_finishes(channels:&[u8], derived:bool)->Vec<&'static str>{
+pub(super) fn replacement_finishes(channels: &[u8], derived: bool) -> Vec<&'static str> {
+    // Seven body channel groups, each with a recorded and an extended list.
+    static LISTS: [std::sync::OnceLock<Vec<&'static str>>; 14] =
+        [const { std::sync::OnceLock::new() }; 14];
+    let index = match channels {
+        [1] => 0, [2] => 1, [3] => 2, [1, 2] => 3,
+        [1, 3] => 4, [2, 3] => 5, [1, 2, 3] => 6,
+        _ => return collect_finishes(channels, derived),
+    };
+    LISTS[2 * index + usize::from(derived)]
+        .get_or_init(|| collect_finishes(channels, derived))
+        .clone()
+}
+
+#[test]
+fn finish_lists_keep_exact_choices_and_evidence() {
+    for channels in [&[1][..], &[2], &[3], &[1, 2], &[1, 3], &[2, 3], &[1, 2, 3], &[], &[2, 1], &[3, 3]] {
+        for derived in [true, false] {
+            let expected = collect_finishes(channels, derived);
+            assert_eq!(replacement_finishes(channels, derived), expected);
+            assert_eq!(replacement_finishes(channels, derived), expected);
+        }
+    }
+}
+
+fn collect_finishes(channels: &[u8], derived: bool) -> Vec<&'static str> {
     if channels.is_empty(){return Vec::new();}
     catalogue().values().filter(|part|part.field==Field::Finish && part.channel==channels[0])
         .map(|part|part.selection)
@@ -997,6 +1022,7 @@ impl Panel {
         channels: &[u8],
         available: &[&'static str],
         choice: &mut Option<&'static str>,
+        body: Option<[u8; 3]>,
     ) {
         let group = |name: &str| {
             if shop::named(name).is_some_and(|p| p.slot == shop::FINISH) { 0 }
@@ -1020,32 +1046,35 @@ impl Panel {
         {
             let matches = |name: &str| group(name) == *selected_group;
             ui.add_space(5.);
-            ui.horizontal_wrapped(|ui| {
-                for &key in available.iter().filter(|key| matches(key)) {
-                    let mark = evidence(channels, Field::Finish, key).unwrap().mark();
-                    let mut label = pretty(key);
-                    if key == "colorshift" {
-                        label.push_str(" · IOR 07");
+            use crate::studio_ui::{paint_tile, paint_sample::{Sample, coat, finish}, tile_rows};
+            let coat = coat(body);
+            let keys: Vec<_> = available.iter().copied().filter(|key| matches(key)).collect();
+            tile_rows(ui, &keys, 205., 4, |ui, &key, width| {
+                let mark = evidence(channels, Field::Finish, key).unwrap().mark();
+                let mut label = pretty(key);
+                let sample = Sample::Paint(coat, finish(&label));
+                if key == "colorshift" {
+                    label.push_str(" · IOR 07");
+                }
+                label.push_str(mark);
+                let selected = *choice == Some(key);
+                let tile = ui.add_enabled_ui(enabled, |ui| paint_tile(ui, width, &label, "", "", sample, selected)).inner;
+                if tile.on_hover_ui(|ui| {
+                    let ids = channels.iter().filter_map(|&ch| component_id(ch, Field::Finish, key)).collect::<Vec<_>>();
+                    let examples = stock::glass_sources()
+                        .filter(|(_, _, parts)| !ids.is_empty() && ids.iter().all(|id| parts.contains(id)))
+                        .map(|(_, title, _)| title).take(3).collect::<Vec<_>>();
+                    ui.strong(&label);
+                    if !examples.is_empty() {
+                        ui.label(examples.join(" · "));
                     }
-                    label.push_str(mark);
-                    let selected = *choice == Some(key);
-                    let button = egui::Button::new(label).selected(selected).min_size(egui::vec2(90., 29.));
-                    if ui.add_enabled(enabled, button).on_hover_ui(|ui| {
-                        let ids = channels.iter().filter_map(|&ch| component_id(ch, Field::Finish, key)).collect::<Vec<_>>();
-                        let examples = stock::glass_sources()
-                            .filter(|(_, _, parts)| !ids.is_empty() && ids.iter().all(|id| parts.contains(id)))
-                            .map(|(_, title, _)| title).take(3).collect::<Vec<_>>();
-                        if !examples.is_empty() {
-                            ui.strong(examples.join(" · "));
+                    for &channel in channels {
+                        if let Some(id) = component_id(channel, Field::Finish, key) {
+                            ui.monospace(format!("{id:08X}   {}", catalogue()[&id].name));
                         }
-                        for &channel in channels {
-                            if let Some(id) = component_id(channel, Field::Finish, key) {
-                                ui.monospace(format!("{id:08X}   {}", catalogue()[&id].name));
-                            }
-                        }
-                    }).clicked() {
-                        *choice = (!selected).then_some(key);
                     }
+                }).clicked() {
+                    *choice = (!selected).then_some(key);
                 }
             });
         }
@@ -1154,30 +1183,31 @@ impl Panel {
                 list.sort_by_cached_key(|s|pretty(s));
                 list
             });
-            ui.horizontal_wrapped(|ui|{
-                for (i,field) in Field::ALL.into_iter().enumerate(){
-                    let choice=&mut self.layers.0[t][i];
-                    ui.vertical(|ui|{
-                        ui.set_width(159.);
-                        ui.label(field.label());
-                        let Some(parts)=&current[i] else {
-                            if coverage.grouped && self.custom_sites.is_some() {ui.weak("No channels selected");}
-                            else {ui.weak("Unidentified").on_hover_text(UNKNOWN);}
-                            return
-                        };
-                        let label=|key|format!("{}{}",pretty(key),evidence(&sites[i],field,key).unwrap().mark());
-                        let title=choice.map_or_else(||format!("Keep {}",current_label(parts)),label);
-                        ui.add_enabled_ui(enabled,|ui|{
-                            egui::ComboBox::from_id_salt(field.label()).width(158.).truncate().selected_text(title).show_ui(ui,|ui|{
-                                ui.selectable_value(choice,None,"Keep current");
-                                for &name in &available[i]{
-                                    if ui.selectable_value(choice,Some(name),label(name)).clicked(){self.active=i;}
-                                }
-                            });
-                        });
-                    });
-                }
+            use crate::studio_ui::{self, paint_sample::{Sample as Ball, coat, finish}};
+            let rgb=|key:&str|crate::paint_palette::rgb(key);
+            let paint=|i:usize|self.layers.0[t][i].or_else(||current[i].as_ref().map(|parts|parts[0].selection));
+            let body_rgb=paint(0).and_then(rgb);
+            let tiles=std::array::from_fn::<_,3,_>(|i|{
+                let field=Field::ALL[i];
+                let (title,mark)=match (&current[i],self.layers.0[t][i]) {
+                    (None,_) if coverage.grouped && self.custom_sites.is_some() => ("No channels selected".to_owned(),""),
+                    (None,_) => ("Unidentified".to_owned(),""),
+                    (_,Some(key)) => (format!("{}{}",pretty(key),evidence(&sites[i],field,key).unwrap().mark()),"New"),
+                    (Some(parts),None) => (current_label(parts),""),
+                };
+                let sample=if i==2 {Ball::Paint(coat(body_rgb),finish(&paint(2).map(pretty).unwrap_or_default()))}
+                    else {let [r,g,b]=paint(i).and_then(rgb).unwrap_or([128;3]); Ball::Paint(egui::Color32::from_rgb(r,g,b),finish("Gloss"))};
+                (i,title,mark,sample,format!("{} · {} choices",field.label(),available[i].len()))
             });
+            studio_ui::tile_rows(ui,&tiles,205.,3,|ui,(i,title,mark,sample,detail),width|{
+                let known=current[*i].is_some();
+                let tile=ui.add_enabled_ui(known,|ui|studio_ui::paint_tile(ui,width,title,detail,mark,*sample,known && self.active==*i)).inner;
+                if tile.on_disabled_hover_text(UNKNOWN).clicked(){self.active=*i;}
+            });
+            if let (Some(parts),Some(_))=(&current[self.active],self.layers.0[t][self.active])
+                && ui.button(format!("Keep {}",current_label(parts))).on_hover_text("Leave this one as it is on the car.").clicked() {
+                self.layers.0[t][self.active]=None;
+            }
             if let Some(body) = self.layers.0[t][0]
                 && let Some(highlights)=&current[1]
                 && let next=(!highlights.iter().all(|p|p.selection==body)).then_some(body)
@@ -1225,11 +1255,6 @@ impl Panel {
                 return;
             }
             ui.separator();
-            ui.horizontal_wrapped(|ui|{
-                for (i,field) in Field::ALL.into_iter().enumerate(){
-                    ui.selectable_value(&mut self.active,i,format!("{}  ·  {}",field.label(),available[i].len()));
-                }
-            });
             let i=self.active;
             let channels=&sites[i];
             let choice=&mut self.layers.0[t][i];
@@ -1237,18 +1262,8 @@ impl Panel {
                 ui.weak(if coverage.grouped && self.custom_sites.is_some() {"Select at least one available field above."}else{UNKNOWN});
                 return
             }
-            if i!=2 && let Some(selected)=*choice {
-                let [r,g,b]=crate::paint_palette::rgb(selected).unwrap_or([128;3]);
-                let level=evidence(channels,Field::ALL[i],selected).unwrap();
-                ui.horizontal(|ui| {
-                    ui.label("Selected");
-                    let (swatch,_)=ui.allocate_exact_size(egui::vec2(36.,25.),egui::Sense::hover());
-                    ui.painter().rect_filled(swatch,5,egui::Color32::from_rgb(r,g,b));
-                    ui.label(format!("{}{}",pretty(selected),level.mark()));
-                });
-            }
             if i==2{
-                Self::finish_picker(ui,&mut self.finish_group,enabled,channels,&available[i],choice);
+                Self::finish_picker(ui,&mut self.finish_group,enabled,channels,&available[i],choice,body_rgb);
                 return;
             }
             swatches::palette(ui,enabled,channels,Field::ALL[i],&available[i],choice,&mut self.search[i],&mut self.family[i],&mut self.pages[i],self.derived,None);
@@ -1430,12 +1445,66 @@ mod tests {
         assert_eq!(evidence(BODY, Field::Finish, "pearl"), None);
         assert_eq!(
             evidence(BODY, Field::Color, "sea_green"),
-            Some(Evidence::Parallel)
+            Some(Evidence::Recorded)
         );
         assert_eq!(
             evidence(BODY, Field::Color, "pure_violet"),
             Some(Evidence::Parallel)
         );
+    }
+
+
+    #[test]
+    fn paint_evidence_requires_the_exact_published_channel_words() {
+        for (model, spec, config, ids) in [
+            (0xF8D48E7A, 0xF6CB23B8, 0x0C1EB74A, &[0x09C74FDC][..]),
+            (0x32E37F93, 0xBEA7203B, 0xAA170E9C, &[0x4B777CAE, 0xE4C98211, 0x5FE0CDCE][..]),
+            (0x1779BDF3, 0x3C77D337, 0xE6051E1A, &[0xAF6F6B80][..]),
+            (0x44546439, 0xF210DC75, 0x564455CE, &[0xBA13F342][..]),
+            (0x2EA68690, 0x44A336BF, 0x74D01722, &[0x70E70600][..]),
+            (0x185E2FF3, 0x6646A552, 0x44AA1BA8, &[0xA08D75D3, 0x77ECBAE7][..]),
+            (0x14D69010, 0xD38D6A75, 0xF5598F67, &[0xEC0EE645][..]),
+            (0x39DD8BB8, 0x64C6564F, 0x74850508, &[0xB60C469A, 0x92029F55][..]),
+            (0x0BBA2261, 0x6E011784, 0xB3F46357, &[0xFAE21AEF][..]),
+            (0x0BBA2261, 0x6E011784, 0xB751A178, &[0x982B1AA5, 0x382F54AF, 0x8DFCF05C][..]),
+            (0xD3BE5F0C, 0x05565162, 0x6C897088, &[0xA9EDBE2A, 0x45E7F020, 0x65C39FEA][..]),
+        ] {
+            let (_, _, _, native) = stock::native_trial_layouts()
+                .find(|&(m, s, c, _)| (m, s, c) == (model, spec, config)).unwrap();
+            assert!(stock::model_appearance(model).iter().any(|&(_, _, published)| {
+                native.iter().copied().filter(|&word| !is_fixed_plate_id(word)).eq(published.iter().copied())
+            }));
+            for id in ids {
+                assert!(native.contains(id));
+                assert_eq!(catalogue()[id].evidence, Evidence::Recorded);
+            }
+        }
+
+        for (field, key, flags) in [
+            (Field::Color, "sea_green", [true, true, true, true, false]),
+            (Field::Color, "tanker_pewter", [true, true, true, false, false]),
+            (Field::Color, "pure_violet", [true, false, true, false, false]),
+            (Field::Finish, "bad_rust_gloss", [true, true, true, false, false]),
+            (Field::Finish, "bad_rust_satin", [true, true, true, false, false]),
+            (Field::Finish, "bad_rust_matte", [true, true, true, true, true]),
+            (Field::Finish, "bad_brush_gloss", [true, true, true, false, false]),
+            (Field::Finish, "ior_04", [true, true, true, false, false]),
+            (Field::Finish, "ior_05", [true, true, true, false, false]),
+            (Field::Finish, "ior_glitl_00", [true, false, false, false, false]),
+            (Field::Finish, "ior_glits_10", [true, false, false, false, false]),
+        ] {
+            for (channel, recorded) in (1..=5).zip(flags) {
+                let word = component_id(channel, field, key).unwrap();
+                let appears = stock::glass_sources().any(|(_, _, words)| words.contains(&word));
+                assert_eq!(appears, recorded, "{key} · Paint {channel} · {word:08X}");
+                assert_eq!(catalogue()[&word].evidence, if recorded { Evidence::Recorded } else { Evidence::Parallel });
+            }
+            let original = if field == Field::Finish { "gloss" } else { "black" };
+            let words = [1, 2, 3].map(|channel| component_id(channel, field, original).unwrap());
+            let mounted = selected(&words, BODY, field).unwrap();
+            assert_eq!(options(&mounted, BODY, field, false).contains(key), flags[..3].iter().all(|&recorded| recorded));
+            assert!(options(&mounted, BODY, field, true).contains(key));
+        }
     }
 
     #[test]
@@ -1449,7 +1518,7 @@ mod tests {
                 assert_eq!(component_id(ch,Field::Finish,key),Some(id));
                 assert_eq!(game_hash(&format!("cmn_paint{ch}_type_{key}")),id);
             }
-            assert_eq!(evidence(BODY,Field::Finish,key),Some(if key=="bad_rust_gloss" {Evidence::Recorded}else{Evidence::Parallel}));
+            assert_eq!(evidence(BODY,Field::Finish,key),Some(Evidence::Recorded));
         }
         for p in catalogue().values().filter(|p|p.field==Field::Finish && p.evidence==Evidence::Recorded) {
             if let Some((_,key))=p.name.split_once("_type_") {
@@ -1472,12 +1541,14 @@ mod tests {
             assert_eq!(evidence(&[part.channel],Field::Finish,part.selection),Some(Evidence::Recorded));
             count += 1;
         }
-        assert_eq!(count,29);
-        for key in ["ior_glits_10", "ior_glitl_00", "bad_brush_gloss"] {
+        assert_eq!(count, 43);
+        assert_eq!(evidence(BODY, Field::Finish, "bad_brush_gloss"), Some(Evidence::Recorded));
+        for key in ["ior_glits_10", "ior_glitl_00"] {
             assert_eq!(evidence(BODY,Field::Finish,key),Some(Evidence::Parallel));
         }
     }
 
+    #[cfg(feature = "private-comparison-tests")]
     #[test]
     fn finish_variants_across_recipes() {
         let mut count = 0;
@@ -1535,9 +1606,9 @@ mod tests {
                     "ior_glits_05","ior_glitm_05","ior_glitl_05"] {
             assert!(observations.contains_key(key),"{key}");
         }
-        assert_eq!(evidence(BODY,Field::Finish,"ior_05"),Some(Evidence::Parallel));
+        assert_eq!(evidence(BODY,Field::Finish,"ior_05"),Some(Evidence::Recorded));
         assert_eq!(evidence(&[1],Field::Finish,"ior_05"),Some(Evidence::Recorded));
-        assert_eq!(evidence(BODY,Field::Finish,"ior_04"),Some(Evidence::Parallel));
+        assert_eq!(evidence(BODY,Field::Finish,"ior_04"),Some(Evidence::Recorded));
     }
 
     #[test]
@@ -1549,7 +1620,7 @@ mod tests {
                 .values()
                 .filter(|p| p.evidence == Evidence::Recorded)
                 .count(),
-            1000
+            1867 + 47 + 1 + 3
         );
         assert_eq!(word_name(color), Some("cmn_paint1_colour_black"));
         assert_eq!(mounted(&[specular, color], 1, Field::Color).unwrap().0, 1);
@@ -1578,4 +1649,32 @@ mod tests {
         ));
     }
 
+}
+
+#[cfg(test)]
+#[path = "garage_palette_acceptance.rs"]
+mod palette_acceptance;
+
+#[test]
+fn numbered_highlights_have_native_factory_witnesses() {
+    let mut words = BTreeSet::new();
+    for raw in [
+        include_str!("../assets/native-stock-configurations.json"),
+        include_str!("../assets/factory-additions.json"),
+    ] {
+        let data: serde_json::Value = serde_json::from_str(raw).unwrap();
+        for configs in data.get("extra").unwrap_or(&data).as_object().unwrap().values() {
+            for config in configs.as_array().unwrap() {
+                for word in config["parts"].as_array().unwrap() {
+                    words.insert(u32::try_from(word.as_u64().unwrap()).unwrap());
+                }
+            }
+        }
+    }
+    let mut distinct = BTreeSet::new();
+    for (id, name) in numbered_highlights() {
+        assert!(distinct.insert(id) && words.contains(&id), "{name}");
+        assert_eq!(word_name(id), Some(name));
+    }
+    assert_eq!(distinct.len(), 90);
 }
