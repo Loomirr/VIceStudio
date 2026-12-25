@@ -18,6 +18,8 @@ mod fencing;
 mod fitness;
 mod funds;
 mod garage;
+#[cfg(windows)]
+mod github_release;
 mod hoops;
 mod import_picker;
 mod kenton;
@@ -39,6 +41,8 @@ mod seen_in_game;
 mod save_browser;
 #[cfg(test)]
 mod rehearsal_tests;
+#[cfg(windows)]
+mod self_update;
 mod session;
 mod stats;
 mod story_tracker;
@@ -75,6 +79,11 @@ fn main() -> eframe::Result<()> {
                 std::process::exit(1);
             }
         }
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(self_update::VERSION_ARG)) {
+        println!("{}", self_update::version_line());
         return Ok(());
     }
     crash_note::install();

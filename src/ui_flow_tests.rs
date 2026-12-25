@@ -1833,3 +1833,16 @@ fn slot_picker_takes_the_arrow_keys_and_enter() {
     let slot = screen.app.draft.as_ref().expect("opened").slot;
     assert_eq!(screen.app.source.as_ref().unwrap().package.slots[slot].timestamp, Some(TARGET));
 }
+
+#[cfg(windows)]
+#[test]
+fn settings_offers_updates_and_nothing_starts_by_itself() {
+    let mut s = Screen::new();
+    s.size = vec2(1280., 1400.);
+    s.app.page = Page::Settings;
+    for _ in 0..3 {
+        s.paint(vec![]);
+    }
+    assert!(s.labels.iter().any(|(t, _)| t == "Check for update"));
+    assert!(!s.labels.iter().any(|(t, _)| t == "Asking GitHub" || t.starts_with("Download ") || t.starts_with("Go back to")));
+}

@@ -49,6 +49,12 @@ A small PS5 tick marks looks, paint and camos that have been seen working in the
 
 Windows may warn you about the app because it isn't signed. Only download it from this page.
 
+## Updates
+
+Open **Settings**, then **Updates** and press **Check for update**. VIce downloads the new version from this page, checks it and restarts. Your settings stay, and you can go back to the version you had.
+
+Version 0.16.37 can't do this yet, so download the next release by hand.
+
 ## Send it back to your PS5
 
 You need [GarlicTransfer](https://github.com/earthonion/GarlicTransfer/releases) on your PC and a [GarlicSaves](https://garlicsaves.com) account. No modded console.

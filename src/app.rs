@@ -124,7 +124,7 @@ impl Page {
             Self::Transfer => ("Set up once, download your saves, edit them, then press Send to PS5. VIce backs up, encrypts and sends them through your installed GarlicTransfer.", "garlictransfer garlic saves encrypt decrypt upload download ps5 console return"),
             Self::XboxBackups => ("Download Xbox story saves, edit a slot, prepare a verified copy, then send it back.", "xbox cloud account download upload send convert conversion asav series restore backup PC port VIctory zip"),
             Self::SaveData => ("Pick a section, then expand a field to inspect the original and current values. Only edit values you understand.", "inspector raw advanced fields"),
-            Self::Settings => ("Choose a private saves folder. Originals, backups and edited copies stay separate.", "paths folders library directory"),
+            Self::Settings => ("Choose a private saves folder. Originals, backups and edited copies stay separate.", "paths folders library directory update version"),
         }
     }
 
@@ -149,7 +149,7 @@ impl Page {
             Self::SaveData => "Browse sections and inspect edited values",
             Self::Catalogue => "Browse vehicles, outfits, weapons and other items",
             Self::Transfer => "Download, encrypt and send saves to your PS5",
-            Self::Settings => "Manage saves, originals, backups and console returns",
+            Self::Settings => "Saves folder, privacy, motion and updates",
             Self::XboxBackups => "Download, edit and send Xbox story saves",
         }
     }
@@ -312,6 +312,8 @@ pub struct Studio {
     browser: crate::save_browser::Browser,
     funds: crate::funds::Panel,
     transfer: TransferPanel,
+    #[cfg(windows)]
+    updates: crate::self_update::Updater,
     xbox_backups: crate::xbox_backup_ui::Panel,
     cash: String,
     who: String,
@@ -365,6 +367,8 @@ impl Studio {
             browser: Default::default(),
             funds: Default::default(),
             transfer: TransferPanel::default(),
+            #[cfg(windows)]
+            updates: Default::default(),
             xbox_backups: Default::default(),
             armory: ArmoryPanel::default(),
             cash: String::new(),
@@ -2234,6 +2238,14 @@ impl Studio {
 
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        {
+            crate::self_update::opened(ctx);
+            // The other version is up. Unexported edits still get the usual question.
+            if self.updates.poll(ctx) && !self.transfer.sending() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.unsaved() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Action::Close);
@@ -2414,6 +2426,15 @@ impl eframe::App for Studio {
                                             });
                                             studio_ui::group(ui, "Privacy", crate::privacy::settings);
                                             studio_ui::group(ui, "Saves folder", |ui| self.transfer.settings(ui));
+                                            #[cfg(windows)]
+                                            studio_ui::group(ui, "Updates", |ui| {
+                                                let wait = if self.transfer.sending() {
+                                                    Some("Wait for the current transfer to finish.")
+                                                } else {
+                                                    self.unsaved().then_some("Export or discard your edits first.")
+                                                };
+                                                self.updates.show(ui, wait);
+                                            });
                                         }
                                         Page::XboxBackups => {
                                             Self::page_intro(ui, Page::XboxBackups);

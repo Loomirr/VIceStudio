@@ -195,7 +195,7 @@ impl Studio {
                 list
             }
             Settings => vec![
-                entry("Settings", "Intro, motion and privacy", Photo::City, Go::Page(Page::Settings)),
+                entry("Settings", "Updates, motion and privacy", Photo::City, Go::Page(Page::Settings)),
                 entry("Quick guide", "Three steps to a first edit", Photo::Lucia, Go::Guide),
                 entry("Credits", BUILD_LABEL, Photo::Jason, Go::Credits),
             ],

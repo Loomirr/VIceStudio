@@ -80,6 +80,7 @@ These changes are on the development branch. The Windows download is still [the 
 
 - VIce opens on PCs without the Visual C++ package.
 - If VIce crashes it now says so and writes the details to vice-crash.txt. Nothing is sent anywhere.
+- Update VIce from Settings. It checks the download, makes sure the new version starts, then swaps it in. Your settings stay and you can go back. Works from the next release on.
 - Check for a new GarlicTransfer on the Transfer page, download it and start its installer. VIce compares the download with GitHub's checksum first.
 
 ### Version history
